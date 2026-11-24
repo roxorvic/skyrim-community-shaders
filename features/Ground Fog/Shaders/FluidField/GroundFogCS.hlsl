@@ -988,7 +988,7 @@ float SurfaceDistance(float depth, float2 uv)
 // The fog top map, for the rays' bounds. TOP 0: each texel's highest fog top: the simulated fog over its cells' beds, and
 // where the settled fog may lie (in the grid's edge band and past it), the highest ground plus the settled fog's deepest;
 // over that, the most the ground map and the ray's end may shift it. TOP 1: dilated a texel (the march's bilinear reach
-// into the neighbours). TOP 2: one max mip from the one before. TOP 3: the light (sun and sky visibility) once per cell
+// into the neighbours). TOP 2: one max mip from the one before, a texel of it wider on every side (2d). TOP 3: the light (sun and sky visibility) once per cell
 // and level at the fog's mid-height, and past the grid once per TOP_TEXEL at the settled fog's; the march reads it. 4l:
 // with Light Limit Fix on All, its lights per cell and level too. TOP 4 (2b): the cells' highest fog top, from TOP 3's.
 #	if TOP < 3
@@ -1065,8 +1065,16 @@ Texture2D<float> TopIn : register(t16);
 	TopOut.GetDimensions(width, height);
 	if (any(id.xy >= width))
 		return;
-	const uint2 from = id.xy * 2;
-	TopOut[id.xy] = max(max(TopIn[from], TopIn[from + uint2(1, 0)]), max(TopIn[from + uint2(0, 1)], TopIn[from + 1]));
+	// 2d: its own four texels of the mip before and one more on every side (toroidal). A texel then holds every top within
+	// its own width of any point in it, so a ray's probes, at most a texel apart, miss nothing between them (with its own
+	// four alone, a ray crossing texels diagonally passed through the corner of one no probe read)
+	float top = TOP_NONE;
+	[unroll] for (int y = -1; y <= 2; y++)
+	{
+		[unroll] for (int x = -1; x <= 2; x++)
+			top = max(top, TopIn[uint2(int2(id.xy) * 2 + int2(x, y)) & (2 * width - 1)]);
+	}
+	TopOut[id.xy] = top;
 }
 #	elif TOP == 4
 RWTexture2D<float> CellTopOut : register(u0);
