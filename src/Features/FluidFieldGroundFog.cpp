@@ -5,6 +5,7 @@
 #include "Features/CloudShadows.h"
 #include "Features/InteriorSun.h"
 #include "Features/LightLimitFix.h"
+#include "Features/ScreenSpaceGI.h"
 #include "Features/Skylighting.h"
 #include "Features/TerrainShadows.h"
 #include "Features/ViewAtmosphere.h"
@@ -797,6 +798,9 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 			// 4l: Light Limit Fix's lights per cell
 			if (i == 3 && globals::features::lightLimitFix.loaded)
 				defines.emplace_back("LIGHT_LIMIT_FIX", "");
+			// 4s: Screen Space GI's bounce per cell
+			if (i == 3 && globals::features::screenSpaceGI.loaded)
+				defines.emplace_back("SCREEN_SPACE_GI", "");
 			fogTopCS[i].attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\FluidField\\GroundFogCS.hlsl", defines, "cs_5_0")));
 		}
 		if (!groundFogCS || !groundFogCompositeCS || !groundFogTemporalCS || !fogTopCS[0] || !fogTopCS[1] || !fogTopCS[2] || !fogTopCS[3] || !fogTopCS[4] || !EnsureFogTop()) {
@@ -823,6 +827,21 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 	const auto [engineShadowMaps, engineShadowCB] = globals::features::viewAtmosphere.PrepareLocalShadows(cellLit);
 	const bool shadowCache = cellLit && lightLimitFix.IsLocalShadowCacheActive() && lightLimitFix.localShadowBuffer && lightLimitFix.localShadowCache;
 	const uint32_t lightCount = cellLit ? PickCellLights(engineShadowMaps != nullptr, shadowCache) : 0u;
+	// 4s: the bounce from Screen Space GI's buffers, this frame's (its deferred pass ran before the world's end) only while
+	// they hold its GI as the settings say, and only for the main view (they are its camera's and target's)
+	auto& ssgi = globals::features::screenSpaceGI;
+	const auto ssgiOutput = ssgi.GetOutputTextures();
+	ID3D11ShaderResourceView* const ilY = std::get<1>(ssgiOutput);
+	ID3D11ShaderResourceView* const ilCoCg = std::get<2>(ssgiOutput);
+	const bool bounce = ssgi.loaded && ssgi.settings.Enabled && ssgi.settings.EnableGI && ssgi.settings.GIStrength > 0.0f && ssgi.ShadersOK() && !ssgi.recompileFlag && ilY && ilCoCg && ssgi.texRadiance && ssgi.texWorkingDepth && globals::deferred && drawTarget == static_cast<uint32_t>(globals::deferred->forwardRenderTargets[0]);
+	// The march reads CellLight only where this frame wrote it (GroundFogCS ReadsCellLight)
+	const bool perLight = cellLit && lightCount > 0;
+	const bool perCell = perLight || bounce;
+	float2 giFrame{};
+	if (bounce) {
+		giFrame = Util::ConvertToDynamic(float2{ static_cast<float>(ssgi.texRadiance->desc.Width), static_cast<float>(ssgi.texRadiance->desc.Height) });
+		giFrame = { std::floor(giFrame.x), std::floor(giFrame.y) };
+	}
 
 	// 4e: with Volumetric Lighting on, the fog's sun takes its colour, phase and strength (the weather's, as SkySync reads them)
 	static const auto* volumetricLighting = reinterpret_cast<const RE::BSVolumetricLightingRenderData*>(REL::RelocationID(527719, 414629).address() - offsetof(RE::BSVolumetricLightingRenderData, color));
@@ -866,14 +885,18 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 		.vlIntensity = vlOn ? volumetricLighting->intensity : 0.0f,
 		.hasSunShadow = sunShadowSRV && directionalShadowSRV && sunHere ? 1u : 0u,
 		.hasSky = skySRV && !currentPlace ? 1u : 0u,
-		.localLights = lightCount > 0 ? 1u : 0u,
+		.localLights = perCell ? 1u : 0u,
 		.hasSceneShadow = sceneShadowSRV && directionalShadowSRV && sunHere ? 1u : 0u,
 		.hasVL = vlOn && !currentPlace ? 1u : 0u,
 		.hasHistory = historyValid ? 1u : 0u,
 		.vlColour = { volumetricLighting->color.red, volumetricLighting->color.green, volumetricLighting->color.blue },
 		.lightCount = lightCount,
 		.noiseFlow = noiseFlow,
-		.noiseContrast = noiseContrast
+		.noiseContrast = noiseContrast,
+		.bounce = bounce ? 1u : 0u,
+		.giStrength = bounce ? ssgi.settings.GIStrength : 0.0f,
+		.giFrame = { giFrame.x, giFrame.y },
+		.giResMip = bounce ? static_cast<uint32_t>(std::clamp(ssgi.settings.ResolutionMode, 0, 2)) : 0u
 	};
 	std::memcpy(constants.slotTiles, ground.GetSlots().data(), sizeof(constants.slotTiles));
 	if (!Upload(context, groundFogCB, constants))
@@ -928,10 +951,8 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 		context->CSSetShaderResources(60, 1, &terrainSRV);
 	ID3D11ShaderResourceView* cloudSRV = cloudShadows.loaded && cloudShadows.texCubemapCloudOccCopy ? cloudShadows.texCubemapCloudOccCopy->srv.get() : nullptr;
 	context->CSSetShaderResources(25, 1, &cloudSRV);
-	// The march reads CellLight only where this frame wrote it (GroundFogCS ReadsCellLight)
-	const bool perCell = cellLit && lightCount > 0;
 	ID3D11Buffer* engineShadowBuffer = engineShadowCB;
-	if (perCell) {
+	if (perLight) {
 		// 4l: t27 the engine's local shadow maps, t29 the cell lights; t102, t103 LLF's local shadow cache; b1 the engine's shadows
 		ID3D11ShaderResourceView* lightSRVs[] = { engineShadowMaps, nullptr, cellLights->SRV() };
 		context->CSSetShaderResources(27, 3, lightSRVs);
@@ -939,13 +960,22 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 		context->CSSetShaderResources(102, 2, cacheSRVs);
 		context->CSSetConstantBuffers(1, 1, &engineShadowBuffer);
 	}
+	if (bounce) {
+		// 4s: t31 SSGI's radiance, t32 its depth, t33 and t34 its indirect light
+		ID3D11ShaderResourceView* giSRVs[] = { ssgi.texRadiance->srv.get(), ssgi.texWorkingDepth->srv.get(), ilY, ilCoCg };
+		context->CSSetShaderResources(31, 4, giSRVs);
+	}
 	ID3D11UnorderedAccessView* cellUAVs[] = { drawAUAV.get(), lightFarUAV.get(), drawBUAV.get(), perCell ? cellLightUAV.get() : nullptr };
 	context->CSSetUnorderedAccessViews(0, 4, cellUAVs, nullptr);
 	context->CSSetShader(fogTopCS[3].get(), nullptr, 0);
 	context->Dispatch((GRID_RESOLUTION + 7) / 8, (GRID_RESOLUTION + 7) / 8, 1);
 	ID3D11UnorderedAccessView* noUAVs[4]{};
 	context->CSSetUnorderedAccessViews(0, 4, noUAVs, nullptr);
-	if (perCell) {
+	if (bounce) {
+		ID3D11ShaderResourceView* noSRVs[4]{};
+		context->CSSetShaderResources(31, 4, noSRVs);
+	}
+	if (perLight) {
 		ID3D11ShaderResourceView* noSRVs[3]{};
 		context->CSSetShaderResources(27, 3, noSRVs);
 		context->CSSetShaderResources(102, 2, noSRVs);

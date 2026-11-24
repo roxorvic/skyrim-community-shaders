@@ -39,7 +39,7 @@ cbuffer GroundFogCB : register(b0)
 	float VLIntensity;
 	uint HasSunShadow;    // Volumetric Shadows' shared shadow map is in: sun shadows in the fog
 	uint HasSky;          // Skylighting's probes are in: sky light in the fog
-	uint LocalLights;     // 1: CellLight holds this frame's Light Limit Fix lights (4l)
+	uint LocalLights;     // 1: CellLight holds this frame's light: Light Limit Fix's lights (4l), SSGI's bounce (4s)
 	uint HasSceneShadow;  // The game's sun shadow cascades are in (t23): actors' shadows near the camera (4d)
 	uint HasVL;           // Volumetric Lighting is on: the fog's sun takes its colour, phase and strength
 	uint HasHistory;      // Last frame's fog is valid to blend with (TEMPORAL)
@@ -47,6 +47,10 @@ cbuffer GroundFogCB : register(b0)
 	uint LightCount;      // The cell lights this frame (TOP 3)
 	float NoiseFlow;      // The fog's motion carries the noise this many times as fast (a tuning slider)
 	float NoiseContrast;  // Stretches the noise round its middle: clearer clumps and gaps (a tuning slider)
+	uint Bounce;          // 4s: Screen Space GI's buffers are bound for this draw (TOP 3)
+	float GIStrength;     // SSGI's GI strength, in its radiance and indirect light
+	float2 GIFrame;       // SSGI's frame, full-resolution pixels (dynamic resolution)
+	uint GIResMip;        // SSGI's resolution as a mip of its depth chain: 0 full, 1 half, 2 quarter
 };
 
 Texture2D<float> DepthTexture : register(t0);
@@ -67,7 +71,7 @@ Texture2DArray<float4> DrawB : register(t21);        // Likewise: x churn, y sha
 Texture2D<float2> LightFar : register(t20);          // Sun and sky visibility per TOP_TEXEL past the grid, toroidal as FogTop
 Texture2DArray<float2> DrawFloor : register(t22);    // The solver's per-level mean floor and carrying share (FogBedCS), for TOP 3
 Texture2D<float> CellTop : register(t30);            // 2b: the highest fog top a sample blending the cells from a texel on can find (TOP 4)
-Texture2DArray<float3> CellLight : register(t28);    // 4l: per cell and level, as DrawA: Light Limit Fix's lights (TOP 3)
+Texture2DArray<float3> CellLight : register(t28);    // 4l: per cell and level, as DrawA: Light Limit Fix's lights and SSGI's bounce (4s) (TOP 3)
 Texture2D<float2> Carry : register(t26);             // How far the stir carried the fog (FogCarryCS, 9a), round the grid's middle
 Texture2DArray<float> SunShadowMap : register(t23);  // The game's sun shadow cascades, actors in them (Skylighting captures them)
 SamplerState LinearSampler : register(s0);
@@ -111,6 +115,13 @@ static const float SKY_SATURATION = 0.3;
 static const float SUN_MULTIPLE = 0.06;
 /** 4l: Light Limit Fix's lights per cell: their strength in the fog, over LLF's own attenuation (untuned). */
 static const float CELL_LIGHT_STRENGTH = 0.5;
+/** 4s: Screen Space GI's bounce (untuned). The floor fills half the sphere round fog over it, and the sky term's scale
+ * is pi times the sphere's mean radiance; the indirect light's mean is already the fog's. The floor albedo assumed when
+ * its share of the game's ambient comes off, and the floor's relief the depth test allows, world units. */
+static const float BOUNCE_FLOOR = 0.5 * Math::PI;
+static const float BOUNCE_WALL = 1.0;
+static const float BOUNCE_ALBEDO = 0.2;
+static const float BOUNCE_RELIEF = 8.0;
 /** Sun's share of the fog's light: low ground fog is mostly sky-lit; more with Volumetric Lighting on, per its intensity (4e). */
 static const float SUN_SHARE = 0.17;
 static const float VL_SUN_SHARE = 0.2;
@@ -966,7 +977,7 @@ float SurfaceDistance(float depth, float2 uv)
 // over that, the most the ground map and the ray's end may shift it. TOP 1: dilated a texel (the march's bilinear reach
 // into the neighbours). TOP 2: one max mip from the one before, a texel of it wider on every side (2d). TOP 3: the light (sun and sky visibility) once per cell
 // and level at the fog's mid-height, and past the grid once per TOP_TEXEL at the settled fog's; the march reads it. 4l:
-// with Light Limit Fix on All, its lights per cell and level too. TOP 4 (2b): the cells' highest fog top, from TOP 3's.
+// with Light Limit Fix on All, its lights per cell and level too; 4s: and Screen Space GI's bounce. TOP 4 (2b): the cells' highest fog top, from TOP 3's.
 #	if TOP < 3
 RWTexture2D<float> TopOut : register(u0);
 Texture2D<float> TopIn : register(t16);
@@ -1075,7 +1086,6 @@ cbuffer EngineLocalShadowCB : register(b1)
 {
 	LightLimitFix::LocalShadowData EngineLocalShadows[4];
 };
-RWTexture2DArray<float3> CellLightOut : register(u3);
 
 /** A light's shadow at a camera-relative point (Exponential Height Fog's SampleLocalLightShadow; a fixed PCF rotation). */
 float CellLightShadow(LightLimitFix::Light light, float3 positionCR, float3 towardLight)
@@ -1113,6 +1123,91 @@ float3 CellLocalLight(float3 world)
 		sum += Color::PointLight(light.color) * attenuation * light.fade * CellLightShadow(light, positionCR, toLight / distance);
 	}
 	return sum * CELL_LIGHT_STRENGTH;
+}
+#		endif
+
+#		if defined(SCREEN_SPACE_GI)
+// 4s: Screen Space GI's buffers, this frame's, the main view's: its lit diffuse scene before the composite with mips (at
+// its own resolution, top-left of a full-size texture), its view depth with mips, its indirect light (full resolution)
+Texture2D<float3> GIRadiance : register(t31);
+Texture2D<float> GIDepth : register(t32);
+Texture2D<float4> GIIlY : register(t33);
+Texture2D<float2> GIIlCoCg : register(t34);
+
+/** SSGI's indirect light at a pixel as fog takes it, scattering every way: its luma SH's band 0 through the cosine lobe
+ * (the sphere's mean, no normal's), the chroma scaled with it from the up-facing luma SSGI pairs it with. */
+float3 GIIndirect(int2 pixel)
+{
+	const sh2 y = GIIlY.Load(int3(pixel, 0));
+	const sh2 lobe = SphericalHarmonics::EvaluateCosineLobe(float3(0.0, 0.0, 1.0));
+	const float up = SphericalHarmonics::FuncProductIntegral(y, lobe);
+	const float mean = lobe.x * y.x;
+	const float2 coCg = GIIlCoCg.Load(int3(pixel, 0)) * (up > 1e-5 ? saturate(mean / up) : 0.0);
+	return max(0.0, Color::YCoCgToRGB(float3(mean, coCg)));
+}
+
+/** The light bounced into a cell from its floor and from what stands round it, from four taps on the floor's quadrants
+ * projected with this draw's camera; a tap counts only as far as SSGI's depth there is the floor's own, so nothing in
+ * front of the floor (and no sky) adds its light. No tap kept, no bounce. */
+float3 CellBounce(float2 centre, float floorHeight)
+{
+	const float3 floorCR = float3(centre, floorHeight) - FrameBuffer::CameraPosAdjust.xyz;
+	// Relief reads as more depth at grazing angles; at least a cell, and at most four (nearer stands on the cell)
+	const float tolerance = clamp(BOUNCE_RELIEF * length(floorCR) / max(abs(floorCR.z), 1e-3), CellSize, 4.0 * CellSize);
+	float2 screen[4];
+	float depth[4];
+	[unroll] for (uint q = 0; q < 4; q++)
+	{
+		const float4 clip = mul(FrameBuffer::CameraViewProj, float4(floorCR + float3((float2(q & 1, q >> 1) - 0.5) * 0.5 * CellSize, 0.0), 1.0));
+		screen[q] = clip.w > 0.0 ? float2(0.5, -0.5) * clip.xy / clip.w + 0.5 : -1.0;
+		depth[q] = clip.w;
+	}
+	// The radiance mip whose texels are about a quadrant on screen; the depth mip under it texel for texel (its 5 mips)
+	const float2 texels = GIFrame / float(1u << GIResMip);
+	const float2 a = (screen[1] - screen[0]) * texels, b = (screen[2] - screen[0]) * texels;
+	const uint mip = uint(clamp(floor(0.5 * log2(max(abs(a.x * b.y - a.y * b.x), 1.0))), 0.0, 4.0 - float(GIResMip)));
+	const uint depthMip = GIResMip + mip;
+	float3 floorLight = 0.0, wallLight = 0.0;
+	float floorWeight = 0.0, wallWeight = 0.0;
+	[unroll] for (uint t = 0; t < 4; t++)
+	{
+		if (any(screen[t] < 0.0) || any(screen[t] >= 1.0))
+			continue;
+		const int2 pixel = int2(screen[t] * GIFrame);
+		const int2 texel = pixel >> depthMip;
+		const float w = saturate(1.0 - abs(GIDepth.Load(int3(texel, depthMip)) - depth[t]) / tolerance);
+		[branch] if (w > 0.0)
+			floorLight += GIRadiance.Load(int3(texel, mip)) * w;
+		floorWeight += w;
+		const float wallW = saturate(1.0 - abs(GIDepth.Load(int3(pixel, 0)) - depth[t]) / tolerance);
+		[branch] if (wallW > 0.0)
+			wallLight += GIIndirect(pixel) * wallW;
+		wallWeight += wallW;
+	}
+	// Both carry SSGI's strength (applied in scene space); the floor's share of the game's ambient is in the fog's sky term
+	const float strength = ColorManagement::SceneToLinear(GIStrength);
+	const float3 ambient = ColorManagement::SceneToLinear(Color::Ambient(max(0.0, SharedData::GetAmbient(float3(0.0, 0.0, 1.0))))) * BOUNCE_ALBEDO;
+	floorLight = max(0.0, floorLight / strength - ambient * floorWeight) / max(floorWeight, 1.0);
+	wallLight = wallLight / strength / max(wallWeight, 1.0);
+	return ColorManagement::LinearToScene(BOUNCE_FLOOR * floorLight + BOUNCE_WALL * wallLight);
+}
+#		endif
+
+#		if defined(LIGHT_LIMIT_FIX) || defined(SCREEN_SPACE_GI)
+RWTexture2DArray<float3> CellLightOut : register(u3);
+
+/** CellLight at a cell's light point over its floor: LLF's lights and SSGI's bounce, whichever are in. */
+float3 CellLightAt(float3 world, float floorHeight)
+{
+	float3 light = 0.0;
+#			if defined(LIGHT_LIMIT_FIX)
+	light += CellLocalLight(world);
+#			endif
+#			if defined(SCREEN_SPACE_GI)
+	[branch] if (Bounce != 0)
+		light += CellBounce(world.xy, floorHeight);
+#			endif
+	return light;
 }
 #		endif
 
@@ -1187,9 +1282,9 @@ bool InView(float3 world, float radius)
 				const float3 fillPoint = float3(centre, floorFill + 0.5 * fill.x);
 				const bool fillLit = fill.x > 0.5 && InView(fillPoint, viewReach);
 				DrawBOut[texel] = float4(fill.w, fillB.x, fillB.y, PackLight(fillLit ? LightAt(fillPoint) : 1.0));
-#		if defined(LIGHT_LIMIT_FIX)
+#		if defined(LIGHT_LIMIT_FIX) || defined(SCREEN_SPACE_GI)
 				if (LocalLights != 0)
-					CellLightOut[texel] = fillLit ? CellLocalLight(fillPoint) : 0.0;
+					CellLightOut[texel] = fillLit ? CellLightAt(fillPoint, floorFill) : 0.0;
 #		endif
 				continue;
 			}
@@ -1217,9 +1312,9 @@ bool InView(float3 world, float radius)
 		const float3 lightPoint = float3(centre, bed.x + 0.5 * depth);
 		const bool lit = open && depth > 0.5 && InView(lightPoint, viewReach);
 		DrawBOut[texel] = float4(column.w, drawFloor.y, settled, PackLight(lit ? LightAt(lightPoint) : 1.0));
-#		if defined(LIGHT_LIMIT_FIX)
+#		if defined(LIGHT_LIMIT_FIX) || defined(SCREEN_SPACE_GI)
 		if (LocalLights != 0)
-			CellLightOut[texel] = lit ? CellLocalLight(lightPoint) : 0.0;
+			CellLightOut[texel] = lit ? CellLightAt(lightPoint, drawFloor.x) : 0.0;
 #		endif
 	}
 	const int2 topMin = TopMin();

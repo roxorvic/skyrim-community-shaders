@@ -150,7 +150,7 @@ private:
 		float vlIntensity;
 		uint32_t hasSunShadow;    ///< Volumetric Shadows' shadow map bound (t18, t98)
 		uint32_t hasSky;          ///< Skylighting's probes bound (t14)
-		uint32_t localLights;     ///< 1: CellLight holds this frame's cell lights (4l), else 0
+		uint32_t localLights;     ///< 1: CellLight holds this frame's light (LLF's lights, 4l; SSGI's bounce, 4s), else 0
 		uint32_t hasSceneShadow;  ///< The game's sun shadow cascades bound (t23): actors' shadows near the camera (4d)
 		uint32_t hasVL;           ///< Volumetric Lighting is on: the fog's sun takes its colour, phase and strength
 		uint32_t hasHistory;      ///< Last frame's fog is valid to blend with (the TEMPORAL pass)
@@ -158,9 +158,13 @@ private:
 		uint32_t lightCount;      ///< The cell lights this frame
 		float noiseFlow;          ///< The fog's motion carries the noise this many times as fast
 		float noiseContrast;      ///< Stretches the noise round its middle
-		float pad[2];             ///< To a whole 16-byte row
+		uint32_t bounce;          ///< 4s: Screen Space GI's buffers bound (t31 to t34) for TOP 3's bounce
+		float giStrength;         ///< SSGI's GI strength, in its radiance and indirect light
+		float giFrame[2];         ///< SSGI's frame in full-resolution pixels, under dynamic resolution
+		uint32_t giResMip;        ///< SSGI's resolution as a mip of its depth chain: 0 full, 1 half, 2 quarter
+		float pad;                ///< To a whole 16-byte row
 	};
-	static_assert(sizeof(GroundFogConstants) == 48 + 256 * 16 + 112);
+	static_assert(sizeof(GroundFogConstants) == 48 + 256 * 16 + 128);
 
 	/** @brief Matches GroundDebugCB in GroundDebugCS.hlsl. */
 	struct alignas(16) GroundDebugConstants
