@@ -865,8 +865,6 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 		.tileMin = { ground.GetTileMin()[0], ground.GetTileMin()[1] },
 		.landCell = { ground.GetLandCell()[0], ground.GetLandCell()[1] },
 		.vlMix = vlOn ? volumetricLighting->customColor.contribution : 0.0f,
-		.hollowGain = MakeLayer().hollowGain,
-		.farPoolDepth = std::max(active.PoolDepth, active.GroundThickness),
 		.contactCell = FluidFieldSim::FogSolver::CONTACT_CELL,
 		.contactMin = { contactMin[0], contactMin[1] },
 		.contactResolution = FluidFieldSim::FogSolver::CONTACT_RESOLUTION,
@@ -879,9 +877,9 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 		.localLights = lightCount == 0 ? 0u : cellLit ? 3u :
 		                                                settings.LocalLights,
 		.hasSceneShadow = sceneShadowSRV && directionalShadowSRV && sunHere ? 1u : 0u,
-		.vlColour = { volumetricLighting->color.red, volumetricLighting->color.green, volumetricLighting->color.blue },
 		.hasVL = vlOn && !currentPlace ? 1u : 0u,
 		.hasHistory = historyValid ? 1u : 0u,
+		.vlColour = { volumetricLighting->color.red, volumetricLighting->color.green, volumetricLighting->color.blue },
 		.lightCount = lightCount,
 		.noiseFlow = noiseFlow,
 		.noiseContrast = noiseContrast

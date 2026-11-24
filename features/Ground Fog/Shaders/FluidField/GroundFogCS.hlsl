@@ -27,11 +27,9 @@ cbuffer GroundFogCB : register(b0)
 	float FarDepth;       // Settled depth past the grid where fog may form (Ground Thickness)
 	int4 SlotTiles[256];  // Ground tiles: per resident slot, xy the tile there, z 1 once valid
 	int2 TileMin;
-	int2 LandCell;       // The land map's centre cell (LandMap.hlsli)
-	float VLMix;         // Volumetric Lighting's own colour's share over the sun's (4e)
-	float HollowGain;    // Settled depth per unit of hollowness (FogInputsCS)
-	float FarPoolDepth;  // Pool Depth, for the settled depth past the grid
-	float ContactCell;   // Contact map: world units a texel, world texel of texel (0, 0), texels a side
+	int2 LandCell;      // The land map's centre cell (LandMap.hlsli)
+	float VLMix;        // Volumetric Lighting's own colour's share over the sun's (4e)
+	float ContactCell;  // Contact map: world units a texel, world texel of texel (0, 0), texels a side
 	int2 ContactMin;
 	uint ContactResolution;
 	float FarDistance;  // The composite's reach for the sky, world units
@@ -42,9 +40,9 @@ cbuffer GroundFogCB : register(b0)
 	uint HasSky;          // Skylighting's probes are in: sky light in the fog
 	uint LocalLights;     // Lights glowing in the fog: 0 off, 1 the closest 4, 2 the closest 8 (FogLights); 3 per cell (CellLight, 4l)
 	uint HasSceneShadow;  // The game's sun shadow cascades are in (t23): actors' shadows near the camera (4d)
-	float3 VLColour;      // Volumetric Lighting's own colour
 	uint HasVL;           // Volumetric Lighting is on: the fog's sun takes its colour, phase and strength
 	uint HasHistory;      // Last frame's fog is valid to blend with (TEMPORAL)
+	float3 VLColour;      // Volumetric Lighting's own colour
 	uint LightCount;      // FogLights this frame; on 3, the cell lights (TOP 3)
 	float NoiseFlow;      // The fog's motion carries the noise this many times as fast (a tuning slider)
 	float NoiseContrast;  // Stretches the noise round its middle: clearer clumps and gaps (a tuning slider)
@@ -57,19 +55,19 @@ Texture2D<float> GroundMax : register(t3);     // Per resident tile, its highest
 Texture2DArray<float4> Bed : register(t4);     // Per level: x height, z kind (2 closed)
 Texture2D<uint> ContactLow : register(t5);     // Lowest and highest point of what stands over each texel (FogContactCS)
 Texture2D<uint> ContactHigh : register(t6);
-Texture3D<float> Noise : register(t7);        // Tiling Worley fbm from 8 cells a side: detail, the erosion octave (4k)
-Texture3D<float> ClumpNoise : register(t10);  // Tiling Perlin-Worley from 4 cells: clumps
-Texture2D<float> BankNoise : register(t11);
-Texture2D<float2> LandMap : register(t12);
-Texture2D<float> FogTop : register(t15);  // The fog's highest top per TOP_TEXEL round the player, toroidal, max mips (TOP passes)
-Texture2D<float> LandscapeDepth : register(t13);
-Texture2DArray<float4> DrawA : register(t19);  // Per cell and level, toroidal as Column (TOP 3): x mean floor, y depth, zw velocity
-Texture2DArray<float4> DrawB : register(t21);  // Likewise: x churn, y share that carries fog, z settled depth, w light (PackLight)
-Texture2D<float2> LightFar : register(t20);    // Sun and sky visibility per TOP_TEXEL past the grid, toroidal as FogTop
-Texture2DArray<float2> DrawFloor : register(t22);
+Texture3D<float> Noise : register(t7);               // Tiling Worley fbm from 8 cells a side: detail, the erosion octave (4k)
+Texture3D<float> ClumpNoise : register(t10);         // Tiling Perlin-Worley from 4 cells: clumps
+Texture2D<float> BankNoise : register(t11);          // 2D, 8 cells and 32: banks, near and far
+Texture2D<float2> LandMap : register(t12);           // The loaded landscape: x height, y flags (fog may form, water), 32 units a texel
+Texture2D<float> FogTop : register(t15);             // The fog's highest top per TOP_TEXEL round the player, toroidal, max mips (TOP passes)
+Texture2D<float> LandscapeDepth : register(t13);     // The depth of the landscape alone (LandscapeDepth), as DepthTexture
+Texture2DArray<float4> DrawA : register(t19);        // Per cell and level, toroidal as Column (TOP 3): x mean floor, y depth, zw velocity
+Texture2DArray<float4> DrawB : register(t21);        // Likewise: x churn, y share that carries fog, z settled depth, w light (PackLight)
+Texture2D<float2> LightFar : register(t20);          // Sun and sky visibility per TOP_TEXEL past the grid, toroidal as FogTop
+Texture2DArray<float2> DrawFloor : register(t22);    // The solver's per-level mean floor and carrying share (FogBedCS), for TOP 3
 Texture2DArray<float3> CellLight : register(t28);    // 4l: per cell and level, as DrawA: Light Limit Fix's lights (TOP 3)
 Texture2D<float2> Carry : register(t26);             // How far the stir carried the fog (FogCarryCS, 9a), round the grid's middle
-Texture2DArray<float> SunShadowMap : register(t23);  // The game's sun shadow cascades, actors in them (Skylighting captures them)  // The solver's per-level mean floor and carrying share (FogBedCS), for TOP 3  // The depth of the landscape alone (LandscapeDepth), as DepthTexture  // The loaded landscape: x height, y flags (fog may form, water), 32 units a texel   // 2D, 8 cells and 32: banks, near and far
+Texture2DArray<float> SunShadowMap : register(t23);  // The game's sun shadow cascades, actors in them (Skylighting captures them)
 SamplerState LinearSampler : register(s0);
 SamplerState WrapSampler : register(s1);
 SamplerComparisonState ShadowSampler : register(s2);
@@ -414,7 +412,7 @@ float Uncut(float3 position)
 
 /** The surface a ray ends on, and how far its ground map is off there (the landscape is drawn as triangles, sampled
  * bilinearly): samples near the end take the surface's height (GROUND_FIX). */
-static float3 rayEnd = 0.0;
+static float3 rayEndPoint = 0.0;
 static float groundError = 0.0;
 
 /** Indoors, a cell this far under the highest round it is another pool (a drop), not blended into this one's top. */
@@ -663,7 +661,7 @@ float FogAt(float3 position, out float shading, out float upInLayer, out float2 
 		float forming = 0.0;
 		ground = Ground(position, forming, carries, ceiling);
 		settled = FarDepth * forming;
-		const float height = position.z - ground - groundError * exp(-distance(position.xy, rayEnd.xy) / GROUND_FIX_REACH);
+		const float height = position.z - ground - groundError * exp(-distance(position.xy, rayEndPoint.xy) / GROUND_FIX_REACH);
 		if (ground <= NO_GROUND || height < 0.0 || height > MaxDepth * FLUFF_REACH)
 			return 0.0;
 		column = FogColumn(position.xy, ground, forming, o_light, o_local);
@@ -673,7 +671,7 @@ float FogAt(float3 position, out float shading, out float upInLayer, out float2 
 	// Indoors the fog reaches down to the geometry (the rays stop there): under its layer's bottom counts as its bottom
 	const bool indoors = SharedData::InInterior && inside;
 	if (!indoors)
-		ground += groundError * exp(-distance(position.xy, rayEnd.xy) / GROUND_FIX_REACH);
+		ground += groundError * exp(-distance(position.xy, rayEndPoint.xy) / GROUND_FIX_REACH);
 	const float height = indoors ? max(position.z - ground, 0.0) : position.z - ground;
 	if (height < 0.0 || height > MaxDepth * FLUFF_REACH)
 		return 0.0;
@@ -900,7 +898,7 @@ float4 FogOverRay(float depth, float2 uv, float2 pixel)
 	const float endGround = Ground(endPoint + float3(0.0, 0.0, 1.0), formingB, carriesB, ceilingB);
 	// The landscape just over or under the ground map (its triangles against the map's texels): the map is that far off
 	// there. Only on the landscape: on a log or rock near the ground it flipped texel by texel along their edges (combs)
-	rayEnd = endPoint;
+	rayEndPoint = endPoint;
 	const bool onLandscape = HasLod == 0 || abs(surfaceDistance - landscapeDistance) < max(16.0, surfaceDistance * 0.005);
 	groundError = depth < 1.0 && onLandscape && abs(endPoint.z - endGround) < GROUND_FIX ? endPoint.z - endGround : 0.0;
 	const float probeSpan = rayLength * length(direction.xy) / TOP_PROBES;

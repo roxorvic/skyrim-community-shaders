@@ -143,8 +143,6 @@ private:
 		int32_t tileMin[2];
 		int32_t landCell[2];
 		float vlMix;  ///< Volumetric Lighting's own colour's share over the sun's (4e)
-		float hollowGain;
-		float farPoolDepth;
 		float contactCell;
 		int32_t contactMin[2];
 		uint32_t contactResolution;
@@ -156,12 +154,13 @@ private:
 		uint32_t hasSky;          ///< Skylighting's probes bound (t14)
 		uint32_t localLights;     ///< FogLights bound (t35): the setting, else 0; 3 for the cell lights (4l)
 		uint32_t hasSceneShadow;  ///< The game's sun shadow cascades bound (t23): actors' shadows near the camera (4d)
-		float vlColour[3];        ///< Volumetric Lighting's own colour (4e)
 		uint32_t hasVL;           ///< Volumetric Lighting is on: the fog's sun takes its colour, phase and strength
 		uint32_t hasHistory;      ///< Last frame's fog is valid to blend with (the TEMPORAL pass)
+		float vlColour[3];        ///< Volumetric Lighting's own colour (4e)
 		uint32_t lightCount;      ///< FogLights this frame, or the cell lights on 3
 		float noiseFlow;          ///< The fog's motion carries the noise this many times as fast
 		float noiseContrast;      ///< Stretches the noise round its middle
+		float pad[2];             ///< To a whole 16-byte row
 	};
 	static_assert(sizeof(GroundFogConstants) == 48 + 256 * 16 + 112);
 
