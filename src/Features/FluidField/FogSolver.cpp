@@ -1,6 +1,7 @@
 #include "FogSolver.h"
 
 #include <algorithm>
+#include <cassert>
 #include <climits>
 #include <cstring>
 #include <string>
@@ -191,8 +192,9 @@ namespace FluidFieldSim
 		else
 			context->Dispatch(a_groupsX, 1, 1);
 		// Unbound, so the next pass can read what this one wrote
-		ID3D11ShaderResourceView* nullSRVs[4] = {};
+		ID3D11ShaderResourceView* nullSRVs[8] = {};
 		ID3D11UnorderedAccessView* nullUAVs[4] = {};
+		assert(srvs.size() <= std::size(nullSRVs) && uavs.size() <= std::size(nullUAVs));
 		context->CSSetShaderResources(0, static_cast<UINT>(srvs.size()), nullSRVs);
 		context->CSSetUnorderedAccessViews(0, static_cast<UINT>(uavs.size()), nullUAVs, nullptr);
 	}
