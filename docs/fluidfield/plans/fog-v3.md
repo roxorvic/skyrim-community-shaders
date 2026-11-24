@@ -272,7 +272,9 @@ test spot each time.
   belongs to step 7.
 - **Next round (Victor, 2026-11-24):** after the merge of upstream dev (b4003cca8), a RenderDoc capture to read the
   fog's cost per pass in one frame (and whether it is drawn twice a frame), and to investigate where the fog is placed
-  wrongly.
+  wrongly. **Captured (2026-11-24, two interior frames, 2560 x 1440, Samples 48):** drawn once a frame in both; the
+  march 0.84 and 1.67 ms, the composite 0.13, the temporal blend 0.05, the cell pass 0.08 to 0.09, the top map 0.09,
+  the sim 0.26 to 0.28 (GPU, least of 5 replays). The costs are taken up in items 2b to 2d; the placement is still open.
 - **Vanilla ground fog effects (Victor, 2026-11-24, for later):** remove the game's own ground fog and mist effect
   meshes and use where they stood as sources for ours. `GroundMeshes` already sees and skips the `effects\` models; the
   `HiddenObjects` helper removed in 89a73930f hid such meshes for the water features and can come back for this.
@@ -373,6 +375,13 @@ between them, higher than both, gets its fog cut out. That's the moving-arc fail
 ms; the top map adds 0.066 ms). The full interval walk drew the same picture for 0.22 ms more (1.09–1.12 ms): the walk
 itself costs about 0.12 ms, and the samples it skips, in clear air, were already cheap. Victor chose the probes.
 
+**Measured again (2026-11-24, the march review, items 2b to 2d):** that result no longer holds since 2a ties a ray's
+steps to its band's length: in two interior captures (2560 x 1440, Samples 48) only 6 to 10% of the march's samples
+held fog and 62 to 70% of the marched rays found none. A walk over a per-cell top map cut the march from 0.845 to
+0.452 ms and from 1.667 to 0.850 ms in a RenderDoc replay (the walk itself 0.03 to 0.10 ms), with a fifth fewer samples
+in the fog; at a 12-unit step span, the same number as before, 0.513 and 0.961 ms. Victor chose the per-sample test
+alone (2b) for now: the walk is not built.
+
 ### 2a. Rays pay only for the fog they cross (added 2026-11-24, review B6)
 
 **Why:** every ray took Samples steps whether it crossed 30 units of fog or 3000, and `FogAt` read the contact map,
@@ -386,6 +395,57 @@ the banks and the rain holes even where the fog had already come to nothing.
 
 **Accept:** the fog looks as before (steep and short rays included); draw time measured before and after, looking down
 and across a valley.
+
+### 2b. Samples over the cells' fog top stop at one read (added 2026-11-24, march review A)
+
+**Why:** a RenderDoc replay of two interior captures (2560 x 1440, Samples 48, the build at b4003cca8; the march's
+shader replaced by instrumented copies, least of 5 passes) showed where the march's 0.845 and 1.667 ms go: 14.1 and 33.2
+million samples a frame, of which 9.8% and 6.4% hold fog. Every other sample still reads its four cells whole (13 texture
+loads indoors, 16 to 20 outdoors, 4 more with 4l's cell lights) before it finds no fog there.
+
+**Do:**
+
+- A map of the highest fog top a sample can find, per 2 x 2 blend of cells (`CellTop`, R32F, one texel a cell, toroidal
+  as DrawA): over the four cells a sample at that place blends and both their levels, the highest floor plus depth times
+  `FLUFF_REACH`, from DrawA as the march reads it; outdoors plus `GROUND_FIX` (the ray's end shifts the ground that
+  far). A small pass after TOP 3 (TOP 4).
+- `CellFog` reads it first, inside the grid's interior: a sample over it returns no fog, before any other cell read (4l's
+  cell lights too).
+- Exact, not a margin: `FogAt` gives no fog over the blended floor plus the blended depth times `FLUFF_REACH`, and a
+  blend never rises over its highest part.
+- Proof without a cost in the game: a compile-time variant of the march (`CELL_TOP_CHECK`) that works the bound out in
+  place, drops nothing and writes how many samples with fog lay over it; run in a replay, it must write 0 everywhere.
+
+**Accept:** the same picture (the half-resolution output equal bit for bit in a replay); 0 samples with fog over the
+bound; the march's time measured before and after.
+
+### 2c. Small costs out of the march and the composite (added 2026-11-24, march review B, D, E)
+
+**Why:** three reads or sums the draw did without need, found in the same review.
+
+**Do:**
+
+- Indoors `CellFog` no longer reads the bed: TOP 3 gives a cell a floor (DrawA.x) only where its bed is not closed, so the
+  floor alone says the cell is open.
+- The composite reads its nine half-resolution fog texels first and returns where all are clear, before the depth, the
+  nine distances and the weights.
+- `StepGrowth` once a ray: both halves have the same length and step count.
+
+**Accept:** the same picture bit for bit (the march's and the composite's outputs compared in a replay); times measured.
+
+### 2d. The top map's mips overlap (added 2026-11-24, march review bug 3)
+
+**Why:** a ray's band takes the highest of 9 probes, each one texel of the top map's mip whose texels span the probes'
+spacing. Only mip 0 is dilated (a texel, 64 units): a ray crossing mip texels diagonally passes through the corner of a
+texel no probe reads, up to about a third of a texel (90 units on mip 2), and fog standing higher there than in the
+texels read could be cut. Not seen: the band's margins (`FLUFF_REACH`, `LEVEL_STEP`, `GROUND_FIX`) hide it.
+
+**Do:** each mip texel is the highest of the 4 x 4 texels of the mip before it round its own four (one more on every
+side), in place of its own four. A texel then holds every top within one of its own widths of any point in it, so a
+probe covers the ray half a spacing to either side whatever the ray's direction.
+
+**Accept:** no fog cut on a rise between the camera and distant fog (Victor's check, as item 2); the band's growth and
+the cost measured in a replay.
 
 ### 3. Lighting per cell (draw optimisation 1)
 
@@ -651,6 +711,66 @@ Victor wants Light Limit Fix fully integrated.
 **Accept:** a torch or campfire lights the fog round it and not behind a wall; the glow stays put as the camera moves
 and varies along a ray; lightning flashes light the fog; with Nearest or without LLF, as before. The strength constant
 needs tuning in game.
+
+### 4m. Wisps fade out within the fog's reach (added 2026-11-24, march review)
+
+**Why:** wisps fade out from the fog's top to twice its top, which with full billow and lift is 3.6 times the depth; the
+march gives no fog over `FLUFF_REACH` (2.8) times the depth, where such a wisp still has 42% of its density: a flat
+ceiling over churned deep fog.
+
+**Do:** the wisps fade out to the lower of twice the top and the depth times `FLUFF_REACH`.
+
+**Accept:** over a wake in deep fog the wisps thin out with no flat cut; still fog unchanged (its wisps ended under the
+reach already).
+
+### 4n. Rain holes whole (added 2026-11-24, march review bug 4)
+
+**Why:** a hole is up to 2.8 ripple radii wide (2.8 grid squares at Wetness Effects' default radius), but `RainHoles`
+searched only the 3 x 3 squares round the sample: the larger holes were cut off square, a square and a half from their
+drop.
+
+**Do:** search as far as the largest hole reaches, if the cost allows; else cap the holes at what the search covers.
+The cost per fog sample in rain measured in a replay with the rain forced on, before choosing.
+
+**Accept:** round holes at every size (Victor's check in rain); the cost per sample in rain reported.
+
+### 4o. The once-a-ray lights' point weighted by the fog in front (added 2026-11-24, march review bug 1)
+
+**Why:** the pick's lights (4j, Nearest and All without Light Limit Fix) are looked up once a ray at the fog's
+scatter-weighted middle. The ray's far half marches back to front, so its samples were weighted by the fog behind them
+and not by the near half's: in dense fog the point lay too far along the ray.
+
+**Do:** each half sums its point by the fog in front of each sample within the half (back to front: the sum so far times
+the step's transmittance, plus the step's); the far half's sum then counts by what the near half lets through.
+
+**Accept:** a torch's glow in dense fog sits where the fog facing the camera is, not behind it; thin fog as before.
+
+### 4p. History: bilinear, by the fog's own distance, right under dynamic resolution (added 2026-11-24, march review)
+
+**Why:** three faults in the temporal pass (4a/4b). It took last frame's fog at the nearest texel, so under a slow
+camera the history moved in whole half-resolution texels (a likely cause of the pixelated trail). It found last frame's
+place by the surface behind the fog: right for fog seen against its own ground, wrong for fog seen across a pool against
+a far wall, whose history slid with the wall. And it took the history's texel from the whole target's size, wrong when
+dynamic resolution renders into part of it.
+
+**Do:**
+
+- Last frame's fog sampled bilinearly at the reprojected place; the distance test keeps the nearest texel. The fog gets
+  slightly softer: expected.
+- The march writes, beside the surface's distance, the fog's own: its scatter-weighted middle along the ray (the sum 4o
+  corrects), the surface's where the ray crosses no fog. The temporal pass reprojects that point; the test for another
+  surface still compares the surface's distance.
+- The history's place scaled by last frame's dynamic resolution ratio and kept inside the part rendered.
+
+**Accept:** no blocky crawl in the fog under a slow camera; fog over a pool against a far wall holds while strafing; no
+change at depth edges (Victor's checks, moving and still).
+
+### 4q. Clean-ups from the march review (added 2026-11-24)
+
+- The ray end's global (`rayEnd`) no longer shares its name with `FogOverRay`'s local.
+- The comments stranded on one declaration are back on their own.
+- `HollowGain` and `FarPoolDepth` leave the draw's constants (no entry read them), and with them the `MakeLayer()` call
+  that filled one.
 
 ### 5. Ambient drift from a texture (sim optimisation 6)
 
