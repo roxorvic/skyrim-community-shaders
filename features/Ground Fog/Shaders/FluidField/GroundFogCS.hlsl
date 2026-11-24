@@ -849,7 +849,8 @@ float4 FogOverRay(float depth, float2 uv, float2 pixel)
 	// Light: the sun scattered toward the eye (forward and backward lobes), and the sky's average, through CS's colour helpers
 	const float cosTheta = dot(direction, SharedData::DirLightDirection.xyz);
 	float phase = lerp(HenyeyGreenstein(cosTheta, PHASE_FORWARD), HenyeyGreenstein(cosTheta, PHASE_BACKWARD), PHASE_BACK_SHARE) * 4.0 * Math::PI;
-	float3 sunColour = Color::DirectionalLight(SharedData::DirLightColor.xyz) * (1.0 - SharedData::InInterior);
+	// Indoors only with Interior Sun (9h): the cell's directional light is no sun otherwise
+	float3 sunColour = Color::DirectionalLight(SharedData::DirLightColor.xyz) * (SharedData::HasDirectionalShadows ? 1.0 : 0.0);
 	float sunShare = SUN_SHARE;
 	if (HasVL != 0) {
 		// 4e: as Volumetric Lighting scatters the sun (its phase, ISVolumetricLightingGenerateCS's; its colour; its strength)

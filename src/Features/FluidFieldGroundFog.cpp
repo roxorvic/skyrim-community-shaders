@@ -3,6 +3,7 @@
 #include "../I18n/I18n.h"
 #include "Deferred.h"
 #include "Features/CloudShadows.h"
+#include "Features/InteriorSun.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
 #include "Features/Skylighting.h"
@@ -780,6 +781,8 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 	// 4e: with Volumetric Lighting on, the fog's sun takes its colour, phase and strength (the weather's, as SkySync reads them)
 	static const auto* volumetricLighting = reinterpret_cast<const RE::BSVolumetricLightingRenderData*>(REL::RelocationID(527719, 414629).address() - offsetof(RE::BSVolumetricLightingRenderData, color));
 	const bool vlOn = globals::features::volumetricLighting.loaded && globals::game::bEnableVolumetricLighting && *globals::game::bEnableVolumetricLighting;
+	// 9h: indoors the sun lights and shadows the fog only through Interior Sun (its cells render the sun's cascades)
+	const bool sunHere = !currentPlace || globals::features::interiorSun.IsActiveInteriorSun();
 
 	// Last frame's fog is no use after a cut (a load, a teleport, a big jump)
 	{
@@ -817,10 +820,10 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 		.vlPhase = { vlOn ? volumetricLighting->phaseFunction.scattering : 0.0f, vlOn ? volumetricLighting->phaseFunction.contribution : 0.0f },
 		.hasLod = FluidFieldSim::LandscapeDepth::GetSRV() ? 1u : 0u,
 		.vlIntensity = vlOn ? volumetricLighting->intensity : 0.0f,
-		.hasSunShadow = sunShadowSRV && directionalShadowSRV && !currentPlace ? 1u : 0u,
+		.hasSunShadow = sunShadowSRV && directionalShadowSRV && sunHere ? 1u : 0u,
 		.hasSky = skySRV && !currentPlace ? 1u : 0u,
 		.localLights = lightCount > 0 ? settings.LocalLights : 0u,
-		.hasSceneShadow = sceneShadowSRV && directionalShadowSRV && !currentPlace ? 1u : 0u,
+		.hasSceneShadow = sceneShadowSRV && directionalShadowSRV && sunHere ? 1u : 0u,
 		.vlColour = { volumetricLighting->color.red, volumetricLighting->color.green, volumetricLighting->color.blue },
 		.hasVL = vlOn && !currentPlace ? 1u : 0u,
 		.hasHistory = historyValid ? 1u : 0u,

@@ -663,6 +663,7 @@ and mines.
       `LocTypeDraugrCrypt`, `LocTypeDwarvenAutomatons`, `LocTypeMine`, `LocTypeAnimalDen`, `LocTypeDungeon`);
     - per-kind amounts (thicker in barrows and caves, thin in Dwemer ruins) as data, not code.
 - **Lighting:** no sun or sky in interiors. Local lights carry it (torches, braziers), plus the cell's ambient light.
+  (Since 2026-11-24, item 9h: the sun where Interior Sun lets it in.)
 - **Look:** a per-kind tint and density, with the dungeon list in JSON next to the weather rules from item 11.
 - **Deviation (Victor, 2026-11-19): indoors, one plane of fog on the navmesh.** Mesh-only ground took boulder, pillar and
   altar tops for floor, missed floors under balconies (no underside found) and turned step edges into rock. Where the cell
@@ -763,6 +764,19 @@ comments that still spoke of falls, shallow water and the depth map. Kept: `Wate
 and `LandscapeCache` (the ground where no tile is built).
 
 **Accept:** builds; `SolverTest` passes; no change in game.
+
+### 9h. Interior Sun lights the indoor fog (added 2026-11-24, review C3)
+
+**Why:** indoors the fog's sun was zeroed and its shadows off, so in a cell where Interior Sun lets sunlight in (roof
+holes, broken ceilings) the fog stayed dark while the floor under it was sunlit. Victor had planned this.
+
+**Do:** the sun's colour is kept wherever `SharedData::HasDirectionalShadows` (outdoors, or indoors with Interior Sun
+active: the game renders the sun's shadow cascades there and Volumetric Shadows copies them); the shadow map and the
+cascades (4d) are bound indoors under the same condition (`InteriorSun::IsActiveInteriorSun`). Sky visibility and
+Volumetric Lighting stay off indoors. As on the surfaces indoors, past the shadow distance the sun is unshadowed.
+
+**Accept:** in an Interior Sun cell, a shaft through a roof hole lights the fog under it and the rest stays dark; in other
+interiors, the fog as before.
 
 ### 10. Physics clutter as movers (review missing 4)
 
