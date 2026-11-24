@@ -1059,8 +1059,27 @@ float2 LightAt(float3 world)
 				continue;
 			}
 		}
-		DrawAOut[texel] = float4(open ? drawFloor.x : -1.0e7, column.xyz);
-		DrawBOut[texel] = float4(column.w, drawFloor.y, settled, PackLight(open && column.x > 0.5 ? LightAt(float3(centre, bed.x + 0.5 * column.x)) : 1.0));
+		// 4h: the depth smoothed over the open cells round it on this floor, so the march's bilinear shows no cell steps;
+		// never across rock, closed cells or a ledge
+		float smoothed = 0.0, smoothWeights = 0.0;
+		[unroll] for (int sy = -1; sy <= 1; sy++)
+		{
+			[unroll] for (int sx = -1; sx <= 1; sx++)
+			{
+				const int2 other = cell + int2(sx, sy);
+				const uint3 otherTexel = uint3(uint2(other) & (Resolution - 1), level);
+				const float otherKind = Bed[otherTexel].z;
+				const float otherFloor = DrawFloor[otherTexel].x;
+				if (any(other < GridMin) || any(other >= GridMin + int(Resolution)) || otherKind == 1.0 || otherKind == 2.0 || otherFloor <= NO_FLOOR || abs(otherFloor - drawFloor.x) >= LEVEL_STEP)
+					continue;
+				const float w = (sx == 0 ? 2.0 : 1.0) * (sy == 0 ? 2.0 : 1.0);
+				smoothed += Column[otherTexel].x * w;
+				smoothWeights += w;
+			}
+		}
+		const float depth = smoothWeights > 0.0 ? smoothed / smoothWeights : column.x;
+		DrawAOut[texel] = float4(open ? drawFloor.x : -1.0e7, depth, column.yz);
+		DrawBOut[texel] = float4(column.w, drawFloor.y, settled, PackLight(open && depth > 0.5 ? LightAt(float3(centre, bed.x + 0.5 * depth)) : 1.0));
 	}
 	const int2 topMin = TopMin();
 	const int2 world = topMin + ((int2(id.xy) - topMin) & (TOP_TEXELS - 1));

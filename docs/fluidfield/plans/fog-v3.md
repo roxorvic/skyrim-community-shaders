@@ -527,6 +527,19 @@ every 2 s, so the shear never stretches the clumps into streaks. No new settings
 
 **Accept:** in wind and in a wake, the fog's top visibly slides over its bottom; still fog unchanged.
 
+### 4h. Depth smoothed per cell (added 2026-11-24, review D2)
+
+**Why:** the march reads the fog's depth bilinearly from 12-unit cells, so a wake's edge and the fog's rim show the cell
+grid as steps (the pixelated trail).
+
+**Do:** TOP 3 writes each cell's depth (DrawA.y) as a 3 × 3 binomial mean over itself and its neighbours on the same
+level (array slice) that are open (not rock, not closed, with a floor) and whose floor is within LEVEL_STEP of its own,
+inside the grid. Never across rock, closed cells (walls indoors) or a ledge. The sim's own depth is untouched; the indoor
+and outdoor branches of `CellFog` both read the smoothed value. Cells under rocks and logs keep their fill.
+
+**Accept:** a wake's edge and the fog's rim are smooth, no cell steps; ledges, rocks and walls stay sharp; no fog appears
+on rocks or through walls.
+
 ### 5. Ambient drift from a texture (sim optimisation 6)
 
 **Problem:** `FogInputsCS`' `AmbientDrift` evaluates about 64 hash-noise lookups per cell per level per frame.
