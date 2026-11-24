@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <string>
 #include <string_view>
@@ -114,6 +116,16 @@ namespace FluidFieldSim
 		std::mutex blastMutex;
 		std::vector<Blast> blasts;
 		std::vector<RE::ObjectRefHandle> shouters;  ///< Shouts cast since the last update (under blastMutex)
+		/** @brief The hooks record only while the fog steps: each Update pushes this ahead (steady clock ticks), so
+		 * nothing piles up where there is no fog. */
+		std::atomic<std::chrono::steady_clock::rep> listenUntil{ 0 };
+		constexpr std::chrono::seconds LISTEN_FOR{ 1 };
+		constexpr std::size_t MOST_HEARD = 64;
+
+		bool Listening()
+		{
+			return std::chrono::steady_clock::now().time_since_epoch().count() < listenUntil.load(std::memory_order_relaxed);
+		}
 
 		struct ExplosionUpdate
 		{
@@ -121,9 +133,9 @@ namespace FluidFieldSim
 			{
 				func(a_this, a_delta);
 				const auto& data = a_this->GetExplosionRuntimeData();
-				if (data.age < BLAST_SECONDS) {
+				if (data.age < BLAST_SECONDS && Listening()) {
 					std::scoped_lock lock(blastMutex);
-					if (blasts.size() < 64)
+					if (blasts.size() < MOST_HEARD)
 						blasts.push_back({ a_this->GetPosition(), data.radius, data.age });
 				}
 			}
@@ -135,9 +147,10 @@ namespace FluidFieldSim
 			RE::BSEventNotifyControl ProcessEvent(const RE::TESSpellCastEvent* a_event, RE::BSTEventSource<RE::TESSpellCastEvent>*) override
 			{
 				const auto* spell = a_event ? RE::TESForm::LookupByID<RE::MagicItem>(a_event->spell) : nullptr;
-				if (spell && a_event->object && spell->GetSpellType() == RE::MagicSystem::SpellType::kVoicePower) {
+				if (spell && a_event->object && spell->GetSpellType() == RE::MagicSystem::SpellType::kVoicePower && Listening()) {
 					std::scoped_lock lock(blastMutex);
-					shouters.push_back(a_event->object->GetHandle());
+					if (shouters.size() < MOST_HEARD)
+						shouters.push_back(a_event->object->GetHandle());
 				}
 				return RE::BSEventNotifyControl::kContinue;
 			}
@@ -186,6 +199,11 @@ namespace FluidFieldSim
 
 	void AirSources::Clear()
 	{
+		{
+			std::scoped_lock lock(blastMutex);
+			blasts.clear();
+			shouters.clear();
+		}
 		shouts.clear();
 		projectiles.clear();
 		history.clear();
@@ -202,6 +220,14 @@ namespace FluidFieldSim
 		updateCounter++;
 		if (!(a_deltaTime > 0.0f))
 			return;
+		// The hooks listen while the fog steps; after a gap (no fog here, a pause) what they and the shouts held is stale
+		const auto now = std::chrono::steady_clock::now();
+		if (now.time_since_epoch().count() >= listenUntil.exchange((now + LISTEN_FOR).time_since_epoch().count())) {
+			std::scoped_lock lock(blastMutex);
+			blasts.clear();
+			shouters.clear();
+			shouts.clear();
+		}
 
 		std::vector<Candidate> candidates;
 		const auto consider = [&](RE::Actor* a_actor) {
@@ -226,7 +252,7 @@ namespace FluidFieldSim
 			const RE::NiPoint3 previous = seen.position;
 			seen.position = a_position;
 			seen.lastSeen = updateCounter;
-			if (!hasPrevious || pushers.size() >= a_maxMovers || a_strength <= 0.0f)
+			if (!hasPrevious || a_strength <= 0.0f)
 				return;
 			const float vx = (a_position.x - previous.x) / a_deltaTime;
 			const float vy = (a_position.y - previous.y) / a_deltaTime;
@@ -246,8 +272,7 @@ namespace FluidFieldSim
 				.pad = 0.0f });
 		};
 		const auto contact = [&](const RE::NiPoint3& a_from, const RE::NiPoint3& a_to, float a_radius, float a_bottom, float a_top) {
-			if (contacts.size() < a_maxMovers)
-				contacts.push_back({ .from = { a_from.x, a_from.y }, .to = { a_to.x, a_to.y }, .radius = a_radius, .shove = 0.0f, .velocity = {}, .cut = 1.0f, .bottom = a_bottom, .top = a_top, .pad = 0.0f });
+			contacts.push_back({ .from = { a_from.x, a_from.y }, .to = { a_to.x, a_to.y }, .radius = a_radius, .shove = 0.0f, .velocity = {}, .cut = 1.0f, .bottom = a_bottom, .top = a_top, .pad = 0.0f });
 		};
 
 		for (const auto& candidate : candidates) {
@@ -260,12 +285,16 @@ namespace FluidFieldSim
 			const bool close = candidate.distanceSquared < a_contactReach * a_contactReach;
 			bool skeleton = false;
 			Bones* cached = root && close ? &BonesOf(*actor, *root) : nullptr;
+			// A dead body's legs and parts come with its ragdoll's bones below
+			const bool dead = actor->IsDead();
 			if (cached) {
 				for (std::size_t i = 0; i < HUMANOID_PARTS.size(); i++) {
 					auto* node = cached->parts[i].get();
 					if (!node)
 						continue;
 					skeleton = true;
+					if (dead)
+						continue;
 					const auto& position = node->world.translate;
 					if (position.z - feet <= MAX_HEIGHT_ABOVE_FEET * scale)
 						push(actorKey | i, position, HUMANOID_PARTS[i].radius * scale, position.z + HUMANOID_PARTS[i].radius * scale);
@@ -273,7 +302,7 @@ namespace FluidFieldSim
 				// The legs as capsules, hip to knee and knee to foot
 				for (const auto& leg : cached->legs) {
 					for (int k = 0; k < 2; k++) {
-						if (!leg[k] || !leg[k + 1])
+						if (dead || !leg[k] || !leg[k + 1])
 							continue;
 						const auto& a = leg[k]->world.translate;
 						const auto& b = leg[k + 1]->world.translate;
@@ -301,24 +330,31 @@ namespace FluidFieldSim
 					// The tip's sweep since the last step: a slash cuts a sheet, not a line
 					contact(previousTip, tip, BLADE_RADIUS * scale, std::min(previousTip.z, tip.z) - BLADE_RADIUS, std::max(previousTip.z, tip.z) + BLADE_RADIUS);
 					const RE::NiPoint3 swing = (tip - previousTip) / a_deltaTime;
-					if (hasPrevious && swing.Length() > MIN_SPEED && pushers.size() < a_maxMovers)
+					if (hasPrevious && swing.Length() > MIN_SPEED)
 						pushers.push_back({ .from = { previousTip.x, previousTip.y }, .to = { tip.x, tip.y }, .radius = 20.0f * scale, .shove = 0.0f, .velocity = { swing.x * SWING_PUSH * a_strength, swing.y * SWING_PUSH * a_strength }, .cut = 0.0f, .bottom = std::min(previousTip.z, tip.z) - BLADE_RADIUS, .top = std::max(previousTip.z, tip.z) + BLADE_RADIUS, .pad = 0.0f });
 				}
 			}
-			// A dead body (a ragdoll): every bone of its skeleton cuts the fog, and pushes it while it falls
-			if (root && close && actor->IsDead()) {
-				uint32_t bone = 0;
-				RE::BSVisit::TraverseScenegraphObjects(root, [&](RE::NiAVObject* a_object) {
-					auto* parent = a_object->parent;
-					if (!a_object->AsNode() || !parent || !IsSkeletonBone(a_object) || !IsSkeletonBone(parent) || bone >= RAGDOLL_BONES)
+			// A dead body (a ragdoll): its skeleton's bones cut the fog, and push it while they move. Found once per body
+			// (fingers left out); read where they are every step, so a body dragged or hit is followed at once
+			if (cached && dead) {
+				if (!cached->ragdollFound) {
+					cached->ragdollFound = true;
+					RE::BSVisit::TraverseScenegraphObjects(root, [&](RE::NiAVObject* a_object) {
+						auto* parent = a_object->parent;
+						if (cached->ragdoll.size() < RAGDOLL_BONES && a_object->AsNode() && parent && IsSkeletonBone(a_object) && IsSkeletonBone(parent) &&
+							std::string_view(a_object->name.c_str()).find("Finger") == std::string_view::npos)
+							cached->ragdoll.push_back({ RE::NiPointer<RE::NiAVObject>(parent), RE::NiPointer<RE::NiAVObject>(a_object), IsTorsoBone(a_object) });
 						return RE::BSVisit::BSVisitControl::kContinue;
-					const auto& a = parent->world.translate;
-					const auto& b = a_object->world.translate;
-					const float r = (IsTorsoBone(a_object) ? TORSO_RADIUS : LIMB_RADIUS) * scale;
+					});
+				}
+				uint32_t bone = 0;
+				for (const auto& [upper, lower, torso] : cached->ragdoll) {
+					const auto& a = upper->world.translate;
+					const auto& b = lower->world.translate;
+					const float r = (torso ? TORSO_RADIUS : LIMB_RADIUS) * scale;
 					contact(a, b, r, std::min(a.z, b.z) - r, std::max(a.z, b.z) + r);
 					push(actorKey | (0x80 + bone++), b, r, b.z + r);
-					return RE::BSVisit::BSVisitControl::kContinue;
-				});
+				}
 			}
 			// Creatures without a humanoid skeleton, and everyone farther out, by their whole body
 			if (!skeleton) {
@@ -354,7 +390,7 @@ namespace FluidFieldSim
 			for (const auto* list : { &manager->limited, &manager->unlimited }) {
 				for (const auto& handle : *list) {
 					const auto projectile = handle.get();
-					if (!projectile || pushers.size() >= a_maxMovers)
+					if (!projectile)
 						continue;
 					const auto position = projectile->GetPosition();
 					if (std::abs(position.x - a_playerPos.x) > a_outerReach || std::abs(position.y - a_playerPos.y) > a_outerReach)
@@ -399,8 +435,6 @@ namespace FluidFieldSim
 			shouters.clear();
 		}
 		for (const auto& blast : newBlasts) {
-			if (pushers.size() >= a_maxMovers)
-				break;
 			const float r = std::max(blast.radius * 0.5f, 60.0f);
 			const float fade = 1.0f - blast.age / BLAST_SECONDS;
 			pushers.push_back({ .from = { blast.position.x, blast.position.y }, .to = { blast.position.x, blast.position.y }, .radius = r, .shove = BLAST_SHOVE * fade * a_strength, .velocity = {}, .cut = BLAST_CUT * fade, .bottom = blast.position.z - blast.radius, .top = blast.position.z + blast.radius, .pad = 0.0f });
@@ -408,7 +442,7 @@ namespace FluidFieldSim
 		for (auto& [shouter, left] : shouts) {
 			const auto ref = shouter.get();
 			left -= a_deltaTime;
-			if (!ref || pushers.size() + 4 > a_maxMovers)
+			if (!ref)
 				continue;
 			// A cone ahead: four pushers, wider and farther out
 			const float heading = ref->GetAngleZ();
@@ -424,11 +458,21 @@ namespace FluidFieldSim
 		// Fires: their heat dries the air, so the fog clears round them (down to well under a fire on a raised base, a forge); a
 		// gentle outward push churns the edge, which lifts it
 		for (const auto& fire : a_heat) {
-			if (pushers.size() >= a_maxMovers)
-				break;
 			if (std::abs(fire.x - a_playerPos.x) > a_outerReach || std::abs(fire.y - a_playerPos.y) > a_outerReach)
 				continue;
 			pushers.push_back({ .from = { fire.x, fire.y }, .to = { fire.x, fire.y }, .radius = fire.radius, .shove = HEAT_SHOVE, .velocity = {}, .cut = HEAT_CUT, .bottom = fire.z - 200.0f, .top = fire.z + 200.0f, .pad = 0.0f });
+		}
+
+		// Over the cap, the nearest to the player stay, whatever they are (a fire at hand before an actor far off)
+		gathered = { pushers.size(), contacts.size() };
+		for (auto* movers : { &pushers, &contacts }) {
+			if (movers->size() <= a_maxMovers)
+				continue;
+			std::ranges::nth_element(*movers, movers->begin() + a_maxMovers, {}, [&](const Mover& a_mover) {
+				const float dx = 0.5f * (a_mover.from[0] + a_mover.to[0]) - a_playerPos.x, dy = 0.5f * (a_mover.from[1] + a_mover.to[1]) - a_playerPos.y;
+				return dx * dx + dy * dy;
+			});
+			movers->resize(a_maxMovers);
 		}
 
 		std::erase_if(bones, [&](const auto& a_entry) { return updateCounter - a_entry.second.lastSeen > FORGET_AFTER; });

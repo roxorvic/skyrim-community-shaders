@@ -46,6 +46,7 @@ struct FluidFieldGroundFog : Feature
 		float EaseIn = 20.0f;           ///< Seconds for fog to form back (about two thirds of the way)
 		uint FogDetail = 1;             ///< CELL_SIZES index
 		float Stir = 1.0f;              ///< How hard moving actors push the fog
+		uint Movers = 256;              ///< Most movers at once (64, 128 or 256); over it, the nearest to the player
 		float DistantReach = 0.9f;      ///< How far the distant fog reaches, as a share of the LOD terrain's reach
 		uint LocalLights = 1;           ///< Torches and fires glowing in the fog: 0 off, 1 the 4 closest to the camera, 2 the 8 closest
 		uint Samples = 24;              ///< Samples along each view ray (more: finer shadow edges, more cost)
@@ -202,6 +203,7 @@ private:
 	bool solverFailed = false;
 	/** @brief Main-thread milliseconds of the ground update, smoothed (the UI shows it). */
 	float groundMs = 0.0f;
+	float moversMs = 0.0f;  ///< Likewise, of gathering the movers
 	winrt::com_ptr<ID3D11ComputeShader> groundFogCS;
 	winrt::com_ptr<ID3D11ComputeShader> groundFogCompositeCS;  ///< Lays the half-resolution fog over the scene
 	winrt::com_ptr<ID3D11ComputeShader> groundDebugCS;

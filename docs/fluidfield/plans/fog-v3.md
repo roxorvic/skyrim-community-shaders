@@ -270,6 +270,16 @@ test spot each time.
   dungeon list).
 - **Water:** still water counts as ground at its surface, with a strong source; fast water gets strong evaporation. That
   belongs to step 7.
+- **Distant layer (Victor, 2026-11-24):** the landscape depth pass stays, but the distant fog itself needs a visual and
+  logic pass: it lights badly and climbs steep mountains far off. Its reach slider only fades it; the pass still draws
+  the terrain to the horizon. Terrain Blending's terrain depth cannot replace the pass (near terrain only, overwritten
+  before the fog draws).
+- **Ground logic (Victor, 2026-11-24):** indoors the navmesh puts fog in unwanted places and the build runs the whole
+  outdoor pipeline to pick a floor: the indoor logic needs refining as a whole, after the hole log's result (TEMP log in
+  `GroundTiles::Build`, cache version 17). Outdoors wants a logic pass too, later.
+- **Navmesh seams:** indoor tiles are handed navmesh triangles within 8 units but spread the floor over 56, so strips
+  along tile borders get no ground (Bleak Falls Barrow: 799 texels in 41 of 100 tiles). Fix proposed (copy within 56
+  units), not yet approved.
 - **Coexistence:** agreed change (Victor, 2026-11-12): coordinate with Exponential Height Fog (action plan items 18-23);
   back off only for GroundFog (Nexus 198571).
 
@@ -777,6 +787,34 @@ Volumetric Lighting stay off indoors. As on the surfaces indoors, past the shado
 
 **Accept:** in an Interior Sun cell, a shaft through a roof hole lights the fog under it and the rest stays dark; in other
 interiors, the fog as before.
+
+### 9i. Movers: real speeds, a cap by proximity, cached corpses, hooks that listen only in fog (added 2026-11-24)
+
+**Why (review of `AirSources::Update`, Victor's decisions 2026-11-24):**
+
+- Speeds were distances over the sim's capped step, so under 30 fps every push was too strong.
+- Cuts (fires, spells, blasts, shouts) cleared a share of the fog per step: more often at a higher frame rate.
+- One cap of 256 was filled by actors first; fires, projectiles, blasts and shouts were dropped in a busy scene.
+- Every nearby corpse's whole scene graph was walked each frame, with string work per node.
+- Explosions and shouts were recorded even with no fog stepping, and replayed in one frame when it stepped again.
+
+**Do:**
+
+- Speeds from the frame's real time. The sim's step stays capped at 1/30 s (under 30 fps the fog runs slow; accepted).
+- A cut is the share cleared in a step at 45 steps a second (`CUT_RATE`, FogInputsCS), whatever the frame rate.
+- Everything is gathered, then the nearest to the player are kept, whatever they are. The cap is a setting, **Movers**:
+  64, 128 or 256. The settings UI shows how many were found and kept, and the main-thread time (to measure the cap).
+- A dead body's bones are found once per body (fingers left out, 48 at most) and read each step, so a body that is
+  dragged or hit is followed with no wake logic. A dead humanoid's legs are no longer cut twice.
+- The hooks record only while the fog steps (a one-second window each step renews); after a gap the lists start empty.
+  Both lists are capped at 64.
+
+**Accept:**
+
+- At 30 and at 60 fps a run through fog parts it alike, and a fire's clearing is the same size.
+- A battle with many actors and corpses: fires near the player still clear the fog; the UI's counts show the cap at work.
+- Leaving a house with no fog after casting spells and shouting there: nothing bursts in the fog outside.
+- Cost at 64, 128 and 256 read from the UI (main thread) and the profiler's Fog Splat and Fog Contact (GPU).
 
 ### 10. Physics clutter as movers (review missing 4)
 

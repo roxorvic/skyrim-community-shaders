@@ -15,6 +15,9 @@ RWTexture2DArray<float> Depth : register(u0);
 RWTexture2DArray<float4> Flux : register(u1);  // Ping-pong: typed loads of RGBA16F are optional on D3D11
 RWTexture2DArray<int> Force : register(u2);    // FogSplatCS's; cleared here once read
 
+/** Steps a second the movers' cuts are tuned at (between 30 and 60 fps). */
+static const float CUT_RATE = 45.0;
+
 /** A slope's share of the fog forming on flats. */
 static const float SLOPE_SOURCE = 0.35;
 
@@ -128,7 +131,8 @@ float Curl(int2 cell, uint level)
 			depth += max(GroundThickness - depth, 0.0) * saturate(SourceRate * bed.y * Flatness(cell, level, bed.x) * DeltaTime);
 		depth -= max(depth - PoolDepth, 0.0) * saturate(EvaporateRate * DeltaTime);
 	}
-	depth *= 1.0 - cut;
+	// A cut is the share cleared in a step at CUT_RATE steps a second, so fires and spells clear alike at any frame rate
+	depth *= pow(1.0 - cut, DeltaTime * CUT_RATE);
 	// Rain: each tick, a share of the top level's cells is struck (as CS's puddle ripples, from intensity and time)
 	if (Rain > 0.0 && level == 0 && Open(cell, bed.x + depth)) {
 		static const float TICKS = 20.0, STRUCK = 0.006, DENT = 0.35;

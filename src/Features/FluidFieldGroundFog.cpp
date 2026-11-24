@@ -32,6 +32,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	EaseIn,
 	FogDetail,
 	Stir,
+	Movers,
 	DistantReach,
 	LocalLights,
 	Samples,
@@ -87,6 +88,13 @@ void FluidFieldGroundFog::DrawSettings()
 		if (ImGui::SliderFloat(T(TKEY("distant_reach"), "Distant Fog Reach"), &reach, 30.0f, 100.0f, "%.0f%%", ImGuiSliderFlags_AlwaysClamp))
 			settings.DistantReach = reach / 100.0f;
 		tooltip(T(TKEY("distant_reach_tooltip"), "How far the distant fog reaches, as a share of the distant terrain's reach. It lies on the distant terrain, not on water."));
+		static constexpr uint MOVER_CAPS[] = { 64, 128, 256 };
+		static constexpr const char* MOVER_LABELS[] = { "64", "128", "256" };
+		int movers = settings.Movers <= MOVER_CAPS[0] ? 0 : settings.Movers <= MOVER_CAPS[1] ? 1 :
+		                                                                                       2;
+		if (ImGui::Combo(T(TKEY("movers"), "Movers"), &movers, MOVER_LABELS, IM_ARRAYSIZE(MOVER_LABELS)))
+			settings.Movers = MOVER_CAPS[movers];
+		tooltip(T(TKEY("movers_tooltip"), "The most things moving the fog at once: actors' legs and bodies, weapons, projectiles, explosions, shouts and fires. Over it, the nearest to you count."));
 		static constexpr const char* LIGHT_TIERS[] = { "Off", "Nearest", "All" };
 		int lights = static_cast<int>(settings.LocalLights);
 		if (ImGui::Combo(T(TKEY("local_lights"), "Local Lights"), &lights, LIGHT_TIERS, IM_ARRAYSIZE(LIGHT_TIERS)))
@@ -109,6 +117,8 @@ void FluidFieldGroundFog::DrawSettings()
 	}
 	if (IsActive())
 		ImGui::Text(T(TKEY("ground_status"), "Ground: %zu tiles queued, %u provisional, %.3f ms a frame"), ground.GetQueued(), ground.GetProvisional(), groundMs);
+	if (IsActive())
+		ImGui::Text(T(TKEY("movers_status"), "Movers: %zu pushing and %zu cutting found, %zu and %zu kept, %.3f ms a frame"), airSources.GetGathered()[0], airSources.GetGathered()[1], airSources.GetPushers().size(), airSources.GetContacts().size(), moversMs);
 }
 
 #undef I18N_KEY_PREFIX
@@ -135,6 +145,8 @@ void FluidFieldGroundFog::LoadSettings(json& o_json)
 	settings.InteriorEaseIn = clamp(settings.InteriorEaseIn, 2.0f, 120.0f, defaults.InteriorEaseIn);
 	settings.FogDetail = std::min(settings.FogDetail, 2u);
 	settings.Stir = clamp(settings.Stir, 0.0f, 3.0f, defaults.Stir);
+	settings.Movers = settings.Movers <= 64 ? 64 : settings.Movers <= 128 ? 128 :
+	                                                                        256;
 	settings.DistantReach = clamp(settings.DistantReach, 0.3f, 1.0f, defaults.DistantReach);
 	settings.LocalLights = std::min(settings.LocalLights, 2u);
 	settings.Samples = std::clamp(settings.Samples, 12u, 64u);
@@ -517,7 +529,10 @@ void FluidFieldGroundFog::Prepass()
 
 	// Moving actors push the fog; close by, their legs cut it (the contact map round the player)
 	globals::profiler->BeginPass("FluidField::Fog Movers");
-	airSources.Update(playerPos, CONTACT_RADIUS * UNITS_PER_METRE, cellSize * static_cast<float>(half), step, settings.Stir, SHOVE_SPEED * settings.Stir, FluidFieldSim::FogSolver::MAX_MOVERS, ground.GetHeat());
+	const auto moversStart = std::chrono::steady_clock::now();
+	// Speeds from the frame's real time: the sim's step is capped, so under 30 fps it is shorter than the frame
+	airSources.Update(playerPos, CONTACT_RADIUS * UNITS_PER_METRE, cellSize * static_cast<float>(half), *globals::game::deltaTime, settings.Stir, SHOVE_SPEED * settings.Stir, std::min(settings.Movers, FluidFieldSim::FogSolver::MAX_MOVERS), ground.GetHeat());
+	moversMs += (std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - moversStart).count() - moversMs) * 0.05f;
 	globals::profiler->EndPass();
 	const int32_t contactHalf = static_cast<int32_t>(FluidFieldSim::FogSolver::CONTACT_RESOLUTION / 2);
 	contactMin[0] = static_cast<int32_t>(std::floor(playerPos.x / FluidFieldSim::FogSolver::CONTACT_CELL)) - contactHalf;

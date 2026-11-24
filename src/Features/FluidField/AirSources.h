@@ -2,6 +2,7 @@
 
 #include "SolverCommon.h"
 
+#include <array>
 #include <cstdint>
 #include <deque>
 #include <mutex>
@@ -29,15 +30,18 @@ namespace FluidFieldSim
 		 * @brief Builds this step's pushers and contacts, world units.
 		 * @param a_contactReach Distance from the player within which actors move by their skeleton and cut by their legs.
 		 * @param a_outerReach Half-width round the player beyond which actors are ignored.
+		 * @param a_deltaTime The frame's real time, seconds: speeds are distances over it, whatever the sim's step.
 		 * @param a_strength Scales how hard actors push the fog (0: not at all).
 		 * @param a_shove World units per second a running actor shoves the fog aside.
-		 * @param a_maxMovers Most pushers, and most contacts, to return.
+		 * @param a_maxMovers Most pushers, and most contacts, to return: over it, the nearest to the player.
 		 */
 		void Update(const RE::NiPoint3& a_playerPos, float a_contactReach, float a_outerReach, float a_deltaTime, float a_strength, float a_shove, uint32_t a_maxMovers,
 			const std::vector<HeatSource>& a_heat);
 
 		const std::vector<Mover>& GetPushers() const { return pushers; }
 		const std::vector<Mover>& GetContacts() const { return contacts; }
+		/** @brief Pushers and contacts found this step, before the cap (for the UI). */
+		const std::array<std::size_t, 2>& GetGathered() const { return gathered; }
 
 		/** @brief Forgets every actor's history, after a reset or teleport. */
 		void Clear();
@@ -62,6 +66,14 @@ namespace FluidFieldSim
 			std::array<RE::NiPointer<RE::NiAVObject>, 2> attach;               ///< WEAPON, SHIELD
 			std::vector<std::pair<RE::NiPointer<RE::NiAVObject>, RE::NiPointer<RE::NiAVObject>>> creatureLegs;
 			bool creatureLegsFound = false;
+			/** @brief A dead body's bones, each with its parent: found on first use, as the creature legs. */
+			struct RagdollBone
+			{
+				RE::NiPointer<RE::NiAVObject> parent, bone;
+				bool torso;
+			};
+			std::vector<RagdollBone> ragdoll;
+			bool ragdollFound = false;
 			uint32_t lastSeen = 0;
 		};
 		/** @brief The actor's cached bones, found again when its 3D root changed. */
@@ -74,6 +86,7 @@ namespace FluidFieldSim
 		std::unordered_map<uint32_t, Bones> bones;      ///< Keyed by actor form ID
 		std::vector<Mover> pushers;
 		std::vector<Mover> contacts;
+		std::array<std::size_t, 2> gathered{};
 		/** @brief Each projectile's position at the last update: its real motion (a stuck arrow keeps its flight velocity). */
 		std::unordered_map<uint32_t, std::pair<RE::NiPoint3, uint32_t>> projectiles;
 		/** @brief Shouts still pushing: the shouter and seconds left. */
