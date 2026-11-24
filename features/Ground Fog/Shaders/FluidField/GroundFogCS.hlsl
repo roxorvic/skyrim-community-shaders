@@ -666,15 +666,16 @@ float RainHoles(float3 position, float ground)
 				const float age = (now - float(uint(now))) + float(back);  // Intervals since the drop fell
 				const uint3 hash = Random::pcg3d(uint3(asuint(gridCurr), timestep));
 				const float3 floatHash = float3(hash) * UINT_TO_FLOAT;
-				if (floatHash.z >= SharedData::wetnessEffectsSettings.RaindropChance || float((hash.x ^ hash.y) & 0xFFFF) / 65535.0 >= RAIN_SHARE)
-					continue;
 				const float holeT = age / max(RAIN_HOLE_LIFE * SharedData::wetnessEffectsSettings.RaindropIntervalRcp, 1e-3);  // age in intervals, life in seconds
-				if (holeT >= 1.0)
-					continue;
+				// No early outs: as branches in here they slowed the whole march, in dry weather too (measured)
+				const bool live = floatHash.z < SharedData::wetnessEffectsSettings.RaindropChance && float((hash.x ^ hash.y) & 0xFFFF) / 65535.0 < RAIN_SHARE && holeT < 1.0;
 				const float size = lerp(RAIN_HOLE_SIZE.x, RAIN_HOLE_SIZE.y, float(Random::iqint3(hash.yz)) * UINT_TO_FLOAT);
-				const float radius = size * SharedData::wetnessEffectsSettings.RippleRadius * lerp(0.35, 1.0, saturate(holeT * 4.0));
+				// 4n: no wider than the 3 x 3 squares searched reach round its drop: a wider hole was cut off square there
+				// (searching as far as the widest reaches, 7 x 7, cost 5 to 7 times as much per sample in rain)
+				const float covered = 1.0 + min(min(floatHash.x, 1.0 - floatHash.x), min(floatHash.y, 1.0 - floatHash.y));
+				const float radius = min(size * SharedData::wetnessEffectsSettings.RippleRadius * lerp(0.35, 1.0, saturate(holeT * 4.0)), covered);
 				const float d = length(float2(i, j) + floatHash.xy - gridUV);
-				left = min(left, lerp(smoothstep(radius * 0.5, radius, d), 1.0, holeT * holeT));
+				left = live ? min(left, lerp(smoothstep(radius * 0.5, radius, d), 1.0, holeT * holeT)) : left;
 			}
 		}
 	}
