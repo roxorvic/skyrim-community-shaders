@@ -684,6 +684,19 @@ same step. The draw keeps reading the (zeroed) carry texture. No new settings.
 **Accept:** `SolverTest` case 8 (a swing carries, settles, the stir sleeps and a swing wakes it); in game, no pop when it
 falls asleep; the four passes gone from the profiler while nothing moves nearby.
 
+### 9e. The drift updated every few steps (added 2026-11-24, review B3)
+
+**Why:** FogDriftCS rebuilt its 128² stream function every step, with up to 81 wall lookups a texel for 9c's ramp,
+though its eddies change over 15 to 120 s. What keeps fog out of walls is not the ramp: closed beds take and keep no fog
+(FogInputsCS), `Target` never flows into a closed level and FogFluxCS lets nothing into rock from ground no higher than
+its top, whatever pushes it (drift included). The ramp only steers the drift along walls.
+
+**Do:** the drift pass runs every 4th step, and at once when its window scrolls (new texels would hold the far side's
+drift) or after a reset. FogInputsCS reads the last one in between.
+
+**Accept:** the same drift in game; fog never enters rock or walls (unchanged rules, `SolverTest` cases 3, 4 and 6); Fog
+Drift's time down to about a quarter, standing still.
+
 ### 10. Physics clutter as movers (review missing 4)
 
 **Goal:** objects knocked or thrown (clutter, baskets, bodies in ragdoll already done) push and cut the fog.

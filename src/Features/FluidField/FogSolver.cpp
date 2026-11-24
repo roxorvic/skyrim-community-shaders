@@ -111,6 +111,7 @@ namespace FluidFieldSim
 	void FogSolver::BeginStep(ID3D11DeviceContext* context, const StepParams& grid, const FogLayerParams& layer, const FogGround& ground, const FogMovers& movers)
 	{
 		if (!seeded) {
+			driftAge = DRIFT_INTERVAL;
 			// Forces start at zero; afterwards each step's inputs clear what they read
 			const UINT zero[4] = {};
 			context->ClearUnorderedAccessViewUint(force.uav.get(), zero);
@@ -230,10 +231,17 @@ namespace FluidFieldSim
 		Dispatch(context, splatCS.get(), srvs, uavs, pusherCount, 1);
 	}
 
-	void FogSolver::Drift(ID3D11DeviceContext* context, const FogLayerParams& layer)
+	void FogSolver::Drift(ID3D11DeviceContext* context, const StepParams& grid, const FogLayerParams& layer)
 	{
 		if (layer.drift <= 0.0f)
 			return;
+		// FogCommon.hlsli DriftMin: a scroll brings in texels that hold the far side's drift
+		const std::int32_t windowMin[2] = { grid.gridMin[0] >> 2, grid.gridMin[1] >> 2 };
+		if (++driftAge < DRIFT_INTERVAL && windowMin[0] == driftMin[0] && windowMin[1] == driftMin[1])
+			return;
+		driftAge = 0;
+		driftMin[0] = windowMin[0];
+		driftMin[1] = windowMin[1];
 		ID3D11ShaderResourceView* srvs[] = { bed.srv.get() };
 		ID3D11UnorderedAccessView* uavs[] = { drift.uav.get() };
 		Dispatch(context, driftCS.get(), srvs, uavs, (DRIFT_TEXELS / 8) * (DRIFT_TEXELS / 8), 1);

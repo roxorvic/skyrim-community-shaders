@@ -86,7 +86,7 @@ namespace FluidFieldSim
 			BeginStep(context, grid, layer, ground, movers);
 			wrap("Fog Bed", [&] { Bed(context, ground); });
 			wrap("Fog Splat", [&] { Splat(context); });
-			wrap("Fog Drift", [&] { Drift(context, layer); });
+			wrap("Fog Drift", [&] { Drift(context, grid, layer); });
 			wrap("Fog Swirl", [&] { Swirl(context); });
 			wrap("Fog Carry", [&] { Carry(context); });
 			wrap("Fog Inputs", [&] { Inputs(context, layer); });
@@ -154,7 +154,7 @@ namespace FluidFieldSim
 		void BeginStep(ID3D11DeviceContext* context, const StepParams& grid, const FogLayerParams& layer, const FogGround& ground, const FogMovers& movers);
 		void Bed(ID3D11DeviceContext* context, const FogGround& ground);
 		void Splat(ID3D11DeviceContext* context);
-		void Drift(ID3D11DeviceContext* context, const FogLayerParams& layer);
+		void Drift(ID3D11DeviceContext* context, const StepParams& grid, const FogLayerParams& layer);
 		void Swirl(ID3D11DeviceContext* context);
 		void Carry(ID3D11DeviceContext* context);
 		void Inputs(ID3D11DeviceContext* context, const FogLayerParams& layer);
@@ -168,7 +168,11 @@ namespace FluidFieldSim
 		std::uint32_t resolution = 0;
 		/** @brief The ambient drift (FogDriftCS), DRIFT_TEXELS a side, a texel every 4 cells. */
 		static constexpr std::uint32_t DRIFT_TEXELS = 128;
+		/** @brief 9e: steps between drift updates; its eddies change over 15 s and more. Sooner when its window scrolls. */
+		static constexpr std::uint32_t DRIFT_INTERVAL = 4;
 		Layer drift;
+		std::int32_t driftMin[2]{};
+		std::uint32_t driftAge = DRIFT_INTERVAL;
 		Layer bed, drawFloor, depth, velocity, column, force, contactLow, contactHigh;
 		Layer flux[2];  ///< Ping-pong; flux[0] holds the step's result
 		/** @brief Items 9a/9b (FogCommon.hlsli SWIRL_CELLS, CARRY_TEXELS); swirl[0] and pressure[0] hold each step's result. */
