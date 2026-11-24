@@ -1301,7 +1301,9 @@ static const float BLEND_NEW = 0.15;
 		const float4 previousClip = mul(FrameBuffer::CameraPreviousViewProjUnjittered, float4(previousPosition, 1.0));
 		const float2 historyUV = previousClip.xy / previousClip.w * float2(0.5, -0.5) + 0.5;
 		if (previousClip.w > 0.0 && all(historyUV > 0.0) && all(historyUV < 1.0)) {
-			const int2 historyTexel = clamp(int2(historyUV * float2(halfSize)), 0, int2(halfSize) - 1);
+			// 4p: in the history's texture, the part of it dynamic resolution rendered last frame
+			const float2 historyPlace = FrameBuffer::GetPreviousDynamicResolutionAdjustedScreenPosition(historyUV);
+			const int2 historyTexel = clamp(int2(historyPlace * float2(halfSize)), 0, int2(halfSize) - 1);
 			const float historyDistance = FogHistoryDistance[historyTexel];
 			// Not across a depth edge (another surface was there)
 			if (abs(historyDistance - length(previousPosition)) < 0.05 * max(distance, 1.0) + 16.0) {
