@@ -218,7 +218,7 @@ private:
 	winrt::com_ptr<ID3D11SamplerState> shadowSampler;  ///< Comparison, for the game's sun shadow cascades (4d)
 	bool EnsureNoise();
 	std::unique_ptr<Texture2D> fogHalf;          ///< In-scattered light (rgb) and transmittance (a), half resolution
-	std::unique_ptr<Texture2D> fogHalfDistance;  ///< Distance to each half-resolution texel's surface
+	std::unique_ptr<Texture2D> fogHalfDistance;  ///< Distance to each half-resolution texel's surface, and to its fog (4p)
 	/** @brief 4a/4b: the half-resolution fog blended over frames (GroundFogCS TEMPORAL), ping-ponged, so the march's
 	 * jitter averages out while the camera moves too (the game's TAA cannot resolve it then: stripes). */
 	std::array<std::unique_ptr<Texture2D>, 2> fogHistory, fogHistoryDistance;

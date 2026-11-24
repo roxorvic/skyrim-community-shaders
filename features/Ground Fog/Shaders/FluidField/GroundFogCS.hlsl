@@ -4,7 +4,8 @@
 // Fluff: 3D noise carried by the fog's flow and rising slowly breaks the top into clumps; deeper fog billows more, churned
 // fog lifts, and a few wisps stray over the top; past the simulated grid, the loaded landscape with the settled depth. Each
 // half-resolution pixel marches its view ray to the nearest of its four pixels' surfaces, lit by the sun and ambient
-// light, into FogHalf (in-scattered light, transmittance) and FogHalfDistance; the COMPOSITE entry lays that over the scene
+// light, into FogHalf (in-scattered light, transmittance) and FogHalfDistance (its surface's distance and the fog's own, 4p);
+// the TEMPORAL entry blends that with last frame's and the COMPOSITE entry lays the result over the scene
 // at full resolution, after opaque lighting and before water and effects.
 
 #include "Common/FrameBuffer.hlsli"
@@ -83,7 +84,7 @@ SamplerComparisonState ShadowSampler : register(s2);
 #include "Common/ShadowSampling.hlsli"
 #if !defined(COMPOSITE) && !defined(TOP) && !defined(TEMPORAL)
 RWTexture2D<float4> FogHalf : register(u0);
-RWTexture2D<float> FogHalfDistance : register(u1);
+RWTexture2D<float2> FogHalfDistance : register(u1);  // x the surface's distance, y the fog's own (the surface's where there is none)
 #elif defined(COMPOSITE)
 Texture2D<float4> FogHalfIn : register(t8);
 Texture2D<float> FogHalfDistanceIn : register(t9);
@@ -901,9 +902,11 @@ float4 DistantFog(float depth, float3 direction, float surfaceDistance, float3 l
 	return float4((1.0 - transmittance) * light, transmittance);
 }
 
-/** The fog over one view ray to a surface (camera-relative), or to MaxDistance where depth is the sky. */
-float4 FogOverRay(float depth, float2 uv, float2 pixel)
+/** The fog over one view ray to a surface (camera-relative), or to MaxDistance where depth is the sky. o_fogDistance: how
+ * far along the ray its fog scatters toward the eye, by weight (4p); 0 where the ray crosses none. */
+float4 FogOverRay(float depth, float2 uv, float2 pixel, out float o_fogDistance)
 {
+	o_fogDistance = 0.0;
 	float4 positionCS = mul(FrameBuffer::CameraViewProjInverse, float4(2 * float2(uv.x, -uv.y + 1) - 1, depth, 1));
 	const float3 surface = positionCS.xyz / positionCS.w;
 	const float surfaceDistance = length(surface);
@@ -975,6 +978,7 @@ float4 FogOverRay(float depth, float2 uv, float2 pixel)
 	float4 near = float4(nearHalf.rgb + nearHalf.a * farHalf.rgb, nearHalf.a * farHalf.a);
 	// 4o: the far half's fog shows through the near half's
 	const float4 where = whereNear + nearHalf.a * whereFar;
+	o_fogDistance = where.w > 1e-4 ? length(where.xyz / where.w) : 0.0;
 	// Local lights picked on the CPU (4j): once a ray, where the fog along it scatters most
 	if (LocalLights != 0 && LocalLights != 3 && where.w > 1e-4)
 		near.rgb += Albedo * LocalLight(where.xyz / where.w) * (1.0 - near.a);
@@ -1270,12 +1274,13 @@ bool InView(float3 world, float radius)
 }
 #	endif
 #elif defined(TEMPORAL)
-// 4a/4b: this frame's half-resolution fog blended with last frame's, reprojected by the surface each texel shows: the
-// march's jitter averages out over frames while the camera moves too (the game's TAA can't resolve it then: stripes).
+// 4a/4b: this frame's half-resolution fog blended with last frame's, reprojected by where each texel's fog lies along its
+// ray (4p: by the surface behind it, fog seen across a pool slid with the far wall): the march's jitter averages out over
+// frames while the camera moves too (the game's TAA can't resolve it then: stripes).
 // Last frame's, read bilinearly, is clamped to the range round this frame's texel (no ghosting) and dropped across a depth
 // edge (by its nearest texel's distance).
 Texture2D<float4> FogNow : register(t8);
-Texture2D<float> FogNowDistance : register(t9);
+Texture2D<float2> FogNowDistance : register(t9);  // x the surface's distance, y the fog's own
 Texture2D<float4> FogHistory : register(t24);
 Texture2D<float> FogHistoryDistance : register(t25);
 RWTexture2D<float4> FogOut : register(u0);
@@ -1290,24 +1295,25 @@ static const float BLEND_NEW = 0.15;
 	if (any(id.xy >= halfSize))
 		return;
 	const float4 now = FogNow[id.xy];
-	const float distance = FogNowDistance[id.xy];
+	const float2 distances = FogNowDistance[id.xy];
+	const float distance = distances.x;
 	FogOutDistance[id.xy] = distance;
 	float4 result = now;
 	if (HasHistory != 0) {
-		// The surface this texel shows, camera-relative, and where it was on screen last frame
+		// The fog this texel shows, camera-relative, and where it was on screen last frame
 		float2 uv = (float2(id.xy * 2) + 1.0) * SharedData::BufferDim.zw * FrameBuffer::DynamicResolutionParams2.xy;
 		const float4 farPoint = mul(FrameBuffer::CameraViewProjInverse, float4(2 * float2(uv.x, -uv.y + 1) - 1, 1.0, 1));
 		const float3 direction = normalize(farPoint.xyz / farPoint.w);
-		const float3 previousPosition = direction * distance + FrameBuffer::CameraPosAdjust.xyz - FrameBuffer::CameraPreviousPosAdjust.xyz;
-		const float4 previousClip = mul(FrameBuffer::CameraPreviousViewProjUnjittered, float4(previousPosition, 1.0));
+		const float3 moved = FrameBuffer::CameraPosAdjust.xyz - FrameBuffer::CameraPreviousPosAdjust.xyz;
+		const float4 previousClip = mul(FrameBuffer::CameraPreviousViewProjUnjittered, float4(direction * distances.y + moved, 1.0));
 		const float2 historyUV = previousClip.xy / previousClip.w * float2(0.5, -0.5) + 0.5;
 		if (previousClip.w > 0.0 && all(historyUV > 0.0) && all(historyUV < 1.0)) {
 			// 4p: in the history's texture, the part of it dynamic resolution rendered last frame
 			const float2 historyPlace = FrameBuffer::GetPreviousDynamicResolutionAdjustedScreenPosition(historyUV);
 			const int2 historyTexel = clamp(int2(historyPlace * float2(halfSize)), 0, int2(halfSize) - 1);
 			const float historyDistance = FogHistoryDistance[historyTexel];
-			// Not across a depth edge (another surface was there)
-			if (abs(historyDistance - length(previousPosition)) < 0.05 * max(distance, 1.0) + 16.0) {
+			// Not across a depth edge (another surface was there): by the surface's own distance
+			if (abs(historyDistance - length(direction * distance + moved)) < 0.05 * max(distance, 1.0) + 16.0) {
 				float4 lo = now, hi = now;
 				[unroll] for (int y = -1; y <= 1; y++)
 				{
@@ -1363,11 +1369,13 @@ float3 LandscapePoint(uint2 pixel, uint2 size)
 		const float3 normal = cross(land[1] - land[0], land[2] - land[0]);
 		landscapeFlat = smoothstep(0.64, 0.87, abs(normal.z) / max(length(normal), 1e-6));
 	}
-	FogHalf[dispatchID.xy] = FogOverRay(depth, uv, float2(dispatchID.xy));
+	float fogDistance;
+	FogHalf[dispatchID.xy] = FogOverRay(depth, uv, float2(dispatchID.xy), fogDistance);
 #	if defined(CELL_TOP_CHECK)
 	FogHalf[dispatchID.xy] = float4(fogOverCellTop, 0.0, 0.0, 1.0);
 #	endif
-	FogHalfDistance[dispatchID.xy] = SurfaceDistance(depth, uv);
+	const float surfaceDistance = SurfaceDistance(depth, uv);
+	FogHalfDistance[dispatchID.xy] = float2(surfaceDistance, fogDistance > 0.0 ? min(fogDistance, surfaceDistance) : surfaceDistance);
 }
 #else
 /** Relative distance difference over which a half-resolution texel stops counting for a pixel (an edge between surfaces). */

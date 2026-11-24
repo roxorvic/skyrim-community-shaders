@@ -908,7 +908,8 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 			return texture;
 		};
 		fogHalf = create(DXGI_FORMAT_R16G16B16A16_FLOAT, "FluidField::GroundFogHalf");
-		fogHalfDistance = create(DXGI_FORMAT_R32_FLOAT, "FluidField::GroundFogHalfDistance");
+		// 4p: the surface's distance and the fog's own. Not half floats: the distant fog's reach can pass their 65504
+		fogHalfDistance = create(DXGI_FORMAT_R32G32_FLOAT, "FluidField::GroundFogHalfDistance");
 		for (auto& history : fogHistory)
 			history = create(DXGI_FORMAT_R16G16B16A16_FLOAT, "FluidField::GroundFogHistory");
 		for (auto& history : fogHistoryDistance)
