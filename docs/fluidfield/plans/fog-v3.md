@@ -688,11 +688,10 @@ Victor wants LLF fully integrated with the fog.
 same nearest-4/8 pick. No shader change.
 
 **Later (Victor's choice, see the 2026-11-24 answers on D3):** per-cell local lights baked in TOP 3 from all of LLF's
-lights, so every light reaches the fog and the light varies along the ray: item 4l. This pick stays for Nearest and
-without LLF.
+lights, so every light reaches the fog and the light varies along the ray: item 4l. This pick stayed for Nearest and
+without LLF; 4r removed it (LLF's particle lights reach the fog through 4l's list).
 
-**Accept:** a campfire's or a glowing spell's particle light tints the fog round it (with Local Lights on); no change
-without LLF.
+**Accept:** a campfire's or a glowing spell's particle light tints the fog round it; no change without LLF.
 
 ### 4k. Perlin-Worley clumps (added 2026-11-24, review D4)
 
@@ -717,7 +716,7 @@ Victor wants Light Limit Fix fully integrated.
 
 **Do:**
 
-- With LLF loaded and Local Lights on All: once a frame, the lights LLF uploaded this frame (`LightLimitFix::lightsData`,
+- With LLF loaded and Local Lights on All (since 4r, whenever LLF is loaded): once a frame, the lights LLF uploaded this frame (`LightLimitFix::lightsData`,
   made a member for this: engine lights, particle lights, Physical Sky's lightning) whose sphere reaches the fog grid's
   rectangle and lies within half the grid's width of the player's height, nearest the player first, at most 64, into a
   list with world positions (LLF keeps them relative to its cached eye; world positions serve every draw's camera).
@@ -730,7 +729,8 @@ Victor wants Light Limit Fix fully integrated.
   toroidal as DrawA and DrawB).
 - The march reads it per sample, on the same level and with the same weights as the cell's other data, in place of the
   once-a-ray lookup; it fades out over the grid's edge band (no local light in the settled fog past the grid).
-- The pick stays: without LLF, and on Nearest (cheaper). Off stays off. No new settings.
+- The pick stays: without LLF, and on Nearest (cheaper). Off stays off. No new settings. (4r removed the pick and the
+  setting: this path is now the only one.)
 - A flat list, not world-tile bins: at most 64 lights, each one distance test a cell (about 80 thousand cells and levels
   with fog in view: 5 million tests, a few float4 loads each, all threads reading the same light), the attenuation and
   shadow only within its radius.
@@ -738,6 +738,41 @@ Victor wants Light Limit Fix fully integrated.
 **Accept:** a torch or campfire lights the fog round it and not behind a wall; the glow stays put as the camera moves
 and varies along a ray; lightning flashes light the fog; with Nearest or without LLF, as before. The strength constant
 needs tuning in game.
+
+### 4r. Local lights always on, no setting (added 2026-11-24, Victor)
+
+**Why:** Victor asked whether "a fixed 16 lights nearest the player" had landed. It had not: no plan item, note or
+commit names it. The fog had a Local Lights setting (Off, Nearest: the 4 nearest the camera, All: the 8 nearest the
+camera, or with LLF 4l's per-cell list of up to 64 nearest the player). He wants no setting, and all of LLF's lights per
+cell if that is reasonable in cost. LLF ships in Community Shaders (a core feature), so the once-a-ray pick for when it
+is absent goes too (Victor). LLF can still be absent (Disable at Boot lists it; a missing light buffer): the fog then
+draws without local lights.
+
+**Reasonable in cost, from the capture (2026-11-24, frame 21909, Bleak Falls Barrow, 2560 x 1440):** its per-cell list
+was full, 64 lights (radii 52 to 1433 units), and the cell pass took 0.28 ms; the outdoor capture (frame 50649) listed 1
+light, 0.13 ms; before 4l the pass took 0.07 to 0.17. The list's cap bounds the distance tests a cell (64), so that
+capture is the worst case of the list's length; only the attenuation and shadow within a light's radius vary further.
+So with LLF the list stays at 64.
+
+**Do:**
+
+- The Local Lights setting goes: its member, its saved key, the combo, its tooltip and translations, the load clamp.
+  The shader's `LocalLights` stays as a flag: 1 when `CellLight` holds this frame's lights.
+- Local lights are always 4l's per-cell path: every LLF light that reaches the grid, at most 64 nearest the player.
+- 4j's pick goes: `PickFogLights`, `FogLights` (t35), `LocalLight` and its call in the march, the constants only it used.
+  The march's scatter-weighted point stays: the temporal pass reprojects by it (4p).
+- No light pops at the cut: as the pick did, each listed light's strength ramps down over the last 256 units (3.7 m) as
+  the first light outside the list comes as near as it (its share `(next − own) / 256`, clamped, applied to LLF's
+  `fade`). Only a full list has a cut.
+- The march's read of `CellLight` behind one function (`ReadsCellLight`), so a later bounce light can widen it.
+- The feature's `.ini` version 0-1-3 to 0-1-4 (a full shader recompile at the next boot).
+
+**Cost, as evaluations:** with LLF, unchanged: at most 64 distance tests a cell in view with fog. The once-a-ray loop's
+4 or 8 lights a ray are gone (it was off on All with LLF already). Without LLF no local lights.
+
+**Accept:** in a hall with many candles, walking through it, no light pops in or out; a single torch lights the fog as
+before; outdoors at night, the fog lit round torches and fires; the fog unchanged in look and cost where the setting was
+on All.
 
 ### 4m. Wisps fade out within the fog's reach (added 2026-11-24, march review)
 
@@ -775,7 +810,7 @@ them into a hole field the march reads with one sample (not built). Dry weather:
 
 ### 4o. The once-a-ray lights' point weighted by the fog in front (added 2026-11-24, march review bug 1)
 
-**Why:** the pick's lights (4j, Nearest and All without Light Limit Fix) are looked up once a ray at the fog's
+**Why:** the pick's lights (4j, Nearest and All without Light Limit Fix; removed in 4r) are looked up once a ray at the fog's
 scatter-weighted middle. The ray's far half marches back to front, so its samples were weighted by the fog behind them
 and not by the near half's: in dense fog the point lay too far along the ray.
 
