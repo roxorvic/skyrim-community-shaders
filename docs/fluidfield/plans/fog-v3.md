@@ -406,6 +406,20 @@ millions of evaluations per frame, and the main reason the draw went from 0.62 t
 - Light shafts through trees still read at the 16-unit cell size (Victor's look at the battle save at dawn or dusk).
 - Draw time measured before and after.
 
+### 3a. Per-cell light only in view (added 2026-11-24, review B4)
+
+**Why:** TOP 3 looked up the sun's shadow and the sky probes for every cell with fog on both levels, and LightFar for
+every far texel in reach, behind the camera too; the march reads none of those.
+
+**Do:** TOP 3 tests each cell's light point, and each far texel's, against the four side planes of the draw's own camera
+(b12, the same snapshot the march reads), as a sphere wide enough for every sample that reads it: three cells (the
+march's 2 × 2 blend) and the fog's whole height over its floor (a far texel: two texels and the settled fog's). Outside,
+no light lookup; the stored light is not read. The pass runs before every draw with that draw's camera, so a cell is lit
+the frame it comes into view. The sim is never culled.
+
+**Accept:** no dark or flashing fog at the screen's edges while turning fast, in both the main view and any other draw;
+Fog Cells' time down, about in proportion to the share of the grid behind the camera.
+
 ### 4. One draw texture per cell (draw optimisation 3)
 
 **Problem:** per sample, `Ground` reads five 8-unit ground texels with slot checks (plus `LandMap` past the tiles), and

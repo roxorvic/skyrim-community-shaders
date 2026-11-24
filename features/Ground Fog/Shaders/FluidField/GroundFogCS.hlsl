@@ -1011,12 +1011,29 @@ float2 LightAt(float3 world)
 	return float2(SunVisibility(positionCR), SkyVisibility(positionCR));
 }
 
+/** 3a: whether a sphere round a world point reaches this draw's view (b12, the march's camera): its four side planes,
+ * which also leave out what lies behind the camera. */
+bool InView(float3 world, float radius)
+{
+	const float4x4 m = FrameBuffer::CameraViewProj;
+	const float4 p = float4(world - FrameBuffer::CameraPosAdjust.xyz, 1.0);
+	const float4 planes[4] = { m[3] + m[0], m[3] - m[0], m[3] + m[1], m[3] - m[1] };
+	[unroll] for (uint i = 0; i < 4; i++)
+	{
+		if (dot(planes[i], p) < -radius * length(planes[i].xyz))
+			return false;
+	}
+	return true;
+}
+
 // One thread a cell and a far texel (the grid and the top map are both 512 a side)
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
 	if (any(id.xy >= Resolution) || any(id.xy >= uint(TOP_TEXELS)))
 		return;
 	const int2 cell = GridMin + ((int2(id.xy) - GridMin) & int(Resolution - 1));
 	const float2 centre = (float2(cell) + 0.5) * CellSize;
+	// 3a: every sample that reads a cell lies within its neighbours (the 2 x 2 blend) and the fog's height over its floor
+	const float viewReach = 3.0 * CellSize + MaxDepth * FLUFF_REACH + LEVEL_STEP + INDOOR_BELOW;
 	[unroll] for (uint level = 0; level < 2; level++)
 	{
 		// The march's cell (item 4); light only where fog lies (the march reads it only there)
@@ -1056,7 +1073,8 @@ float2 LightAt(float3 world)
 				fillB /= weights;
 				floorFill /= weights;
 				DrawAOut[texel] = float4(open ? drawFloor.x : floorFill, fill.xyz);
-				DrawBOut[texel] = float4(fill.w, fillB.x, fillB.y, PackLight(fill.x > 0.5 ? LightAt(float3(centre, floorFill + 0.5 * fill.x)) : 1.0));
+				const float3 fillPoint = float3(centre, floorFill + 0.5 * fill.x);
+				DrawBOut[texel] = float4(fill.w, fillB.x, fillB.y, PackLight(fill.x > 0.5 && InView(fillPoint, viewReach) ? LightAt(fillPoint) : 1.0));
 				continue;
 			}
 		}
@@ -1080,7 +1098,8 @@ float2 LightAt(float3 world)
 		}
 		const float depth = smoothWeights > 0.0 ? smoothed / smoothWeights : column.x;
 		DrawAOut[texel] = float4(open ? drawFloor.x : -1.0e7, depth, column.yz);
-		DrawBOut[texel] = float4(column.w, drawFloor.y, settled, PackLight(open && depth > 0.5 ? LightAt(float3(centre, bed.x + 0.5 * depth)) : 1.0));
+		const float3 lightPoint = float3(centre, bed.x + 0.5 * depth);
+		DrawBOut[texel] = float4(column.w, drawFloor.y, settled, PackLight(open && depth > 0.5 && InView(lightPoint, viewReach) ? LightAt(lightPoint) : 1.0));
 	}
 	const int2 topMin = TopMin();
 	const int2 world = topMin + ((int2(id.xy) - topMin) & (TOP_TEXELS - 1));
@@ -1093,8 +1112,10 @@ float2 LightAt(float3 world)
 	if (!interior && distance(farCentre, FrameBuffer::CameraPosAdjust.xy) < MaxDistance + TOP_TEXEL) {
 		float forming, carries, ceiling;
 		const float ground = Ground(float3(farCentre, 1e30), forming, carries, ceiling);
-		if (ground > NO_GROUND)
-			farLight = LightAt(float3(farCentre, ground + 0.5 * FarDepth));
+		// 3a: the far fog's bilinear reach (two texels) and its height
+		const float3 farPoint = float3(farCentre, ground + 0.5 * FarDepth);
+		if (ground > NO_GROUND && InView(farPoint, 2.0 * TOP_TEXEL + FarDepth * BANK_RANGE.y * FLUFF_REACH + LEVEL_STEP + GROUND_FIX))
+			farLight = LightAt(farPoint);
 	}
 	LightFarOut[id.xy] = farLight;
 }
