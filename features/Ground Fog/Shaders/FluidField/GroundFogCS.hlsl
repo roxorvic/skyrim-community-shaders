@@ -1360,15 +1360,26 @@ static const float BLUR_SPREAD = 1.2;
 	if (any(dispatchID.xy >= size))
 		return;
 
+	// The nearest 3 x 3 half-resolution texels; all clear (most of the screen): nothing to lay over, nothing more read
+	const int2 halfMax = int2((size + 1) / 2) - 1;
+	const float2 position = (float2(dispatchID.xy) + 0.5) * 0.5 - 0.5;
+	const int2 centre = int2(floor(position + 0.5));
+	float4 samples[9];
+	float clearest = 1.0;
+	[unroll] for (int n = 0; n < 9; n++)
+	{
+		samples[n] = FogHalfIn[clamp(centre + int2(n % 3 - 1, n / 3 - 1), 0, halfMax)];
+		clearest = min(clearest, samples[n].a);
+	}
+	if (clearest >= 0.999)
+		return;
+
 	float2 uv = float2(dispatchID.xy + 0.5) * SharedData::BufferDim.zw;
 	uv *= FrameBuffer::DynamicResolutionParams2.xy;
 	const float distance = SurfaceDistance(DepthTexture[dispatchID.xy], uv);
 
-	// A 3 x 3 Gaussian over the nearest half-resolution texels (the march's jitter averages out), each weighed down by how far
-	// its surface lies from this pixel's
-	const int2 halfMax = int2((size + 1) / 2) - 1;
-	const float2 position = (float2(dispatchID.xy) + 0.5) * 0.5 - 0.5;
-	const int2 centre = int2(floor(position + 0.5));
+	// A 3 x 3 Gaussian over them (the march's jitter averages out), each weighed down by how far its surface lies from this
+	// pixel's
 	float4 fog = 0.0;
 	float weights = 0.0;
 	float nearestGap = 1e30;
@@ -1378,7 +1389,7 @@ static const float BLUR_SPREAD = 1.2;
 		[unroll] for (int dx = -1; dx <= 1; dx++)
 		{
 			const int2 texel = clamp(centre + int2(dx, dy), 0, halfMax);
-			const float4 sample = FogHalfIn[texel];
+			const float4 sample = samples[(dy + 1) * 3 + dx + 1];
 			const float gap = abs(FogHalfDistanceIn[texel] - distance) / max(distance, 1.0);
 			const float2 offset = float2(centre + int2(dx, dy)) - position;
 			const float w = exp(-dot(offset, offset) / BLUR_SPREAD) * saturate(1.0 - gap / EDGE_TOLERANCE);
