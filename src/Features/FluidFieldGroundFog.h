@@ -151,7 +151,7 @@ private:
 		float vlIntensity;
 		uint32_t hasSunShadow;    ///< Volumetric Shadows' shadow map bound (t18, t98)
 		uint32_t hasSky;          ///< Skylighting's probes bound (t14)
-		uint32_t localLights;     ///< Light Limit Fix's lights bound (t35 to t37): the setting, else 0
+		uint32_t localLights;     ///< FogLights bound (t35): the setting, else 0
 		uint32_t hasSceneShadow;  ///< The game's sun shadow cascades bound (t23): actors' shadows near the camera (4d)
 		float vlColour[3];        ///< Volumetric Lighting's own colour (4e)
 		uint32_t hasVL;           ///< Volumetric Lighting is on: the fog's sun takes its colour, phase and strength

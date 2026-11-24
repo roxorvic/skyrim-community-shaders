@@ -553,6 +553,23 @@ the temporal pass takes next).
 **Accept:** a hill's shadow and a cloud's shadow passing over darken the fog as they do the ground; with either feature
 off, the fog as before.
 
+### 4j. Light Limit Fix's particle lights in the fog (added 2026-11-24, review C2)
+
+**Why:** `PickFogLights` took lights from the scene's active lists only. Light Limit Fix's particle lights (fires, glowing
+effects, spell particles) live in LLF's own buffer, so they never lit the fog; the "Decided against" note said they did.
+Victor wants LLF fully integrated with the fog.
+
+**Do (the minimum, now):** with LLF loaded and its particle lights on, `PickFogLights` also takes LLF's
+`currentParticleLights` (under its mutex), built as LLF builds them (radius halved, colour times alpha over pi), into the
+same nearest-4/8 pick. No shader change.
+
+**Later (Victor's choice, see the 2026-11-24 answers on D3):** per-cell local lights baked in TOP 3, from this pick or
+from all of LLF's lights (its light buffer, binned into world tiles), so every light reaches the fog and the light varies
+along the ray.
+
+**Accept:** a campfire's or a glowing spell's particle light tints the fog round it (with Local Lights on); no change
+without LLF.
+
 ### 5. Ambient drift from a texture (sim optimisation 6)
 
 **Problem:** `FogInputsCS`' `AmbientDrift` evaluates about 64 hash-noise lookups per cell per level per frame.
@@ -902,8 +919,9 @@ continuously. Cost measured.
 
 - **Morning burn-off:** no. In foggy weather the hour only thins it a little; see item 11.
 - **Rain:** today's dents are enough. No further work.
-- **Lightning flashes lighting the fog:** not needed. Mods already add particle lights to spells, and the fog's local
-  lights pick them up through Light Limit Fix.
+- **Lightning flashes lighting the fog:** not needed. (Corrected 2026-11-24: the fog's local lights did **not** pick up
+  Light Limit Fix's lights; they came from the scene's active lists only. Item 4j adds LLF's particle lights. Lightning,
+  which LLF adds from Physical Sky in photometric units, is still left out.)
 - **Waterfalls feeding mist into pools:** later, once waterfalls are back in scope.
 
 ---

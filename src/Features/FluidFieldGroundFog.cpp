@@ -3,6 +3,7 @@
 #include "../I18n/I18n.h"
 #include "Deferred.h"
 #include "Features/CloudShadows.h"
+#include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
 #include "Features/Skylighting.h"
 #include "Features/TerrainShadows.h"
@@ -701,7 +702,7 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 		}
 	}
 
-	// The lighting CS already has, where those features are in (Volumetric Shadows, Skylighting, Light Limit Fix)
+	// The lighting CS already has, where those features are in (Volumetric Shadows, Skylighting)
 	auto& volumetricShadows = globals::features::volumetricShadows;
 	auto& skylighting = globals::features::skylighting;
 	ID3D11ShaderResourceView* sunShadowSRV = volumetricShadows.loaded ? volumetricShadows.shadowCopySRV : nullptr;
@@ -863,7 +864,8 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 
 uint32_t FluidFieldGroundFog::PickFogLights()
 {
-	// The scene's active lights, shadow lights too (the fog takes no shadows, so none is dropped for lacking one), the
+	// The scene's active lights, shadow lights too (the fog takes no shadows, so none is dropped for lacking one), and
+	// Light Limit Fix's particle lights; the
 	// closest to the camera by the nearest point of their reach; the last few fade as the next one catches up, so none pops
 	constexpr float HANDOVER = 256.0f;
 	// Once a frame, from the main camera: the fog is also drawn for another view each frame, whose camera's pick flipped
@@ -906,6 +908,19 @@ uint32_t FluidFieldGroundFog::PickFogLights()
 		add(light, false);
 	for (const auto& light : scene->GetRuntimeData().activeShadowLights)
 		add(light, true);
+	// 4j: Light Limit Fix's particle lights (fires, glowing effects, spells) live only in its own buffer: taken as it
+	// builds them (radius halved, colour times alpha over pi), last frame's draws, fed this frame
+	if (auto& lightLimitFix = globals::features::lightLimitFix; lightLimitFix.loaded && lightLimitFix.settings.EnableParticleLights) {
+		std::shared_lock lock{ lightLimitFix.particleLightsMutex };
+		for (const auto& particle : lightLimitFix.currentParticleLights) {
+			const float radius = particle.radius * 0.5f;
+			const float scale = particle.color.alpha / std::numbers::pi_v<float>;
+			if (radius <= 1e-4f || scale * (particle.color.red + particle.color.green + particle.color.blue) <= 1e-4f)
+				continue;
+			const auto position = particle.position - eye;
+			candidates.push_back({ position.Length() - radius, { { position.x, position.y, position.z }, radius, { particle.color.red * scale, particle.color.green * scale, particle.color.blue * scale }, 0.0f } });
+		}
+	}
 	const std::size_t wanted = settings.LocalLights == 1 ? FEW_LIGHTS : NEAR_LIGHTS;
 	const std::size_t kept = std::min(wanted, candidates.size());
 	std::ranges::partial_sort(candidates, candidates.begin() + std::min(kept + 1, candidates.size()), {}, &Candidate::reach);
