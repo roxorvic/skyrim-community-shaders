@@ -816,11 +816,12 @@ float3 LocalLight(float3 positionCR)
 /**
  * Marches the ray between two distances with count steps growing by a_growth from a_firstStep at the start (the far
  * end when a_fromEnd); a_sun and a_sky are the light per unit visibility (the phase and the albedo in), shaded per sample. Returns
- * in-scattered light (rgb) and transmittance (a); also sums where along the ray the fog scatters (for the local lights):
- * o_where by weight.
+ * in-scattered light (rgb) and transmittance (a); o_where: where along the stretch its fog scatters toward the eye, each
+ * sample counted by the fog in front of it within the stretch (xyz the positions times their weights, w the weights).
  */
-float4 MarchHalf(float3 camera, float3 direction, float from, float to, uint count, float a_firstStep, float a_growth, bool a_fromEnd, float jitter, float3 a_sun, float3 a_sky, inout float4 o_where)
+float4 MarchHalf(float3 camera, float3 direction, float from, float to, uint count, float a_firstStep, float a_growth, bool a_fromEnd, float jitter, float3 a_sun, float3 a_sky, out float4 o_where)
 {
+	o_where = 0.0;
 	const float span = to - from;
 	if (span <= 0.0)
 		return float4(0.0, 0.0, 0.0, 1.0);
@@ -859,10 +860,10 @@ float4 MarchHalf(float3 camera, float3 direction, float from, float to, uint cou
 		// 4l: Light Limit Fix's lights per cell, as the sun and sky (0 unless LocalLights is 3)
 		const float3 light = a_sun * visibility.x * sunShade + a_sky * visibility.y * skyShade * lerp(1.0 - SHADOW_SKY, 1.0, visibility.x) * lerp(BOTTOM_LIGHT, TOP_LIGHT, upInLayer) + Albedo * local;
 		const float3 scattered = (1.0 - stepTransmittance) * light;
-		const float weight = (1.0 - stepTransmittance) * transmittance;
-		o_where += float4(positionCR * weight, weight);
+		const float4 here = float4(positionCR, 1.0) * (1.0 - stepTransmittance);
 		// Marching back to front, each step sits in front of everything marched so far
 		inscattering = a_fromEnd ? inscattering * stepTransmittance + scattered : inscattering + transmittance * scattered;
+		o_where = a_fromEnd ? o_where * stepTransmittance + here : o_where + transmittance * here;
 		transmittance *= stepTransmittance;
 	}
 	return float4(inscattering, transmittance);
@@ -964,10 +965,12 @@ float4 FogOverRay(float depth, float2 uv, float2 pixel)
 	// Both halves are as long and take as many steps: one growth for both (20 bisection steps)
 	const float firstStep = min(FIRST_STEP, (middle - rayStart) / count);
 	const float growth = StepGrowth((middle - rayStart) / firstStep, count);
-	float4 where = 0.0;
-	const float4 nearHalf = MarchHalf(camera, direction, rayStart, middle, count, firstStep, growth, false, jitter, sunLight, skyLight, where);
-	const float4 farHalf = MarchHalf(camera, direction, middle, rayEnd, count, firstStep, growth, true, jitter, sunLight, skyLight, where);
+	float4 whereNear, whereFar;
+	const float4 nearHalf = MarchHalf(camera, direction, rayStart, middle, count, firstStep, growth, false, jitter, sunLight, skyLight, whereNear);
+	const float4 farHalf = MarchHalf(camera, direction, middle, rayEnd, count, firstStep, growth, true, jitter, sunLight, skyLight, whereFar);
 	float4 near = float4(nearHalf.rgb + nearHalf.a * farHalf.rgb, nearHalf.a * farHalf.a);
+	// 4o: the far half's fog shows through the near half's
+	const float4 where = whereNear + nearHalf.a * whereFar;
 	// Local lights picked on the CPU (4j): once a ray, where the fog along it scatters most
 	if (LocalLights != 0 && LocalLights != 3 && where.w > 1e-4)
 		near.rgb += Albedo * LocalLight(where.xyz / where.w) * (1.0 - near.a);
