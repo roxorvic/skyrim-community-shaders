@@ -814,29 +814,27 @@ float3 LocalLight(float3 positionCR)
 }
 
 /**
- * Marches the ray between two distances with count steps growing from FIRST_STEP at the start (the far end when
- * a_fromEnd); a_sun and a_sky are the light per unit visibility (the phase and the albedo in), shaded per sample. Returns
+ * Marches the ray between two distances with count steps growing by a_growth from a_firstStep at the start (the far
+ * end when a_fromEnd); a_sun and a_sky are the light per unit visibility (the phase and the albedo in), shaded per sample. Returns
  * in-scattered light (rgb) and transmittance (a); also sums where along the ray the fog scatters (for the local lights):
  * o_where by weight.
  */
-float4 MarchHalf(float3 camera, float3 direction, float from, float to, uint count, bool a_fromEnd, float jitter, float3 a_sun, float3 a_sky, inout float4 o_where)
+float4 MarchHalf(float3 camera, float3 direction, float from, float to, uint count, float a_firstStep, float a_growth, bool a_fromEnd, float jitter, float3 a_sun, float3 a_sky, inout float4 o_where)
 {
 	const float span = to - from;
 	if (span <= 0.0)
 		return float4(0.0, 0.0, 0.0, 1.0);
-	const float firstStep = min(FIRST_STEP, span / count);
-	const float growth = StepGrowth(span / firstStep, count);
 	float transmittance = 1.0;
 	float3 inscattering = 0.0;
 	float travelled = 0.0;
-	float stepLength = firstStep;
+	float stepLength = a_firstStep;
 	[loop] for (uint i = 0; i < count && travelled < span; i++)
 	{
 		// The last step always reaches the end, whatever the growth
 		const float segment = i + 1 == count ? span - travelled : min(stepLength, span - travelled);
 		const float along = travelled + segment * jitter;
 		travelled += segment;
-		stepLength *= growth;
+		stepLength *= a_growth;
 		const float distance = a_fromEnd ? to - along : from + along;
 		const float3 position = camera + direction * distance;
 		float shading, upInLayer;
@@ -963,9 +961,12 @@ float4 FogOverRay(float depth, float2 uv, float2 pixel)
 	const float middle = rayStart + 0.5 * span;
 	// At least 2 a half: StepGrowth needs 2
 	const uint count = clamp(uint(ceil(0.5 * span / STEP_SPAN)), 2u, max(StepCount / 2, 2u));
+	// Both halves are as long and take as many steps: one growth for both (20 bisection steps)
+	const float firstStep = min(FIRST_STEP, (middle - rayStart) / count);
+	const float growth = StepGrowth((middle - rayStart) / firstStep, count);
 	float4 where = 0.0;
-	const float4 nearHalf = MarchHalf(camera, direction, rayStart, middle, count, false, jitter, sunLight, skyLight, where);
-	const float4 farHalf = MarchHalf(camera, direction, middle, rayEnd, count, true, jitter, sunLight, skyLight, where);
+	const float4 nearHalf = MarchHalf(camera, direction, rayStart, middle, count, firstStep, growth, false, jitter, sunLight, skyLight, where);
+	const float4 farHalf = MarchHalf(camera, direction, middle, rayEnd, count, firstStep, growth, true, jitter, sunLight, skyLight, where);
 	float4 near = float4(nearHalf.rgb + nearHalf.a * farHalf.rgb, nearHalf.a * farHalf.a);
 	// Local lights picked on the CPU (4j): once a ray, where the fog along it scatters most
 	if (LocalLights != 0 && LocalLights != 3 && where.w > 1e-4)
