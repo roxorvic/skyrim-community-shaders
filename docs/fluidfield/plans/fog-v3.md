@@ -59,8 +59,8 @@ for a 20 u layer. The loaded-landscape middle tier (below) was built late, the s
 
 ### 3.2 Fog solver (`FogSolver`, replaces `WindSolver` for the fog)
 
-**Grid:** one 512² toroidal grid round the player. **Fog Detail** picks the cell size at a fixed cost: 12 u (±43 m),
-**16 u (±58 m, default)** or 24 u (±88 m). The bed for each cell is the tiles' ground, from 2×2 fine texels, keeping
+**Grid:** one 512² toroidal grid round the player, 12 u a cell (±43 m; fixed since item 9k, which removed the Fog
+Detail setting's 16 and 24 u). The bed for each cell is the tiles' ground, from 2×2 fine texels, keeping
 steps sharp (the highest where a step crosses the cell).
 
 **State:**
@@ -168,7 +168,7 @@ resting-pattern hash per sample, and the 2D wisps and billows.
 - Ground Thickness (20).
 - Pool Depth (40).
 - Ease In (s).
-- Fog Detail (12 / 16 / 24).
+- (Fog Detail is gone since item 9k: the cell size is fixed at 12 units.)
 - Stir (push strength).
 - Debug View.
 
@@ -1127,6 +1127,26 @@ with nothing in the log.
 - A status line: whether the fog was drawn, why not when it was not, how many times a frame, into which render target.
 
 **Accept:** Victor's values for both sliders become the constants; the status line names the reason in Vanilla mode.
+
+### 9k. Cell size fixed at 12 units (added 2026-11-24)
+
+**Why:** the Simulation Detail slider chose 12, 16 or 24 units a cell on the same 512² grid. Victor tuned every look at
+12; the default was 16, a look nobody had checked; at 24 feet are drawn 1.5 times too wide, a wake is one cell across,
+slopes over about 45 degrees count as ledges and the drift's small eddies alias. The sim costs the same at each.
+
+**Do:** the slider and its setting go; `CELL_SIZE` is 12. The simulated fog reaches about 43 m (full strength to about
+40 m), as it always has for Victor; past it the settled fog, then the distant layer.
+
+**Accept:** nothing changes at the old setting 0; old saved settings load (the stale key is ignored).
+
+**Reach, for later (Victor, 2026-11-24):** more reach comes from nested grids, not from a larger one: coarser grids
+round the fine one, each handing over to the next instead of to the settled fog. Candidates: a second 512² grid at 24 or
+48 units; or three 256² grids as LOD 0, 1 and 2 (12, 24 and 48 units: ±22, ±44 and ±88 m, a quarter fewer cells than
+today's one grid), the fine grid possibly shrunk to 256² for cost. Bounds: the game keeps full-detail ground for 5 × 5
+cells, so only 8192 units (117 m) are guaranteed every way round the player, which is also the ground tiles' window;
+a 512² grid at 48 units (±176 m) would outrun it, a 256² grid at 64 units (or 512² at 32) meets it exactly. Only the
+finest level needs the stir and the contact cuts. A single 1024² grid at 12 units was weighed and dropped (about four
+times the grid's passes and memory, with cells finer than the screen resolves far out).
 
 ### 10. Physics clutter as movers (review missing 4)
 

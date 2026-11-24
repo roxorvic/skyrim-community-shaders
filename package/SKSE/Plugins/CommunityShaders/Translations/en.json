@@ -1359,8 +1359,6 @@
     "feature.fluid_field_ground_fog.fog_brightness_tooltip": "How brightly the fog is lit by the sky and the sun.",
     "feature.fluid_field_ground_fog.fog_density": "Density",
     "feature.fluid_field_ground_fog.fog_density_tooltip": "How thick the fog is inside its layer.",
-    "feature.fluid_field_ground_fog.fog_detail": "Simulation Detail",
-    "feature.fluid_field_ground_fog.fog_detail_tooltip": "How fine the simulated fog round you is. 0: finest, 43 m round you. 1: 58 m. 2: coarsest, 88 m. The cost stays the same. Past it, the distant (LOD) fog is always drawn.",
     "feature.fluid_field_ground_fog.fog_stir": "Stirring",
     "feature.fluid_field_ground_fog.fog_stir_tooltip": "How hard moving actors push the fog aside, piling it in front and leaving a wake.",
     "feature.fluid_field_ground_fog.ground_status": "Ground: %zu tiles queued, %u provisional, %.3f ms a frame",

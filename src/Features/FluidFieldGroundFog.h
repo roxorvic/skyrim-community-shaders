@@ -32,8 +32,8 @@ struct FluidFieldGroundFog : Feature
 				T("feature.fluid_field_ground_fog.key_feature_3", "Parted by moving actors, cut where their legs pass") } };
 	}
 
-	/** @brief Fog Detail's cell sizes, world units: the grid's reach changes, its cost does not. */
-	static constexpr std::array<float, 3> CELL_SIZES = { 12.0f, 16.0f, 24.0f };
+	/** @brief A sim cell's size, world units: what the look was tuned at (wakes, feet, ledges). The grid reaches 43 m. */
+	static constexpr float CELL_SIZE = 12.0f;
 	static constexpr uint32_t GRID_RESOLUTION = 512;
 
 	struct Settings
@@ -44,7 +44,6 @@ struct FluidFieldGroundFog : Feature
 		float GroundThickness = 20.0f;  ///< Fog depth on open ground where it forms, world units
 		float PoolDepth = 40.0f;        ///< Deepest fog in hollows, world units
 		float EaseIn = 20.0f;           ///< Seconds for fog to form back (about two thirds of the way)
-		uint FogDetail = 1;             ///< CELL_SIZES index
 		float Stir = 1.0f;              ///< How hard moving actors push the fog
 		uint Movers = 256;              ///< Most movers at once (64, 128 or 256); over it, the nearest to the player
 		float DistantReach = 0.9f;      ///< How far the distant fog reaches, as a share of the LOD terrain's reach
@@ -199,7 +198,7 @@ private:
 	/** @brief World units per second a running actor shoves the fog aside, at Stir 1. */
 	static constexpr float SHOVE_SPEED = 150.0f;
 	int32_t gridMin[2]{};
-	float cellSize = 0.0f;  ///< The grid's cell size it was last stepped with; a change resets it
+	float cellSize = 0.0f;  ///< CELL_SIZE once stepped; 0 after a release, so the next step starts the grid again
 	bool fogReady = false;  ///< Stepped this frame
 	bool solverFailed = false;
 	/** @brief Main-thread milliseconds of the ground update, smoothed (the UI shows it). */

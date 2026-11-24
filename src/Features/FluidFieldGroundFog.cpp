@@ -30,7 +30,6 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	GroundThickness,
 	PoolDepth,
 	EaseIn,
-	FogDetail,
 	Stir,
 	Movers,
 	DistantReach,
@@ -80,9 +79,6 @@ void FluidFieldGroundFog::DrawSettings()
 
 	if (ImGui::CollapsingHeader(T(TKEY("quality"), "Quality"))) {
 		ImGui::PushID("QualitySection");
-		static constexpr uint MIN_DETAIL = 0, MAX_DETAIL = 2;
-		ImGui::SliderScalar(T(TKEY("fog_detail"), "Simulation Detail"), ImGuiDataType_U32, &settings.FogDetail, &MIN_DETAIL, &MAX_DETAIL, "%u", ImGuiSliderFlags_AlwaysClamp);
-		tooltip(T(TKEY("fog_detail_tooltip"), "How fine the simulated fog round you is. 0: finest, 43 m round you. 1: 58 m. 2: coarsest, 88 m. The cost stays the same. Past it, the distant (LOD) fog is always drawn."));
 		float reach = settings.DistantReach * 100.0f;
 		if (ImGui::SliderFloat(T(TKEY("distant_reach"), "Distant Fog Reach"), &reach, 30.0f, 100.0f, "%.0f%%", ImGuiSliderFlags_AlwaysClamp))
 			settings.DistantReach = reach / 100.0f;
@@ -143,7 +139,6 @@ void FluidFieldGroundFog::LoadSettings(json& o_json)
 	settings.InteriorGroundThickness = clamp(settings.InteriorGroundThickness, 5.0f, 60.0f, defaults.InteriorGroundThickness);
 	settings.InteriorPoolDepth = clamp(settings.InteriorPoolDepth, 10.0f, 120.0f, defaults.InteriorPoolDepth);
 	settings.InteriorEaseIn = clamp(settings.InteriorEaseIn, 2.0f, 120.0f, defaults.InteriorEaseIn);
-	settings.FogDetail = std::min(settings.FogDetail, 2u);
 	settings.Stir = clamp(settings.Stir, 0.0f, 3.0f, defaults.Stir);
 	settings.Movers = settings.Movers <= 64 ? 64 : settings.Movers <= 128 ? 128 :
 	                                                                        256;
@@ -526,7 +521,7 @@ void FluidFieldGroundFog::Prepass()
 		return;
 
 	// The grid centred on the player, snapped to whole cells; another cell size starts it again
-	const float wantedCell = CELL_SIZES[settings.FogDetail];
+	const float wantedCell = CELL_SIZE;
 	if (wantedCell != cellSize || queuedReset.exchange(false)) {
 		cellSize = wantedCell;
 		solver.Reset();
