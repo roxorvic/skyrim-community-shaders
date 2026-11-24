@@ -51,16 +51,9 @@ namespace FluidFieldSim
 		return true;
 	}
 
-	Field::PrepassScope::PrepassScope(const Feature& a_feature) :
-		feature(a_feature), ready(Field::Get().Update())
+	Field::PrepassScope::PrepassScope() :
+		ready(Field::Get().Update())
 	{
-	}
-
-	Field::PrepassScope::~PrepassScope()
-	{
-		// The simulation span covers the fog's Prepass
-		if (&feature == &globals::features::fluidFieldGroundFog)
-			Field::Get().gpuSpans.End(globals::d3d::context, GpuSpans::Simulation);
 	}
 
 	bool Field::Update()
@@ -71,12 +64,6 @@ namespace FluidFieldSim
 		updatedFrame = frame;
 		ready = false;
 		released = false;
-
-		if (!gpuSpans.IsReady())
-			gpuSpans.Initialize(globals::d3d::device);
-		// D192: close last frame's spans, read finished ones, time this frame's simulation to the last Prepass' end
-		gpuSpans.EndFrame(globals::d3d::context);
-		gpuSpans.Begin(globals::d3d::context, GpuSpans::Simulation);
 
 		auto state = globals::state;
 		if (state->isMapMenuOpen || state->IsMainOrLoadingMenuOpen())
@@ -120,7 +107,6 @@ namespace FluidFieldSim
 			landscape.Clear();
 		if (water.GetSurfaceCount() > 0 || water.GetCellWaterCount() > 0)
 			water.Clear();
-		gpuSpans.Release();
 		cameraSnapshot = nullptr;
 		updatedFrame = UINT32_MAX;
 		ready = false;
@@ -153,16 +139,11 @@ namespace FluidFieldSim
 		// The fog draws after the world, with this frame's main camera
 		if (globals::features::fluidFieldGroundFog.IsActive())
 			SnapshotCamera();
-		// D192: time the engine's water until DrawAfterWorld
-		gpuSpans.Begin(globals::d3d::context, GpuSpans::EngineWater);
 	}
 
 	void Field::DrawAfterWorld()
 	{
-		if (!globals::state->inWorld)
-			return;
-		gpuSpans.End(globals::d3d::context, GpuSpans::EngineWater);
-		if (!globals::game::renderer)
+		if (!globals::state->inWorld || !globals::game::renderer)
 			return;
 		if (auto& groundFog = globals::features::fluidFieldGroundFog; groundFog.IsActive())
 			groundFog.DrawAfterWorld();

@@ -705,6 +705,19 @@ Drift's time down to about a quarter, standing still.
 
 **Accept:** builds; legs cut the fog within 18 m as before; the Quality section no longer shows the slider.
 
+### 9g. Water and falls leftovers removed (added 2026-11-24, review A4)
+
+**Why:** this branch is fog only (Victor: the water and falls code can go); some of their helpers were still built and
+run every frame.
+
+**Do:** delete `HiddenObjects` (no users) and `GpuSpans` (it timed the engine's water and the falls; the profiler
+already times every fog pass), `Field`'s unused grid constants, `StepParams`' `velocityDecay` and `jacobiIterations`,
+`WaterSurfaces`' unused `SampleHeight` overloads, water source tags, plane heights, flow scales and sloped counts, and the
+comments that still spoke of falls, shallow water and the depth map. Kept: `WaterSurfaces` (the ground's WATER flag)
+and `LandscapeCache` (the ground where no tile is built).
+
+**Accept:** builds; `SolverTest` passes; no change in game.
+
 ### 10. Physics clutter as movers (review missing 4)
 
 **Goal:** objects knocked or thrown (clutter, baskets, bodies in ragdoll already done) push and cut the fog.

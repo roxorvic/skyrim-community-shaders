@@ -27,7 +27,6 @@ namespace FluidFieldSim
 	{
 		surfaces.clear();
 		cellWater.clear();
-		slopedCount = 0;
 		hasInteriorWater = false;
 		updatesUntilRebuild = 0;
 		lastSignature = 0;
@@ -47,8 +46,6 @@ namespace FluidFieldSim
 	{
 		surfaces.clear();
 		cellWater.clear();
-		slopedCount = 0;
-		slopedFormID = 0;
 		hasInteriorWater = false;
 
 		auto tes = RE::TES::GetSingleton();
@@ -61,27 +58,14 @@ namespace FluidFieldSim
 			for (const auto& waterObject : waterSystem->waterObjects) {
 				if (!waterObject)
 					continue;
-				const auto& plane = waterObject->plane;
-				const float planeHeight = std::abs(plane.normal.z) > 1e-4f ? plane.constant / plane.normal.z : std::numeric_limits<float>::quiet_NaN();
-				const auto* waterType = waterObject->waterType;
-				const uint32_t formID = waterType ? waterType->GetFormID() : 0;
-				const float flowScale = waterType && waterType->flags.any(RE::TESWaterForm::Flag::kEnableFlowmap) ? 1.0f : 0.0f;
 				for (const auto& bound : waterObject->multiBounds) {
-					if (!bound)
+					if (!bound || bound->size.z > MAX_FLAT_BOUND_HALF_HEIGHT)
 						continue;
-					if (bound->size.z > MAX_FLAT_BOUND_HALF_HEIGHT) {
-						slopedCount++;
-						slopedFormID = formID;
-						continue;
-					}
 					surfaces.push_back({ .minX = bound->center.x - bound->size.x,
 						.minY = bound->center.y - bound->size.y,
 						.maxX = bound->center.x + bound->size.x,
 						.maxY = bound->center.y + bound->size.y,
-						.height = bound->center.z,
-						.planeHeight = planeHeight,
-						.waterFormID = formID,
-						.flowScale = flowScale });
+						.height = bound->center.z });
 				}
 			}
 		}
@@ -116,52 +100,15 @@ namespace FluidFieldSim
 		lastSignature = signature;
 	}
 
-	WaterSurfaces::Source WaterSurfaces::SampleHeight(float a_worldX, float a_worldY, float& a_height) const
-	{
-		float flowScale = 0.0f;
-		return SampleHeight(a_worldX, a_worldY, a_height, flowScale);
-	}
-
-	WaterSurfaces::Source WaterSurfaces::SampleHeight(float a_worldX, float a_worldY, float& a_height, float& a_flowScale) const
-	{
-		// Highest water object covering the point wins
-		bool found = false;
-		a_flowScale = 0.0f;
-		for (const auto& surface : surfaces) {
-			if (a_worldX < surface.minX || a_worldX > surface.maxX || a_worldY < surface.minY || a_worldY > surface.maxY)
-				continue;
-			if (!found || surface.height > a_height) {
-				a_height = surface.height;
-				a_flowScale = surface.flowScale;
-			}
-			found = true;
-		}
-		if (found)
-			return Source::WaterObject;
-
-		if (hasInteriorWater) {
-			a_height = interiorWater;
-			return Source::CellWater;
-		}
-
-		const int32_t cellX = static_cast<int32_t>(std::floor(a_worldX / 4096.0f));
-		const int32_t cellY = static_cast<int32_t>(std::floor(a_worldY / 4096.0f));
-		if (const auto it = cellWater.find(MakeCellKey(cellX, cellY)); it != cellWater.end()) {
-			a_height = it->second;
-			return Source::CellWater;
-		}
-		return Source::None;
-	}
-
 	void WaterSurfaces::CollectPlanes(float a_minX, float a_minY, float a_maxX, float a_maxY, std::vector<Plane>& a_planes) const
 	{
 		for (const auto& surface : surfaces) {
 			if (surface.maxX < a_minX || surface.minX > a_maxX || surface.maxY < a_minY || surface.minY > a_maxY)
 				continue;
-			a_planes.push_back({ surface.minX, surface.minY, surface.maxX, surface.maxY, surface.height, Source::WaterObject });
+			a_planes.push_back({ surface.minX, surface.minY, surface.maxX, surface.maxY, surface.height });
 		}
 		if (hasInteriorWater) {
-			a_planes.push_back({ a_minX, a_minY, a_maxX, a_maxY, interiorWater, Source::CellWater });
+			a_planes.push_back({ a_minX, a_minY, a_maxX, a_maxY, interiorWater });
 			return;
 		}
 		constexpr float CELL = 4096.0f;
@@ -172,7 +119,7 @@ namespace FluidFieldSim
 		for (int32_t y = y0; y <= y1; y++) {
 			for (int32_t x = x0; x <= x1; x++) {
 				if (const auto it = cellWater.find(MakeCellKey(x, y)); it != cellWater.end())
-					a_planes.push_back({ x * CELL, y * CELL, (x + 1) * CELL, (y + 1) * CELL, it->second, Source::CellWater });
+					a_planes.push_back({ x * CELL, y * CELL, (x + 1) * CELL, (y + 1) * CELL, it->second });
 			}
 		}
 	}

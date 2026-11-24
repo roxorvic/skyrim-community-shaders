@@ -465,7 +465,7 @@ void FluidFieldGroundFog::Prepass()
 	released = false;
 	fogReady = false;
 
-	const FluidFieldSim::Field::PrepassScope scope(*this);
+	const FluidFieldSim::Field::PrepassScope scope;
 	// Item 9: indoors only in dungeons (GroundFogPlaces.json); no distant fog indoors (the extra landscape draws stop)
 	const bool interior = Util::IsInterior();
 	currentPlace = interior ? FindPlace() : nullptr;

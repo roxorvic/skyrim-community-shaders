@@ -7,7 +7,7 @@
 namespace FluidFieldSim
 {
 	/**
-	 * @brief CPU copy of the loaded exterior cells' landscape heights; the depth map's riverbed source (D7).
+	 * @brief CPU copy of the loaded exterior cells' landscape heights; the fog's ground where no mesh tile is built yet.
 	 *
 	 * Copied once when a cell attaches, dropped when it leaves. Stored heights are cell-relative; adding
 	 * `heightExtents.x - min(heights)` makes them world heights.

@@ -1,6 +1,6 @@
 #pragma once
 
-// Free of plugin headers (no PCH, globals or CommonLib) so tests/FluidField can run the solvers on a WARP device.
+// Free of plugin headers (no PCH, globals or CommonLib) so tests/FluidField can run the solver on a WARP device.
 
 #include <d3d11.h>
 
@@ -33,14 +33,12 @@ namespace FluidFieldSim
 		float x, y, z, radius;
 	};
 
-	/** @brief A solver's grid placement and step. */
+	/** @brief The solver's grid placement and step. */
 	struct StepParams
 	{
-		std::int32_t gridMin[2]{};   ///< World cell of logical texel (0, 0)
-		float cellSize = 16.0f;      ///< World units per texel
-		float deltaTime = 0.0f;      ///< Seconds to simulate
-		float velocityDecay = 1.0f;  ///< Unused by the shallow water solver
-		std::uint32_t jacobiIterations = 0;
+		std::int32_t gridMin[2]{};  ///< World cell of logical texel (0, 0)
+		float cellSize = 16.0f;     ///< World units per texel
+		float deltaTime = 0.0f;     ///< Seconds to simulate
 	};
 
 	/** @brief Names a D3D11 object for RenderDoc. */
