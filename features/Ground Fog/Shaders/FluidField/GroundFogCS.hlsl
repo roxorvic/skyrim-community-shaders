@@ -73,7 +73,8 @@ SamplerState WrapSampler : register(s1);
 SamplerComparisonState ShadowSampler : register(s2);
 
 // The lighting CS already has: the sun's shadow (Volumetric Shadows, t18 and t98), the sky's visibility (Skylighting, t14);
-// and its colour helpers, which match Linear Lighting
+// in TOP 3, Terrain Shadows (t60) and Cloud Shadows (t25) where they are loaded (4i); and its colour helpers, which match
+// Linear Lighting
 #include "Common/ColorManagement.hlsli"
 #define SKYLIGHTING_PROBE_REGISTER t14
 #include "Skylighting/Skylighting.hlsli"
@@ -681,13 +682,13 @@ float FogAt(float3 position, out float shading, out float upInLayer, out float2 
 	return Density * fog * below * Uncut(position) * Banks(position.xy) * RainHoles(position, ground);
 }
 
-/** The sun reaching a point (Volumetric Shadows' shadow map), 1 where it is not in. Camera-relative position. */
+/** The sun reaching a point: Volumetric Shadows' shadow map, times the terrain's and the clouds' shadows (4i); 1 for
+ * each that is not in. Camera-relative position. */
 float SunVisibility(float3 positionCR)
 {
-	if (HasSunShadow == 0)
-		return 1.0;
 	float detailed;
-	return VolumetricShadows::GetVSMShadow2D(positionCR, detailed);
+	const float shadow = HasSunShadow != 0 ? VolumetricShadows::GetVSMShadow2D(positionCR, detailed) : 1.0;
+	return shadow * ShadowSampling::GetWorldShadow(positionCR, FrameBuffer::CameraPosAdjust.xyz);
 }
 
 /**

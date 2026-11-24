@@ -539,6 +539,20 @@ and outdoor branches of `CellFog` both read the smoothed value. Cells under rock
 **Accept:** a wake's edge and the fog's rim are smooth, no cell steps; ledges, rocks and walls stay sharp; no fog appears
 on rocks or through walls.
 
+### 4i. Terrain and cloud shadows in the fog (added 2026-11-24, review C1)
+
+**Why:** the fog's sun visibility read only Volumetric Shadows' map (the shadow cascades), so hills' and clouds' shadows
+never darkened it, though they darken the ground under it.
+
+**Do:** `SunVisibility` (TOP 3's per-cell light and LightFar) multiplies the shadow map's visibility by
+`ShadowSampling::GetWorldShadow`, as Exponential Height Fog's volumetric fog does: Terrain Shadows' height shadow and Cloud
+Shadows' cube, each compiled in (`TERRAIN_SHADOWS`, `CLOUD_SHADOWS`, TOP 3 only) only when its feature is loaded, and 1
+indoors. Their textures are bound at their own slots for TOP 3 (t60, left bound as Terrain Shadows binds it; t25, which
+the temporal pass takes next).
+
+**Accept:** a hill's shadow and a cloud's shadow passing over darken the fog as they do the ground; with either feature
+off, the fog as before.
+
 ### 5. Ambient drift from a texture (sim optimisation 6)
 
 **Problem:** `FogInputsCS`' `AmbientDrift` evaluates about 64 hash-noise lookups per cell per level per frame.

@@ -2,8 +2,10 @@
 
 #include "../I18n/I18n.h"
 #include "Deferred.h"
+#include "Features/CloudShadows.h"
 #include "Features/LinearLighting.h"
 #include "Features/Skylighting.h"
+#include "Features/TerrainShadows.h"
 #include "Features/VolumetricLighting.h"
 #include "Features/VolumetricShadows.h"
 #include "Features/WetnessEffects.h"
@@ -681,8 +683,15 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 		groundFogCompositeCS.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\FluidField\\GroundFogCS.hlsl", { { "COMPOSITE", "" } }, "cs_5_0")));
 		groundFogTemporalCS.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\FluidField\\GroundFogCS.hlsl", { { "TEMPORAL", "" } }, "cs_5_0")));
 		constexpr const char* TOP_PASSES[] = { "0", "1", "2", "3" };
-		for (int i = 0; i < 4; i++)
-			fogTopCS[i].attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\FluidField\\GroundFogCS.hlsl", { { "TOP", TOP_PASSES[i] } }, "cs_5_0")));
+		for (int i = 0; i < 4; i++) {
+			std::vector<std::pair<const char*, const char*>> defines{ { "TOP", TOP_PASSES[i] } };
+			// 4i: the per-cell light takes the terrain's and the clouds' shadows, as Exponential Height Fog's volumetric fog does
+			if (i == 3 && globals::features::terrainShadows.loaded)
+				defines.emplace_back("TERRAIN_SHADOWS", "");
+			if (i == 3 && globals::features::cloudShadows.loaded)
+				defines.emplace_back("CLOUD_SHADOWS", "");
+			fogTopCS[i].attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\FluidField\\GroundFogCS.hlsl", defines, "cs_5_0")));
+		}
 		if (!groundFogCS || !groundFogCompositeCS || !groundFogTemporalCS || !fogTopCS[0] || !fogTopCS[1] || !fogTopCS[2] || !fogTopCS[3] || !EnsureFogTop()) {
 			logger::error("[Fluid Field] Ground fog shader failed to compile; the ground fog stays off");
 			groundFogCS = nullptr;
@@ -799,6 +808,13 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 	globals::profiler->BeginPass("FluidField::Fog Cells");
 	ID3D11ShaderResourceView* drawFloorSRV = solver.GetDrawFloorSRV();
 	context->CSSetShaderResources(22, 1, &drawFloorSRV);
+	// 4i: at their own slots; t60 is left bound as Terrain Shadows binds it, t25 is the temporal pass's next
+	auto& terrainShadows = globals::features::terrainShadows;
+	auto& cloudShadows = globals::features::cloudShadows;
+	if (ID3D11ShaderResourceView* terrainSRV = terrainShadows.loaded && terrainShadows.texShadowHeight ? terrainShadows.texShadowHeight->srv.get() : nullptr)
+		context->CSSetShaderResources(60, 1, &terrainSRV);
+	ID3D11ShaderResourceView* cloudSRV = cloudShadows.loaded && cloudShadows.texCubemapCloudOccCopy ? cloudShadows.texCubemapCloudOccCopy->srv.get() : nullptr;
+	context->CSSetShaderResources(25, 1, &cloudSRV);
 	ID3D11UnorderedAccessView* cellUAVs[] = { drawAUAV.get(), lightFarUAV.get(), drawBUAV.get() };
 	context->CSSetUnorderedAccessViews(0, 3, cellUAVs, nullptr);
 	context->CSSetShader(fogTopCS[3].get(), nullptr, 0);
