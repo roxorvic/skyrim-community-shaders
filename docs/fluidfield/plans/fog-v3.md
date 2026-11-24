@@ -774,6 +774,9 @@ So with LLF the list stays at 64.
 before; outdoors at night, the fog lit round torches and fires; the fog unchanged in look and cost where the setting was
 on All.
 
+**Outcome (2026-11-24, e052bc514):** built; compiles (every GroundFogCS variant, the DLL), not seen in game. The main
+camera's snapshot eye in `FluidFieldSim::Field` went too (only the pick used it).
+
 ### 4m. Wisps fade out within the fog's reach (added 2026-11-24, march review)
 
 **Why:** wisps fade out from the fog's top to twice its top, which with full billow and lift is 3.6 times the depth; the
