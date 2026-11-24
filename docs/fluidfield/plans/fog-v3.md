@@ -827,6 +827,11 @@ need tuning in game.
   From the investigation: it helps mainly indoors; it over-darkens fog that floats above a surface (AO is the surface's,
   not the air's); it has no mips, so one tap is noisy.
 
+**Outcome (2026-11-24, ffd58a821):** built as written; compiles (every GroundFogCS variant, the DLL), not seen in game.
+The march's, the composite's and the temporal pass's bytecode is unchanged; TOP 3 without LLF and SSGI differs only in
+the compiler's scheduling. Constants in `GroundFogCS.hlsl`: `BOUNCE_FLOOR` (pi / 2), `BOUNCE_WALL` (1),
+`BOUNCE_ALBEDO` (0.2), `BOUNCE_RELIEF` (8 units).
+
 ### 4m. Wisps fade out within the fog's reach (added 2026-11-24, march review)
 
 **Why:** wisps fade out from the fog's top to twice its top, which with full billow and lift is 3.6 times the depth; the
