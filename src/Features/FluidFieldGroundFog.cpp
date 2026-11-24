@@ -941,6 +941,8 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 	context->CSSetShader(groundFogCompositeCS.get(), nullptr, 0);
 	context->Dispatch(dispatch.x, dispatch.y, 1);
 	UnbindAll(context);
+	// Cloud Shadows keeps its map at t25 for every compute pass; the temporal pass borrowed the slot
+	context->CSSetShaderResources(25, 1, &cloudSRV);
 	globals::profiler->EndPass();
 }
 
