@@ -516,6 +516,17 @@ interval, lifetime), too fine for the sim's cells.
 - In rain, fog dents appear at the decals' splash spots, at the same moments (Victor's check).
 - Draw time measured in rain, before and after.
 
+### 4g. Wind shear in the noise (added 2026-11-24, review D5)
+
+**Why:** air drags on the ground, so a real fog layer moves faster at its top than at its bottom; ours scrolled its
+noise at one speed through the whole layer.
+
+**Do:** `FlowNoise` scales the flow that carries the noise by the sample's height in the layer (its height over the
+column's depth): half the speed at the bottom, one and a half at the top, the same on average. The phases still restart
+every 2 s, so the shear never stretches the clumps into streaks. No new settings.
+
+**Accept:** in wind and in a wake, the fog's top visibly slides over its bottom; still fog unchanged.
+
 ### 5. Ambient drift from a texture (sim optimisation 6)
 
 **Problem:** `FogInputsCS`' `AmbientDrift` evaluates about 64 hash-noise lookups per cell per level per frame.

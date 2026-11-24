@@ -144,6 +144,8 @@ static const float NOISE_SPAN_UP = 160.0;
 static const float FLOW_PERIOD = 2.0;
 static const float MAX_FLOW = 250.0;
 static const float RISE = 12.0;
+/** The flow's share at the bottom of the layer and at its top (4g: wind shear, the ground drags on the fog). */
+static const float2 SHEAR = float2(0.5, 1.5);
 /** How much the top rises and falls with the noise in fog Pool Depth deep (puff by depth). */
 static const float BILLOW = 0.45;
 /** How much the top rises at full churn (LIFT_SPEED). */
@@ -364,11 +366,12 @@ float2 CarriedOffset(float2 xy)
 	return fade > 0.0 ? Carry.SampleLevel(WrapSampler, xy / (CellSize * SWIRL_CELLS), 0) * fade : 0.0;
 }
 
-/** Noise 0 to 1 at a position, carried by the fog's flow: two phases half a period apart, cross-faded so no restart shows. */
-float FlowNoise(float3 position, float2 velocity)
+/** Noise 0 to 1 at a position, carried by the fog's flow (faster up in the layer: a_up, 0 bottom to 1 top): two phases
+ * half a period apart, cross-faded so no restart shows. */
+float FlowNoise(float3 position, float2 velocity, float a_up)
 {
 	const float speed = length(velocity);
-	const float2 flow = velocity * NOISE_FLOW_GAIN * min(1.0, MAX_FLOW / max(speed * NOISE_FLOW_GAIN, 1e-3)) * FLOW_PERIOD;
+	const float2 flow = velocity * NOISE_FLOW_GAIN * min(1.0, MAX_FLOW / max(speed * NOISE_FLOW_GAIN, 1e-3)) * FLOW_PERIOD * lerp(SHEAR.x, SHEAR.y, a_up);
 	const float time = SharedData::Timer / FLOW_PERIOD;
 	const float phaseA = frac(time), phaseB = frac(time + 0.5);
 	const float3 span = float3(NOISE_SPAN, NOISE_SPAN, NOISE_SPAN_UP);
@@ -657,7 +660,7 @@ float FogAt(float3 position, out float shading, out float upInLayer, out float2 
 	if (depth <= 0.5 || height > depth * FLUFF_REACH)
 		return 0.0;
 	// The top: billowing more where the fog is deep, lifted where it churns
-	const float noise = FlowNoise(position + float3(CarriedOffset(position.xy), 0.0), column.yz);
+	const float noise = FlowNoise(position + float3(CarriedOffset(position.xy), 0.0), column.yz, saturate(height / depth));
 	const float puff = saturate(depth / MaxDepth);
 	// Under an overhang, never into its underside
 	const float top = min(depth * (1.0 + BILLOW * puff * (noise * 2.0 - 1.0) + LIFT * saturate(column.w / LIFT_SPEED)), ceiling - CEILING_MARGIN - ground);
