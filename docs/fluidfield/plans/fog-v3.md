@@ -270,6 +270,15 @@ test spot each time.
   dungeon list).
 - **Water:** still water counts as ground at its surface, with a strong source; fast water gets strong evaporation. That
   belongs to step 7.
+- **Next round (Victor, 2026-11-24):** after the merge of upstream dev (b4003cca8), a RenderDoc capture to read the
+  fog's cost per pass in one frame (and whether it is drawn twice a frame), and to investigate where the fog is placed
+  wrongly.
+- **Vanilla ground fog effects (Victor, 2026-11-24, for later):** remove the game's own ground fog and mist effect
+  meshes and use where they stood as sources for ours. `GroundMeshes` already sees and skips the `effects\` models; the
+  `HiddenObjects` helper removed in 89a73930f hid such meshes for the water features and can come back for this.
+- **Upstream since the merge:** Linear Lighting now follows the Post Processing mode (no setting of its own): the fog's
+  look was tuned with it on. Exponential Height Fog's near grid mapping changed (`ComputeGridZParams`): item 18 should
+  use that helper.
 - **Distant layer (Victor, 2026-11-24):** the landscape depth pass stays, but the distant fog itself needs a visual and
   logic pass: it lights badly and climbs steep mountains far off. Its reach slider only fades it; the pass still draws
   the terrain to the horizon. Terrain Blending's terrain depth cannot replace the pass (near terrain only, overwritten
