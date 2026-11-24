@@ -45,7 +45,6 @@ struct FluidFieldGroundFog : Feature
 		float PoolDepth = 40.0f;        ///< Deepest fog in hollows, world units
 		float EaseIn = 20.0f;           ///< Seconds for fog to form back (about two thirds of the way)
 		uint FogDetail = 1;             ///< CELL_SIZES index
-		float ContactRadius = 18.0f;    ///< Metres round the player within which legs cut the fog exactly
 		float Stir = 1.0f;              ///< How hard moving actors push the fog
 		float DistantReach = 0.9f;      ///< How far the distant fog reaches, as a share of the LOD terrain's reach
 		uint LocalLights = 1;           ///< Torches and fires glowing in the fog: 0 off, 1 the 4 closest to the camera, 2 the 8 closest
@@ -183,8 +182,10 @@ private:
 	float DistantDistance() const;
 	FluidFieldSim::AirSources airSources;
 	int32_t contactMin[2]{};  ///< The contact map's placement this frame
-	/** @brief World units a metre, for Contact Radius. */
+	/** @brief World units a metre. */
 	static constexpr float UNITS_PER_METRE = 70.0f;
+	/** @brief Metres round the player within which legs cut the fog exactly (the contact map reaches about 22 m). */
+	static constexpr float CONTACT_RADIUS = 18.0f;
 	/** @brief The fog's drift at the weather's full wind speed, world units per second. */
 	static constexpr float MAX_WIND_DRIFT = 80.0f;
 	/** @brief The least drift any real wind gives, and the weather's wind value under which it is calm. */

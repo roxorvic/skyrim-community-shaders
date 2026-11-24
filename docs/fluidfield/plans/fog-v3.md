@@ -108,7 +108,7 @@ and the second fog layer.
 - **Mid range:** one capsule per actor (or per limb group) **splatted** into a force texture at the sim's resolution. The
   splat stays area-bound, with integer atomics as now, but needs only **force x, force y and cut**, not seven channels.
   Pushes go into the flux in pass 1, so fog piles in front, parts, and leaves a wake.
-- **Close range (Contact Radius, default 18 m, range 15–20):** every bone, weapon and projectile capsule is also drawn each
+- **Close range (Contact Radius, 18 m, fixed since 2026-11-24, item 9f):** every bone, weapon and projectile capsule is also drawn each
   frame into a **contact map**: a 2D texture round the player at about 6 u per texel (512² ≈ ±22 m), storing the cut's
   bottom and top height. The draw reads one texel per march step and clears fog inside that height range, smoothly. That
   gives exact leg- and blade-shaped holes in 3D without a finer sim. The same capsules also push the sim.
@@ -169,7 +169,6 @@ resting-pattern hash per sample, and the 2D wisps and billows.
 - Pool Depth (40).
 - Ease In (s).
 - Fog Detail (12 / 16 / 24).
-- Contact Radius (15–20 m).
 - Stir (push strength).
 - Debug View.
 
@@ -696,6 +695,15 @@ drift) or after a reset. FogInputsCS reads the last one in between.
 
 **Accept:** the same drift in game; fog never enters rock or walls (unchanged rules, `SolverTest` cases 3, 4 and 6); Fog
 Drift's time down to about a quarter, standing still.
+
+### 9f. Contact Radius fixed at 18 m (added 2026-11-24, review A5)
+
+**Why:** the setting was clamped to 15–20 m, a range nobody needs to tune; Victor: 18 m at all times.
+
+**Do:** `CONTACT_RADIUS` (18 m) in place of the setting; the slider, its saved value and its translation keys go. No
+`.ini` version bump without Victor's go (the settings structure changed: an old saved `ContactRadius` is ignored).
+
+**Accept:** builds; legs cut the fog within 18 m as before; the Quality section no longer shows the slider.
 
 ### 10. Physics clutter as movers (review missing 4)
 

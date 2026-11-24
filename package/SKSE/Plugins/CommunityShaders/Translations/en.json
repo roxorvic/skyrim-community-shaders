@@ -1333,8 +1333,6 @@
     "feature.extended_translucency.softness_tooltip": "Control the softness of the alpha increase, increase the softness reduce the increased amount of alpha.",
     "feature.extended_translucency.transparency_increase": "Transparency Increase",
     "feature.extended_translucency.transparency_increase_tooltip": "Translucent material will make the material more opaque on average, which could be different from the intent. Reduce the alpha to counter this effect and increase the dynamic range of the output.",
-    "feature.fluid_field_ground_fog.contact_radius": "Contact Radius",
-    "feature.fluid_field_ground_fog.contact_radius_tooltip": "How far round you actors' legs cut exact holes in the fog. Farther out they only push it.",
     "feature.fluid_field_ground_fog.debug_ground": "Show Ground Map",
     "feature.fluid_field_ground_fog.debug_ground_tooltip": "Colours every surface by what the fog takes it for: green ground fog may form on, red rock, yellow too steep, cyan water, grey not ground, blue not built yet (the loaded landscape). Striped: still being built. Brighter: fog lying there.",
     "feature.fluid_field_ground_fog.debug_navmesh": "Show Navmesh",

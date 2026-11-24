@@ -27,7 +27,6 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	PoolDepth,
 	EaseIn,
 	FogDetail,
-	ContactRadius,
 	Stir,
 	DistantReach,
 	LocalLights,
@@ -80,8 +79,6 @@ void FluidFieldGroundFog::DrawSettings()
 		static constexpr uint MIN_DETAIL = 0, MAX_DETAIL = 2;
 		ImGui::SliderScalar(T(TKEY("fog_detail"), "Simulation Detail"), ImGuiDataType_U32, &settings.FogDetail, &MIN_DETAIL, &MAX_DETAIL, "%u", ImGuiSliderFlags_AlwaysClamp);
 		tooltip(T(TKEY("fog_detail_tooltip"), "How fine the simulated fog round you is. 0: finest, 43 m round you. 1: 58 m. 2: coarsest, 88 m. The cost stays the same. Past it, the distant (LOD) fog is always drawn."));
-		ImGui::SliderFloat(T(TKEY("contact_radius"), "Contact Radius"), &settings.ContactRadius, 15.0f, 20.0f, "%.0f m", ImGuiSliderFlags_AlwaysClamp);
-		tooltip(T(TKEY("contact_radius_tooltip"), "How far round you actors' legs cut exact holes in the fog. Farther out they only push it."));
 		float reach = settings.DistantReach * 100.0f;
 		if (ImGui::SliderFloat(T(TKEY("distant_reach"), "Distant Fog Reach"), &reach, 30.0f, 100.0f, "%.0f%%", ImGuiSliderFlags_AlwaysClamp))
 			settings.DistantReach = reach / 100.0f;
@@ -133,7 +130,6 @@ void FluidFieldGroundFog::LoadSettings(json& o_json)
 	settings.InteriorPoolDepth = clamp(settings.InteriorPoolDepth, 10.0f, 120.0f, defaults.InteriorPoolDepth);
 	settings.InteriorEaseIn = clamp(settings.InteriorEaseIn, 2.0f, 120.0f, defaults.InteriorEaseIn);
 	settings.FogDetail = std::min(settings.FogDetail, 2u);
-	settings.ContactRadius = clamp(settings.ContactRadius, 15.0f, 20.0f, defaults.ContactRadius);
 	settings.Stir = clamp(settings.Stir, 0.0f, 3.0f, defaults.Stir);
 	settings.DistantReach = clamp(settings.DistantReach, 0.3f, 1.0f, defaults.DistantReach);
 	settings.LocalLights = std::min(settings.LocalLights, 2u);
@@ -517,7 +513,7 @@ void FluidFieldGroundFog::Prepass()
 
 	// Moving actors push the fog; close by, their legs cut it (the contact map round the player)
 	globals::profiler->BeginPass("FluidField::Fog Movers");
-	airSources.Update(playerPos, settings.ContactRadius * UNITS_PER_METRE, cellSize * static_cast<float>(half), step, settings.Stir, SHOVE_SPEED * settings.Stir, FluidFieldSim::FogSolver::MAX_MOVERS, ground.GetHeat());
+	airSources.Update(playerPos, CONTACT_RADIUS * UNITS_PER_METRE, cellSize * static_cast<float>(half), step, settings.Stir, SHOVE_SPEED * settings.Stir, FluidFieldSim::FogSolver::MAX_MOVERS, ground.GetHeat());
 	globals::profiler->EndPass();
 	const int32_t contactHalf = static_cast<int32_t>(FluidFieldSim::FogSolver::CONTACT_RESOLUTION / 2);
 	contactMin[0] = static_cast<int32_t>(std::floor(playerPos.x / FluidFieldSim::FogSolver::CONTACT_CELL)) - contactHalf;
