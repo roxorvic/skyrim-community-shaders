@@ -39,12 +39,12 @@ cbuffer GroundFogCB : register(b0)
 	float VLIntensity;
 	uint HasSunShadow;    // Volumetric Shadows' shared shadow map is in: sun shadows in the fog
 	uint HasSky;          // Skylighting's probes are in: sky light in the fog
-	uint LocalLights;     // Lights glowing in the fog: 0 off, 1 the closest 4, 2 the closest 8 (FogLights); 3 per cell (CellLight, 4l)
+	uint LocalLights;     // 1: CellLight holds this frame's Light Limit Fix lights (4l)
 	uint HasSceneShadow;  // The game's sun shadow cascades are in (t23): actors' shadows near the camera (4d)
 	uint HasVL;           // Volumetric Lighting is on: the fog's sun takes its colour, phase and strength
 	uint HasHistory;      // Last frame's fog is valid to blend with (TEMPORAL)
 	float3 VLColour;      // Volumetric Lighting's own colour
-	uint LightCount;      // FogLights this frame; on 3, the cell lights (TOP 3)
+	uint LightCount;      // The cell lights this frame (TOP 3)
 	float NoiseFlow;      // The fog's motion carries the noise this many times as fast (a tuning slider)
 	float NoiseContrast;  // Stretches the noise round its middle: clearer clumps and gaps (a tuning slider)
 };
@@ -91,6 +91,12 @@ Texture2D<float> FogHalfDistanceIn : register(t9);
 RWTexture2D<float4> MainRW : register(u0);
 #endif
 
+/** The march reads CellLight only where TOP 3 wrote it this frame (FluidFieldGroundFog::Draw's perCell). */
+bool ReadsCellLight()
+{
+	return LocalLights != 0;
+}
+
 /** Henyey-Greenstein lobes: forward toward the sun, a weaker backward one away from it (silver edges), and the backward
  * one's share. */
 static const float PHASE_FORWARD = 0.5;
@@ -103,16 +109,8 @@ static const float3 TOP_LIGHT = float3(1.1, 1.1, 1.1);
  * share scattered in from every direction (not by the phase, not shadowed). */
 static const float SKY_SATURATION = 0.3;
 static const float SUN_MULTIPLE = 0.06;
-/** Local lights in the fog: their strength; how far their glow reaches past their radius and its blend with their own
- * falloff (a softer, wider glow); the most one light gives (as a share of its colour). */
-static const float LOCAL_STRENGTH = 0.5;
-static const float GLOW_REACH = 1.0;  // Light Limit Fix lists a light only within its radius: a glow past it cut off square at cluster edges
-static const float GLOW_SHARE = 0.7;
-static const float GLOW_CAP = 0.6;
 /** 4l: Light Limit Fix's lights per cell: their strength in the fog, over LLF's own attenuation (untuned). */
 static const float CELL_LIGHT_STRENGTH = 0.5;
-/** Local lights: the nearest few at the low setting, at most this many at the high one. */
-static const uint FEW_LIGHTS = 4;
 /** Sun's share of the fog's light: low ground fog is mostly sky-lit; more with Volumetric Lighting on, per its intensity (4e). */
 static const float SUN_SHARE = 0.17;
 static const float VL_SUN_SHARE = 0.2;
@@ -351,7 +349,7 @@ float4 FogColumn(float2 xy, float ground, float forming, out float2 o_light, out
 		const float w = (offset.x ? f.x : 1.0 - f.x) * (offset.y ? f.y : 1.0 - f.y) * (floorHeight - ground < LEVEL_STEP && ground - floorHeight < LEVEL_STEP ? 1.0 : 0.0);
 		column += Column[uint3(texel, level)] * w;
 		light += UnpackLight(DrawB[uint3(texel, level)].w) * w;
-		[branch] if (LocalLights == 3)
+		[branch] if (ReadsCellLight())
 			local += CellLight[uint3(texel, level)] * w;
 		weights += w;
 	}
@@ -505,7 +503,7 @@ float4 CellFog(float3 position, out bool o_inside, out float o_ground, out float
 			columns[k] = float4(a.y, a.zw, b.x);
 			extras[k] = float4(b.y, b.z, UnpackLight(b.w));
 			locals[k] = 0.0;
-			[branch] if (LocalLights == 3)
+			[branch] if (ReadsCellLight())
 				locals[k] = CellLight[texel];
 			highest = open ? max(highest, surfaces[k]) : highest;
 		}
@@ -613,7 +611,7 @@ float4 CellFog(float3 position, out bool o_inside, out float o_ground, out float
 		floorSum += a.x * w;
 		column += float4(a.y, a.zw, b.x) * w;
 		extra += float4(b.y, b.z, UnpackLight(b.w)) * w;
-		[branch] if (LocalLights == 3 && w > 0.0)
+		[branch] if (ReadsCellLight() && w > 0.0)
 			local += CellLight[chosen] * w;
 		weights += w;
 	}
@@ -791,33 +789,6 @@ float SkyVisibility(float3 positionCR)
 	return Skylighting::MixDiffuse(Skylighting::EvaluateVisibility(Skylighting::SampleNoBias(positionCR), Skylighting::GetFadeOutFactor(positionCR)));
 }
 
-/** A light glowing in the fog (FluidFieldGroundFog::FogLight): the scene's closest to the camera, picked on the CPU. */
-struct FogLight
-{
-	float3 Position;  // Camera-relative
-	float Radius;
-	float3 Colour;  // Working space, times its fade and its share at the pick's cut
-	float Pad;
-};
-StructuredBuffer<FogLight> FogLights : register(t35);
-
-/** The local lights at a camera-relative point. */
-float3 LocalLight(float3 positionCR)
-{
-	float3 sum = 0.0;
-	[loop] for (uint i = 0; i < LightCount; i++)
-	{
-		const FogLight light = FogLights[i];
-		const float distance = length(light.Position - positionCR);
-		const float reach = saturate(distance / max(light.Radius, 1e-3));
-		const float edge = saturate(1.0 - distance / (light.Radius * GLOW_REACH));
-		const float glow = edge * edge;
-		const float falloff = min(lerp(1.0 - reach * reach, glow, GLOW_SHARE), GLOW_CAP);
-		sum += Color::PointLight(light.Colour) * falloff * LOCAL_STRENGTH;
-	}
-	return sum;
-}
-
 /**
  * Marches the ray between two distances with count steps growing by a_growth from a_firstStep at the start (the far
  * end when a_fromEnd); a_sun and a_sky are the light per unit visibility (the phase and the albedo in), shaded per sample. Returns
@@ -862,7 +833,7 @@ float4 MarchHalf(float3 camera, float3 direction, float from, float to, uint cou
 		const float above = Density * shading;
 		const float sunShade = exp(-SUN_SELF_SHADING * above / max(SharedData::DirLightDirection.z, LOWEST_SUN));
 		const float skyShade = exp(-SELF_SHADING * above);
-		// 4l: Light Limit Fix's lights per cell, as the sun and sky (0 unless LocalLights is 3)
+		// 4l: Light Limit Fix's lights per cell, as the sun and sky (0 unless ReadsCellLight)
 		const float3 light = a_sun * visibility.x * sunShade + a_sky * visibility.y * skyShade * lerp(1.0 - SHADOW_SKY, 1.0, visibility.x) * lerp(BOTTOM_LIGHT, TOP_LIGHT, upInLayer) + Albedo * local;
 		const float3 scattered = (1.0 - stepTransmittance) * light;
 		const float4 here = float4(positionCR, 1.0) * (1.0 - stepTransmittance);
@@ -979,9 +950,6 @@ float4 FogOverRay(float depth, float2 uv, float2 pixel, out float o_fogDistance)
 	// 4o: the far half's fog shows through the near half's
 	const float4 where = whereNear + nearHalf.a * whereFar;
 	o_fogDistance = where.w > 1e-4 ? length(where.xyz / where.w) : 0.0;
-	// Local lights picked on the CPU (4j): once a ray, where the fog along it scatters most
-	if (LocalLights != 0 && LocalLights != 3 && where.w > 1e-4)
-		near.rgb += Albedo * LocalLight(where.xyz / where.w) * (1.0 - near.a);
 	return float4(near.rgb + near.a * none.rgb, near.a * none.a);
 }
 
@@ -1220,7 +1188,7 @@ bool InView(float3 world, float radius)
 				const bool fillLit = fill.x > 0.5 && InView(fillPoint, viewReach);
 				DrawBOut[texel] = float4(fill.w, fillB.x, fillB.y, PackLight(fillLit ? LightAt(fillPoint) : 1.0));
 #		if defined(LIGHT_LIMIT_FIX)
-				if (LocalLights == 3)
+				if (LocalLights != 0)
 					CellLightOut[texel] = fillLit ? CellLocalLight(fillPoint) : 0.0;
 #		endif
 				continue;
@@ -1250,7 +1218,7 @@ bool InView(float3 world, float radius)
 		const bool lit = open && depth > 0.5 && InView(lightPoint, viewReach);
 		DrawBOut[texel] = float4(column.w, drawFloor.y, settled, PackLight(lit ? LightAt(lightPoint) : 1.0));
 #		if defined(LIGHT_LIMIT_FIX)
-		if (LocalLights == 3)
+		if (LocalLights != 0)
 			CellLightOut[texel] = lit ? CellLocalLight(lightPoint) : 0.0;
 #		endif
 	}

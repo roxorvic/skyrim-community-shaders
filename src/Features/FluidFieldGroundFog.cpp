@@ -5,7 +5,6 @@
 #include "Features/CloudShadows.h"
 #include "Features/InteriorSun.h"
 #include "Features/LightLimitFix.h"
-#include "Features/LinearLighting.h"
 #include "Features/Skylighting.h"
 #include "Features/TerrainShadows.h"
 #include "Features/ViewAtmosphere.h"
@@ -35,7 +34,6 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	Stir,
 	Movers,
 	DistantReach,
-	LocalLights,
 	Samples,
 	DebugView,
 	InteriorFogDensity,
@@ -96,11 +94,6 @@ void FluidFieldGroundFog::DrawSettings()
 		if (ImGui::Combo(T(TKEY("movers"), "Movers"), &movers, MOVER_LABELS, IM_ARRAYSIZE(MOVER_LABELS)))
 			settings.Movers = MOVER_CAPS[movers];
 		tooltip(T(TKEY("movers_tooltip"), "The most things moving the fog at once: actors' legs and bodies, weapons, projectiles, explosions, shouts and fires. Over it, the nearest to you count."));
-		static constexpr const char* LIGHT_TIERS[] = { "Off", "Nearest", "All" };
-		int lights = static_cast<int>(settings.LocalLights);
-		if (ImGui::Combo(T(TKEY("local_lights"), "Local Lights"), &lights, LIGHT_TIERS, IM_ARRAYSIZE(LIGHT_TIERS)))
-			settings.LocalLights = static_cast<uint>(lights);
-		tooltip(T(TKEY("local_lights_tooltip"), "Torches, fires and other lights glowing in the fog. Nearest: the 4 lights closest to you. All: with Light Limit Fix, every light it holds lights the fog where it reaches, with its shadows; without it, the 8 closest."));
 		static constexpr uint MIN_SAMPLES = 12, MAX_SAMPLES = 64;
 		ImGui::SliderScalar(T(TKEY("samples"), "Samples"), ImGuiDataType_U32, &settings.Samples, &MIN_SAMPLES, &MAX_SAMPLES, "%u", ImGuiSliderFlags_AlwaysClamp);
 		tooltip(T(TKEY("samples_tooltip"), "Samples along each view ray through the fog. More: finer shadow edges and wakes, but the fog costs more, roughly in proportion."));
@@ -155,7 +148,6 @@ void FluidFieldGroundFog::LoadSettings(json& o_json)
 	settings.Movers = settings.Movers <= 64 ? 64 : settings.Movers <= 128 ? 128 :
 	                                                                        256;
 	settings.DistantReach = clamp(settings.DistantReach, 0.3f, 1.0f, defaults.DistantReach);
-	settings.LocalLights = std::min(settings.LocalLights, 2u);
 	settings.Samples = std::clamp(settings.Samples, 12u, 64u);
 	settings.DebugView = std::min(settings.DebugView, 1u);
 }
@@ -829,15 +821,13 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 	// 4d: the game's sun shadow cascades (actors in them), as Skylighting captures them for its probes
 	ID3D11ShaderResourceView* sceneShadowSRV = skylighting.loaded ? skylighting.shadowCascadeSRV : nullptr;
 	ID3D11ShaderResourceView* skySRV = skylighting.loaded && skylighting.texProbeArray ? skylighting.texProbeArray->srv.get() : nullptr;
-	// 4l: on All with Light Limit Fix, its lights per cell, shadowed (its local shadow cache, the engine's local shadow
-	// maps, as Exponential Height Fog binds them); otherwise the pick, once a ray
+	// 4l: the local lights are Light Limit Fix's, per cell, shadowed (its local shadow cache, the engine's local shadow
+	// maps, as Exponential Height Fog binds them); without LLF, none
 	auto& lightLimitFix = globals::features::lightLimitFix;
-	const bool cellLit = settings.LocalLights == 2 && lightLimitFix.loaded && lightLimitFix.lights;
+	const bool cellLit = lightLimitFix.loaded && lightLimitFix.lights;
 	const auto [engineShadowMaps, engineShadowCB] = globals::features::viewAtmosphere.PrepareLocalShadows(cellLit);
 	const bool shadowCache = cellLit && lightLimitFix.IsLocalShadowCacheActive() && lightLimitFix.localShadowBuffer && lightLimitFix.localShadowCache;
-	const uint32_t lightCount = cellLit ? PickCellLights(engineShadowMaps != nullptr, shadowCache) : settings.LocalLights != 0 ? PickFogLights() :
-	                                                                                                                             0u;
-	ID3D11ShaderResourceView* lightSRV = !cellLit && lightCount > 0 ? fogLights->SRV() : nullptr;
+	const uint32_t lightCount = cellLit ? PickCellLights(engineShadowMaps != nullptr, shadowCache) : 0u;
 
 	// 4e: with Volumetric Lighting on, the fog's sun takes its colour, phase and strength (the weather's, as SkySync reads them)
 	static const auto* volumetricLighting = reinterpret_cast<const RE::BSVolumetricLightingRenderData*>(REL::RelocationID(527719, 414629).address() - offsetof(RE::BSVolumetricLightingRenderData, color));
@@ -881,8 +871,7 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 		.vlIntensity = vlOn ? volumetricLighting->intensity : 0.0f,
 		.hasSunShadow = sunShadowSRV && directionalShadowSRV && sunHere ? 1u : 0u,
 		.hasSky = skySRV && !currentPlace ? 1u : 0u,
-		.localLights = lightCount == 0 ? 0u : cellLit ? 3u :
-		                                                settings.LocalLights,
+		.localLights = lightCount > 0 ? 1u : 0u,
 		.hasSceneShadow = sceneShadowSRV && directionalShadowSRV && sunHere ? 1u : 0u,
 		.hasVL = vlOn && !currentPlace ? 1u : 0u,
 		.hasHistory = historyValid ? 1u : 0u,
@@ -930,7 +919,6 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 	context->CSSetShaderResources(23, 1, &sceneShadowSRV);
 	context->CSSetShaderResources(14, 1, &skySRV);
 	context->CSSetShaderResources(18, 1, &sunShadowSRV);
-	context->CSSetShaderResources(35, 1, &lightSRV);
 	context->CSSetShaderResources(98, 1, &directionalShadowSRV);
 	globals::profiler->BeginPass("FluidField::Fog Top");
 	BuildFogTop(context);
@@ -945,6 +933,7 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 		context->CSSetShaderResources(60, 1, &terrainSRV);
 	ID3D11ShaderResourceView* cloudSRV = cloudShadows.loaded && cloudShadows.texCubemapCloudOccCopy ? cloudShadows.texCubemapCloudOccCopy->srv.get() : nullptr;
 	context->CSSetShaderResources(25, 1, &cloudSRV);
+	// The march reads CellLight only where this frame wrote it (GroundFogCS ReadsCellLight)
 	const bool perCell = cellLit && lightCount > 0;
 	ID3D11Buffer* engineShadowBuffer = engineShadowCB;
 	if (perCell) {
@@ -1020,83 +1009,10 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 	globals::profiler->EndPass();
 }
 
-uint32_t FluidFieldGroundFog::PickFogLights()
-{
-	// The scene's active lights, shadow lights too (the fog takes no shadows, so none is dropped for lacking one), and
-	// Light Limit Fix's particle lights; the
-	// closest to the camera by the nearest point of their reach; the last few fade as the next one catches up, so none pops
-	constexpr float HANDOVER = 256.0f;
-	// Once a frame, from the main camera: the fog is also drawn for another view each frame, whose camera's pick flipped
-	// the lights every other call
-	if (lightPickFrame == globals::state->frameCount)
-		return lightPickCount;
-	lightPickFrame = globals::state->frameCount;
-	lightPickCount = 0;
-	auto* scene = globals::game::smState ? globals::game::smState->shadowSceneNode[0] : nullptr;
-	if (!scene)
-		return 0;
-	if (!fogLights) {
-		fogLights = std::make_unique<StructuredBuffer>(StructuredBufferDesc<FogLight>(NEAR_LIGHTS), NEAR_LIGHTS, "FluidField::FogLights");
-		fogLights->CreateSRV();
-	}
-	struct Candidate
-	{
-		float reach;
-		FogLight light;
-	};
-	static std::vector<Candidate> candidates;
-	candidates.clear();
-	const auto eye = FluidFieldSim::Field::Get().GetSnapshotEye();
-	const auto add = [&](const RE::NiPointer<RE::BSLight>& a_light, bool a_shadow) {
-		auto* bsLight = a_light.get();
-		auto* niLight = bsLight ? bsLight->light.get() : nullptr;
-		if (!niLight || niLight->GetFlags().any(RE::NiAVObject::Flag::kHidden))
-			return;
-		const auto& runtime = niLight->GetLightRuntimeData();
-		// A shadow light's dimmer is zeroed past the shadow distance: its own fade only
-		const float fade = runtime.fade * (a_shadow ? 1.0f : bsLight->lodDimmer);
-		const float radius = runtime.radius.x;
-		const auto colour = globals::features::linearLighting.LightColorToWorking(niLight);
-		if (radius <= 1e-4f || fade * (colour.red + colour.green + colour.blue) <= 1e-4f)
-			return;
-		const auto position = niLight->world.translate - eye;
-		candidates.push_back({ position.Length() - radius, { { position.x, position.y, position.z }, radius, { colour.red * fade, colour.green * fade, colour.blue * fade }, 0.0f } });
-	};
-	for (const auto& light : scene->GetRuntimeData().activeLights)
-		add(light, false);
-	for (const auto& light : scene->GetRuntimeData().activeShadowLights)
-		add(light, true);
-	// 4j: Light Limit Fix's particle lights (fires, glowing effects, spells) live only in its own buffer: taken as it
-	// builds them (radius halved, colour times alpha over pi), last frame's draws, fed this frame
-	if (auto& lightLimitFix = globals::features::lightLimitFix; lightLimitFix.loaded && lightLimitFix.settings.EnableParticleLights) {
-		std::shared_lock lock{ lightLimitFix.particleLightsMutex };
-		for (const auto& particle : lightLimitFix.currentParticleLights) {
-			const float radius = particle.radius * 0.5f;
-			const float scale = particle.color.alpha / std::numbers::pi_v<float>;
-			if (radius <= 1e-4f || scale * (particle.color.red + particle.color.green + particle.color.blue) <= 1e-4f)
-				continue;
-			const auto position = particle.position - eye;
-			candidates.push_back({ position.Length() - radius, { { position.x, position.y, position.z }, radius, { particle.color.red * scale, particle.color.green * scale, particle.color.blue * scale }, 0.0f } });
-		}
-	}
-	const std::size_t wanted = settings.LocalLights == 1 ? FEW_LIGHTS : NEAR_LIGHTS;
-	const std::size_t kept = std::min(wanted, candidates.size());
-	std::ranges::partial_sort(candidates, candidates.begin() + std::min(kept + 1, candidates.size()), {}, &Candidate::reach);
-	const float next = candidates.size() > kept ? candidates[kept].reach : std::numeric_limits<float>::max();
-	std::array<FogLight, NEAR_LIGHTS> picked{};
-	for (std::size_t i = 0; i < kept; i++) {
-		picked[i] = candidates[i].light;
-		const float share = std::clamp((next - candidates[i].reach) / HANDOVER, 0.0f, 1.0f);
-		for (float& channel : picked[i].colour)
-			channel *= share;
-	}
-	fogLights->Update(picked.data(), sizeof(picked));
-	lightPickCount = static_cast<uint32_t>(kept);
-	return lightPickCount;
-}
-
 uint32_t FluidFieldGroundFog::PickCellLights(bool a_engineShadows, bool a_shadowCache)
 {
+	// Ranked by the nearest point of their reach to the player; at the cap the last ones fade as the next one catches up
+	constexpr float HANDOVER = 256.0f;
 	// Once a frame: world positions serve every view's draw
 	if (cellLightFrame == globals::state->frameCount)
 		return cellLightCount;
@@ -1137,10 +1053,13 @@ uint32_t FluidFieldGroundFog::PickCellLights(bool a_engineShadows, bool a_shadow
 		candidates.emplace_back(std::sqrt(dx * dx + dy * dy + dz * dz) - r, light);
 	}
 	const std::size_t kept = std::min<std::size_t>(MAX_CELL_LIGHTS, candidates.size());
-	std::ranges::partial_sort(candidates, candidates.begin() + kept, {}, &std::pair<float, LightLimitFix::LightData>::first);
+	std::ranges::partial_sort(candidates, candidates.begin() + std::min(kept + 1, candidates.size()), {}, &std::pair<float, LightLimitFix::LightData>::first);
+	const float next = candidates.size() > kept ? candidates[kept].first : std::numeric_limits<float>::max();
 	std::array<LightLimitFix::LightData, MAX_CELL_LIGHTS> picked{};
-	for (std::size_t i = 0; i < kept; i++)
+	for (std::size_t i = 0; i < kept; i++) {
 		picked[i] = candidates[i].second;
+		picked[i].fade *= std::clamp((next - candidates[i].first) / HANDOVER, 0.0f, 1.0f);
+	}
 	cellLights->Update(picked.data(), sizeof(picked));
 	cellLightCount = static_cast<uint32_t>(kept);
 	return cellLightCount;

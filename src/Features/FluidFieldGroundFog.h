@@ -48,7 +48,6 @@ struct FluidFieldGroundFog : Feature
 		float Stir = 1.0f;              ///< How hard moving actors push the fog
 		uint Movers = 256;              ///< Most movers at once (64, 128 or 256); over it, the nearest to the player
 		float DistantReach = 0.9f;      ///< How far the distant fog reaches, as a share of the LOD terrain's reach
-		uint LocalLights = 1;           ///< Torches and fires glowing in the fog: 0 off, 1 the 4 closest to the camera, 2 the 8 closest (with Light Limit Fix: all of its, per cell, 4l)
 		uint Samples = 24;              ///< Samples along each view ray (more: finer shadow edges, more cost)
 		uint DebugView = 0;             ///< 1 colours every surface by what the fog's ground takes it for, brighter where fog lies
 		// Indoors (dungeons), their own tuning; GroundFogPlaces.json's per-kind multipliers apply on top
@@ -152,12 +151,12 @@ private:
 		float vlIntensity;
 		uint32_t hasSunShadow;    ///< Volumetric Shadows' shadow map bound (t18, t98)
 		uint32_t hasSky;          ///< Skylighting's probes bound (t14)
-		uint32_t localLights;     ///< FogLights bound (t35): the setting, else 0; 3 for the cell lights (4l)
+		uint32_t localLights;     ///< 1: CellLight holds this frame's cell lights (4l), else 0
 		uint32_t hasSceneShadow;  ///< The game's sun shadow cascades bound (t23): actors' shadows near the camera (4d)
 		uint32_t hasVL;           ///< Volumetric Lighting is on: the fog's sun takes its colour, phase and strength
 		uint32_t hasHistory;      ///< Last frame's fog is valid to blend with (the TEMPORAL pass)
 		float vlColour[3];        ///< Volumetric Lighting's own colour (4e)
-		uint32_t lightCount;      ///< FogLights this frame, or the cell lights on 3
+		uint32_t lightCount;      ///< The cell lights this frame
 		float noiseFlow;          ///< The fog's motion carries the noise this many times as fast
 		float noiseContrast;      ///< Stretches the noise round its middle
 		float pad[2];             ///< To a whole 16-byte row
@@ -223,28 +222,14 @@ private:
 	 * jitter averages out while the camera moves too (the game's TAA cannot resolve it then: stripes). */
 	std::array<std::unique_ptr<Texture2D>, 2> fogHistory, fogHistoryDistance;
 
-	/** @brief A light glowing in the fog (GroundFogCS FogLight). */
-	struct FogLight
-	{
-		float position[3];  ///< Camera-relative
-		float radius;
-		float colour[3];  ///< Working space, times its fade and its share at the pick's cut
-		float pad;
-	};
-	static constexpr uint32_t FEW_LIGHTS = 4;
-	static constexpr uint32_t NEAR_LIGHTS = 8;
-	std::unique_ptr<StructuredBuffer> fogLights;  ///< The lights closest to the camera, NEAR_LIGHTS at most
-	uint32_t lightPickFrame = UINT32_MAX;         ///< The frame fogLights was picked for: once a frame, for the main camera
-	uint32_t lightPickCount = 0;
-	/** @brief Picks the scene's lights closest to the camera into fogLights; returns how many. */
-	uint32_t PickFogLights();
-	/** @brief 4l: with Light Limit Fix on All, the lights per cell: LLF's this frame that reach the fog grid, world positions. */
+	/** @brief 4l: the local lights, per cell: Light Limit Fix's this frame that reach the fog grid, world positions. */
 	static constexpr uint32_t MAX_CELL_LIGHTS = 64;
 	std::unique_ptr<StructuredBuffer> cellLights;
 	uint32_t cellLightFrame = UINT32_MAX;
 	uint32_t cellLightCount = 0;
 	/**
 	 * @brief Picks LLF's lights whose sphere reaches the grid, nearest the player first, into cellLights; returns how many.
+	 * At the cap the last ones fade as the next one catches up, so none pops.
 	 * @param a_engineShadows The engine's local shadow maps are bound.
 	 * @param a_shadowCache LLF's local shadow cache is bound.
 	 */
