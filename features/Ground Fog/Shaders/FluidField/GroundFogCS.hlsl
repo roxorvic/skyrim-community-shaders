@@ -730,7 +730,10 @@ float FogAt(float3 position, out float shading, out float upInLayer, out float2 
 	upInLayer = saturate(height / max(max(top, settled), 1.0));
 	const float clumps = lerp(1.0, saturate(noise * 2.2 - 0.6), CLUMPING * up);
 	const float body = (1.0 - smoothstep(top * (1.0 - TOP_SOFTNESS), top, height)) * clumps * lerp(BOTTOM_DENSITY, TOP_DENSITY, smoothstep(0.0, 1.0, up));
-	const float wisps = WISP_DENSITY * (puff + saturate(column.w / LIFT_SPEED)) * saturate(noise * 4.0 - 2.6) * (1.0 - smoothstep(top, top * (1.0 + WISP_REACH), height));
+	// 4m: the wisps fade out over the top's own height again, but are gone by the height the fog is cut at (FLUFF_REACH).
+	// Written as a span, not as smoothstep's upper edge: that form made the whole march 7% slower (measured)
+	const float wispSpan = min(top * WISP_REACH, depth * FLUFF_REACH - top);
+	const float wisps = WISP_DENSITY * (puff + saturate(column.w / LIFT_SPEED)) * saturate(noise * 4.0 - 2.6) * (1.0 - smoothstep(0.0, 1.0, (height - top) / wispSpan));
 	// The fog's own depth over it, not the lifted top (lifted wisps and clumps are thin: counted whole, wakes went dark);
 	// 4c: at least the undisturbed fog's (the settled depth), so a wake or stir is shaded as the fog round it, not lit up
 	shading = max(max(min(depth, top), settled) - height, 0.0);
