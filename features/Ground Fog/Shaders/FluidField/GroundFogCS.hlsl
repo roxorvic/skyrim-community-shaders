@@ -131,6 +131,8 @@ static const float SUN_SELF_SHADING = 1.1;
 static const float LOWEST_SUN = 0.35;
 /** First step length from each end of a ray, world units: finer than the layer is thick. */
 static const float FIRST_STEP = 4.0;
+/** A ray takes a step per this much of its band, world units, up to StepCount (2a: short rays cost less). */
+static const float STEP_SPAN = 16.0;
 /** Ground texels more than this apart in height are two levels (a ledge's top and its foot): never blended. */
 static const float LEVEL_STEP = 24.0;
 /** Cells along the grid's edge over which the simulated fog hands over to the settled fog past it. */
@@ -670,13 +672,12 @@ float FogAt(float3 position, out float shading, out float upInLayer, out float2 
 	// The fog's own depth over it, not the lifted top (lifted wisps and clumps are thin: counted whole, wakes went dark);
 	// 4c: at least the undisturbed fog's (the settled depth), so a wake or stir is shaded as the fog round it, not lit up
 	shading = max(max(min(depth, top), settled) - height, 0.0);
-	return Density * carries * max(body, wisps) * below * Uncut(position) * Banks(position.xy) * RainHoles(position, ground);
+	const float fog = max(body, wisps) * carries;
+	if (fog <= 0.0)
+		return 0.0;
+	return Density * fog * below * Uncut(position) * Banks(position.xy) * RainHoles(position, ground);
 }
 
-/**
- * Marches the ray between two distances with StepCount / 2 steps growing from FIRST_STEP at the start (the far end when
- * a_fromEnd). Returns in-scattered light (rgb) and transmittance (a).
- */
 /** The sun reaching a point (Volumetric Shadows' shadow map), 1 where it is not in. Camera-relative position. */
 float SunVisibility(float3 positionCR)
 {
@@ -752,13 +753,14 @@ float3 LocalLight(float3 positionCR)
 }
 
 /**
- * Marches the ray between two distances, as below; a_sun and a_sky are the light per unit visibility (the phase and the
- * albedo in), shaded per sample. Also sums where along the ray the fog scatters (for the local lights): o_where by weight.
+ * Marches the ray between two distances with count steps growing from FIRST_STEP at the start (the far end when
+ * a_fromEnd); a_sun and a_sky are the light per unit visibility (the phase and the albedo in), shaded per sample. Returns
+ * in-scattered light (rgb) and transmittance (a); also sums where along the ray the fog scatters (for the local lights):
+ * o_where by weight.
  */
-float4 MarchHalf(float3 camera, float3 direction, float from, float to, bool a_fromEnd, float jitter, float3 a_sun, float3 a_sky, inout float4 o_where)
+float4 MarchHalf(float3 camera, float3 direction, float from, float to, uint count, bool a_fromEnd, float jitter, float3 a_sun, float3 a_sky, inout float4 o_where)
 {
 	const float span = to - from;
-	const uint count = max(StepCount / 2, 1u);
 	if (span <= 0.0)
 		return float4(0.0, 0.0, 0.0, 1.0);
 	const float firstStep = min(FIRST_STEP, span / count);
@@ -892,9 +894,11 @@ float4 FogOverRay(float depth, float2 uv, float2 pixel)
 
 	// Both ends can be in the fog (camera and hit ground), so each half marches from its own end with fine first steps
 	const float middle = rayStart + 0.5 * span;
+	// At least 2 a half: StepGrowth needs 2
+	const uint count = clamp(uint(ceil(0.5 * span / STEP_SPAN)), 2u, max(StepCount / 2, 2u));
 	float4 where = 0.0;
-	const float4 nearHalf = MarchHalf(camera, direction, rayStart, middle, false, jitter, sunLight, skyLight, where);
-	const float4 farHalf = MarchHalf(camera, direction, middle, rayEnd, true, jitter, sunLight, skyLight, where);
+	const float4 nearHalf = MarchHalf(camera, direction, rayStart, middle, count, false, jitter, sunLight, skyLight, where);
+	const float4 farHalf = MarchHalf(camera, direction, middle, rayEnd, count, true, jitter, sunLight, skyLight, where);
 	float4 near = float4(nearHalf.rgb + nearHalf.a * farHalf.rgb, nearHalf.a * farHalf.a);
 	// Local lights: once a ray, where the fog along it scatters most
 	if (LocalLights != 0 && where.w > 1e-4)

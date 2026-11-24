@@ -351,6 +351,20 @@ between them, higher than both, gets its fog cut out. That's the moving-arc fail
 ms; the top map adds 0.066 ms). The full interval walk drew the same picture for 0.22 ms more (1.09–1.12 ms): the walk
 itself costs about 0.12 ms, and the samples it skips, in clear air, were already cheap. Victor chose the probes.
 
+### 2a. Rays pay only for the fog they cross (added 2026-11-24, review B6)
+
+**Why:** every ray took Samples steps whether it crossed 30 units of fog or 3000, and `FogAt` read the contact map,
+the banks and the rain holes even where the fog had already come to nothing.
+
+**Do:**
+
+- `FogAt` returns as soon as the body and the wisps are both zero, before `Uncut`, `Banks` and `RainHoles`.
+- Each half of a ray takes one step per `STEP_SPAN` (16 units) of its band-clipped length, at least 2 and at most
+  Samples / 2. Samples stays the maximum; the growth stepping, the jitter and the temporal pass are unchanged.
+
+**Accept:** the fog looks as before (steep and short rays included); draw time measured before and after, looking down
+and across a valley.
+
 ### 3. Lighting per cell (draw optimisation 1)
 
 **Problem:** every march sample reads Volumetric Shadows' shadow map and evaluates Skylighting's probes. That's tens of
