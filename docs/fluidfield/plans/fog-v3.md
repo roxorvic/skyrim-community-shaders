@@ -777,6 +777,56 @@ on All.
 **Outcome (2026-11-24, e052bc514):** built; compiles (every GroundFogCS variant, the DLL), not seen in game. The main
 camera's snapshot eye in `FluidFieldSim::Field` went too (only the pick used it).
 
+### 4s. Bounce light from Screen Space GI (added 2026-11-24, Victor)
+
+**Why:** the fog is lit by the sun, the sky and LLF's lights, never by the light the floor and walls round it throw
+back: a torch-lit floor or a sunlit patch leaves the fog over it as dark as the fog over shade. Screen Space GI already
+holds this frame's lit diffuse scene and its indirect light when the fog draws.
+
+**Do:**
+
+- **Gate:** SSGI loaded, on, its Indirect Lighting on, its strength over 0, its shaders in, no recompile pending, and the
+  draw going into the target the deferred passes lit (the main view). Otherwise nothing of SSGI's is bound or read and
+  the fog is as before, bit for bit.
+- **Floor bounce:** TOP 3, per lit cell and level, four taps on the cell's floor (its quadrants' centres) projected with
+  the draw's camera (b12) into SSGI's prefiltered radiance (`texRadiance`: the scene before the composite, linear, not
+  pre-exposed, times its strength), on the mip whose texels are about a quadrant on screen (from the projected
+  quadrants' area; at most mip 4 counting SSGI's half or quarter resolution, as the depth chain has 5 mips).
+- **Nothing from what stands in front:** each tap is kept only as far as SSGI's depth there (`texWorkingDepth`, the
+  same mip, texel for texel) matches the floor point's own view depth, within a tolerance that grows at grazing angles
+  (a floor's relief reads as more depth there) and is held between one and four cells. An actor or a wall in front,
+  sky behind and texels mixing either with the floor fail; the kept taps are averaged; a cell with none gets no bounce.
+- **Wall bounce:** SSGI's indirect light at the same taps (`texIlY` L1 SH of luma, `texIlCoCg` chroma, full resolution,
+  each pixel kept by the full-resolution depth there): its band 0 as the cosine lobe has it (the sphere's mean, what
+  fog scattering in all directions takes, about half the floor-facing value under an open sky), the chroma scaled with
+  it.
+- **Double counting:** SSGI's strength divided back out; the floor's share of the game's ambient (an assumed albedo
+  times the ambient from above) subtracted, as the fog's sky term already holds the ambient from every direction; sky
+  texels fail the depth test; the march's unshadowed share of the sun (`SUN_MULTIPLE`) stays, the floor strength
+  constant takes it.
+- Added to `CellLight` with LLF's lights, so `CellLight` is written and read when either is in. Without Linear
+  Lighting the sum goes back to scene space. No new settings; three constants (floor strength, wall strength, the
+  assumed floor albedo) to tune in game.
+
+**Cost, as counts:** per lit cell and level in view: four projections, four taps of three reads (radiance, its depth,
+the full-resolution depth) and two IL reads: 20 reads, about 80 thousand lit cells and levels (4l's count): 1.6
+million reads a frame in the per-cell pass. The march is unchanged.
+
+**Accept:** a torch-lit floor in a barrow lifts the fog over it; an Interior Sun shaft's patch of floor and sunlit
+ground next to shade at midday show in the fog; an actor walking between the camera and lit fog carries no light into
+the fog behind it; no flashing while turning fast; with SSGI off or on AO only, the fog exactly as before. The constants
+need tuning in game.
+
+**Known limits (left as they are):**
+
+- A cell whose floor is hidden from the camera gets no bounce, so an actor walking through fog drags a gap aligned with
+  the camera behind it, and spots hidden in some frames can flicker. Next step: a per-cell memory of the last bounce
+  (its own R32_UINT packed texture, toroidal as DrawA, reset where the grid scrolls in), used where no tap is kept.
+- Nothing comes from off screen; water is not in SSGI's radiance.
+- **Later (Victor):** SSGI's ambient occlusion for the fog, for interiors, where there is no sky visibility to shade it.
+  From the investigation: it helps mainly indoors; it over-darkens fog that floats above a surface (AO is the surface's,
+  not the air's); it has no mips, so one tap is noisy.
+
 ### 4m. Wisps fade out within the fog's reach (added 2026-11-24, march review)
 
 **Why:** wisps fade out from the fog's top to twice its top, which with full billow and lift is 3.6 times the depth; the
@@ -1405,13 +1455,14 @@ fog replaces the haze there.
 brightness:
 
 - EHF uses sky IBL × tint, plus the vanilla fog colour's share, plus its own sun lobe;
-- ours uses its own albedo, forward and backward sun lobes, and desaturated Skylighting colour.
+- ours uses its own albedo, forward and backward sun lobes, desaturated Skylighting colour, and with Screen Space GI
+  the floor's and walls' bounce (4s).
 
 **Do:**
 
 - **With EHF on,** our sky term is built from EHF's inscattering inputs: sky IBL, or Dynamic Cubemaps in interiors; the
   inscattering tint; the vanilla fog colour amount; and its directional multiplier and anisotropy as the sun lobe's base.
-- **Kept on top near the player:** our own detail (sun shadows, sky visibility, self-shadow, local lights).
+- **Kept on top near the player:** our own detail (sun shadows, sky visibility, self-shadow, local lights, the bounce).
 - **With distance,** our colour blends fully onto EHF's own fog colour, so far ground fog is the same medium as the haze.
 
 **Accept:**
