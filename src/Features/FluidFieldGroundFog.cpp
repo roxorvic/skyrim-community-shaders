@@ -342,6 +342,9 @@ void FluidFieldGroundFog::ReleaseFogTop()
 	cellLightUAV = nullptr;
 	cellLightSRV = nullptr;
 	cellLight = nullptr;
+	cellTopUAV = nullptr;
+	cellTopSRV = nullptr;
+	cellTop = nullptr;
 	lightFar = nullptr;
 	fogTopMipSRVs = {};
 	fogTopMipUAVs = {};
@@ -371,8 +374,10 @@ bool FluidFieldGroundFog::EnsureFogTop()
 	ok = ok && SUCCEEDED(device->CreateTexture2D(&lightDesc, nullptr, drawB.put())) && SUCCEEDED(device->CreateShaderResourceView(drawB.get(), nullptr, drawBSRV.put())) && SUCCEEDED(device->CreateUnorderedAccessView(drawB.get(), nullptr, drawBUAV.put()));
 	lightDesc.Format = DXGI_FORMAT_R11G11B10_FLOAT;
 	ok = ok && SUCCEEDED(device->CreateTexture2D(&lightDesc, nullptr, cellLight.put())) && SUCCEEDED(device->CreateShaderResourceView(cellLight.get(), nullptr, cellLightSRV.put())) && SUCCEEDED(device->CreateUnorderedAccessView(cellLight.get(), nullptr, cellLightUAV.put()));
-	lightDesc.Width = lightDesc.Height = TOP_TEXELS;
 	lightDesc.ArraySize = 1;
+	lightDesc.Format = DXGI_FORMAT_R32_FLOAT;
+	ok = ok && SUCCEEDED(device->CreateTexture2D(&lightDesc, nullptr, cellTop.put())) && SUCCEEDED(device->CreateShaderResourceView(cellTop.get(), nullptr, cellTopSRV.put())) && SUCCEEDED(device->CreateUnorderedAccessView(cellTop.get(), nullptr, cellTopUAV.put()));
+	lightDesc.Width = lightDesc.Height = TOP_TEXELS;
 	lightDesc.Format = DXGI_FORMAT_R8G8_UNORM;
 	ok = ok && SUCCEEDED(device->CreateTexture2D(&lightDesc, nullptr, lightFar.put())) && SUCCEEDED(device->CreateShaderResourceView(lightFar.get(), nullptr, lightFarSRV.put())) && SUCCEEDED(device->CreateUnorderedAccessView(lightFar.get(), nullptr, lightFarUAV.put()));
 	if (!ok) {
@@ -384,6 +389,7 @@ bool FluidFieldGroundFog::EnsureFogTop()
 	Util::SetResourceName(drawA.get(), "FluidField::FogDrawA");
 	Util::SetResourceName(drawB.get(), "FluidField::FogDrawB");
 	Util::SetResourceName(cellLight.get(), "FluidField::FogCellLight");
+	Util::SetResourceName(cellTop.get(), "FluidField::FogCellTop");
 	Util::SetResourceName(lightFar.get(), "FluidField::FogLightFar");
 	return true;
 }
@@ -625,6 +631,7 @@ namespace
 		ID3D11Buffer* nullCB = nullptr;
 		a_context->CSSetShaderResources(0, 14, nullSRVs);
 		a_context->CSSetShaderResources(14, 16, nullSRVs);
+		a_context->CSSetShaderResources(30, 1, nullSRVs);
 		a_context->CSSetShaderResources(18, 1, nullSRVs);
 		a_context->CSSetShaderResources(35, 3, nullSRVs);
 		a_context->CSSetShaderResources(98, 1, nullSRVs);
@@ -792,8 +799,8 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 		groundFogCS.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\FluidField\\GroundFogCS.hlsl", {}, "cs_5_0")));
 		groundFogCompositeCS.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\FluidField\\GroundFogCS.hlsl", { { "COMPOSITE", "" } }, "cs_5_0")));
 		groundFogTemporalCS.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\FluidField\\GroundFogCS.hlsl", { { "TEMPORAL", "" } }, "cs_5_0")));
-		constexpr const char* TOP_PASSES[] = { "0", "1", "2", "3" };
-		for (int i = 0; i < 4; i++) {
+		constexpr const char* TOP_PASSES[] = { "0", "1", "2", "3", "4" };
+		for (int i = 0; i < 5; i++) {
 			std::vector<std::pair<const char*, const char*>> defines{ { "TOP", TOP_PASSES[i] } };
 			// 4i: the per-cell light takes the terrain's and the clouds' shadows, as Exponential Height Fog's volumetric fog does
 			if (i == 3 && globals::features::terrainShadows.loaded)
@@ -805,7 +812,7 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 				defines.emplace_back("LIGHT_LIMIT_FIX", "");
 			fogTopCS[i].attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\FluidField\\GroundFogCS.hlsl", defines, "cs_5_0")));
 		}
-		if (!groundFogCS || !groundFogCompositeCS || !groundFogTemporalCS || !fogTopCS[0] || !fogTopCS[1] || !fogTopCS[2] || !fogTopCS[3] || !EnsureFogTop()) {
+		if (!groundFogCS || !groundFogCompositeCS || !groundFogTemporalCS || !fogTopCS[0] || !fogTopCS[1] || !fogTopCS[2] || !fogTopCS[3] || !fogTopCS[4] || !EnsureFogTop()) {
 			logger::error("[Fluid Field] Ground fog shader failed to compile; the ground fog stays off");
 			groundFogCS = nullptr;
 			groundFogCompositeCS = nullptr;
@@ -960,14 +967,22 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 		ID3D11Buffer* noCB = nullptr;
 		context->CSSetConstantBuffers(1, 1, &noCB);
 	}
+	// 2b: the cells' highest fog top, from what TOP 3 just wrote
+	ID3D11ShaderResourceView* cellSRVs[] = { drawASRV.get(), lightFarSRV.get(), drawBSRV.get() };
+	context->CSSetShaderResources(19, 3, cellSRVs);
+	ID3D11UnorderedAccessView* cellTopOut = cellTopUAV.get();
+	context->CSSetUnorderedAccessViews(0, 1, &cellTopOut, nullptr);
+	context->CSSetShader(fogTopCS[4].get(), nullptr, 0);
+	context->Dispatch((GRID_RESOLUTION + 7) / 8, (GRID_RESOLUTION + 7) / 8, 1);
+	context->CSSetUnorderedAccessViews(0, 1, noUAVs, nullptr);
 	globals::profiler->EndPass();
 	globals::profiler->BeginPass("FluidField::Ground Fog");
 	ID3D11ShaderResourceView* topSRV = fogTopSRV.get();
 	context->CSSetShaderResources(15, 1, &topSRV);
 	ID3D11ShaderResourceView* carrySRV = solver.GetCarrySRV();
 	context->CSSetShaderResources(26, 1, &carrySRV);
-	ID3D11ShaderResourceView* cellSRVs[] = { drawASRV.get(), lightFarSRV.get(), drawBSRV.get() };
-	context->CSSetShaderResources(19, 3, cellSRVs);
+	ID3D11ShaderResourceView* cellTopRead = cellTopSRV.get();
+	context->CSSetShaderResources(30, 1, &cellTopRead);
 	ID3D11ShaderResourceView* cellLightRead = perCell ? cellLightSRV.get() : nullptr;
 	context->CSSetShaderResources(28, 1, &cellLightRead);
 	ID3D11UnorderedAccessView* halfUAVs[] = { fogHalf->uav.get(), fogHalfDistance->uav.get() };

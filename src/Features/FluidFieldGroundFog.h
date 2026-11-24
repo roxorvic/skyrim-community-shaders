@@ -266,7 +266,7 @@ private:
 	winrt::com_ptr<ID3D11UnorderedAccessView> fogTopRawUAV;
 	std::array<winrt::com_ptr<ID3D11ShaderResourceView>, TOP_MIPS> fogTopMipSRVs;
 	std::array<winrt::com_ptr<ID3D11UnorderedAccessView>, TOP_MIPS> fogTopMipUAVs;
-	std::array<winrt::com_ptr<ID3D11ComputeShader>, 4> fogTopCS;  ///< TOP 0 to 3
+	std::array<winrt::com_ptr<ID3D11ComputeShader>, 5> fogTopCS;  ///< TOP 0 to 4
 	/** @brief Items 3 and 4 (TOP 3): per cell and level (as the column), all the march reads there: drawA (floor, depth,
 	 * velocity) and drawB (churn, carrying share, settled depth, sun and sky visibility packed), both RGBA32F; and the light per top map
 	 * texel past the grid (lightFar, RG8). */
@@ -274,6 +274,11 @@ private:
 	winrt::com_ptr<ID3D11ShaderResourceView> drawASRV, drawBSRV, lightFarSRV;
 	winrt::com_ptr<ID3D11UnorderedAccessView> drawAUAV, drawBUAV, lightFarUAV;
 	/** @brief 4l: LLF's lights per cell and level (R11G11B10F, as drawA), written by TOP 3 on the cell-light path. */
+	/** @brief 2b: per cell, the highest fog top a march sample blending it and the next cells can find (R32F, as drawA),
+	 * written by TOP 4 from drawA: the march's first test. */
+	winrt::com_ptr<ID3D11Texture2D> cellTop;
+	winrt::com_ptr<ID3D11ShaderResourceView> cellTopSRV;
+	winrt::com_ptr<ID3D11UnorderedAccessView> cellTopUAV;
 	winrt::com_ptr<ID3D11Texture2D> cellLight;
 	winrt::com_ptr<ID3D11ShaderResourceView> cellLightSRV;
 	winrt::com_ptr<ID3D11UnorderedAccessView> cellLightUAV;

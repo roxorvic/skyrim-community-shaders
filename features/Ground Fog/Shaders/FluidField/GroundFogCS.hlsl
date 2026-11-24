@@ -65,6 +65,7 @@ Texture2DArray<float4> DrawA : register(t19);        // Per cell and level, toro
 Texture2DArray<float4> DrawB : register(t21);        // Likewise: x churn, y share that carries fog, z settled depth, w light (PackLight)
 Texture2D<float2> LightFar : register(t20);          // Sun and sky visibility per TOP_TEXEL past the grid, toroidal as FogTop
 Texture2DArray<float2> DrawFloor : register(t22);    // The solver's per-level mean floor and carrying share (FogBedCS), for TOP 3
+Texture2D<float> CellTop : register(t30);            // 2b: the highest fog top a sample blending the cells from a texel on can find (TOP 4)
 Texture2DArray<float3> CellLight : register(t28);    // 4l: per cell and level, as DrawA: Light Limit Fix's lights (TOP 3)
 Texture2D<float2> Carry : register(t26);             // How far the stir carried the fog (FogCarryCS, 9a), round the grid's middle
 Texture2DArray<float> SunShadowMap : register(t23);  // The game's sun shadow cascades, actors in them (Skylighting captures them)
@@ -425,6 +426,30 @@ static const float INDOOR_BELOW = 24.0;
 static const float NO_FLOOR = -1.0e6;
 
 /**
+ * 2b: the highest fog top a sample can find where it blends the cells at a_blend and one on (CellFog's 2 x 2), on
+ * either level: FogAt gives no fog over the blended floor plus the blended depth times FLUFF_REACH, and a blend never
+ * rises over its highest part. Outdoors the ray's end lifts the ground by up to GROUND_FIX.
+ */
+float CellTopOf(uint2 a_blend)
+{
+	float top = -1.0e30;
+	[unroll] for (uint k = 0; k < 8; k++)
+	{
+		const float4 a = DrawA[uint3((a_blend + uint2(k & 1, (k >> 1) & 1)) & (Resolution - 1), k >> 2)];
+		if (a.x > NO_FLOOR)
+			top = max(top, a.x + a.y * FLUFF_REACH);
+	}
+	return top + (SharedData::InInterior ? 0.0 : GROUND_FIX);
+}
+
+#if defined(CELL_TOP_CHECK)
+/** 2b's proof, for a replay: the bound worked out in place, nothing dropped, and the samples with fog over it counted
+ * into the output's red (0 everywhere, or the bound is wrong). */
+static bool overCellTop = false;
+static float fogOverCellTop = 0.0;
+#endif
+
+/**
  * Inside the grid (past its edge band): the fog at a position from the cells (item 4), the level under it from the
  * nearest 8-unit ground texel (sharp ledges), and the cells' floors, fog and light bilinear on that level (cells a level
  * away left out). Returns the column as FogColumn; false in o_inside past the interior (the exact path is used there).
@@ -441,8 +466,19 @@ float4 CellFog(float3 position, out bool o_inside, out float o_ground, out float
 	const float2 logical = c - float2(GridMin);
 	const float fromEdge = min(min(logical.x, logical.y), min(float(Resolution) - 1.0 - logical.x, float(Resolution) - 1.0 - logical.y));
 	o_inside = fromEdge >= EDGE_BAND;
+#if defined(CELL_TOP_CHECK)
+	overCellTop = false;
+#endif
 	if (!o_inside)
 		return 0.0;
+	// 2b: over the cells' highest top there is no fog, and nothing else is read
+	const uint2 blend = uint2(int2(floor(c))) & (Resolution - 1);
+#if defined(CELL_TOP_CHECK)
+	overCellTop = position.z > CellTopOf(blend);
+#else
+	if (position.z > CellTop[blend])
+		return 0.0;
+#endif
 	// Indoors (one level) only the fog's top bounds it: its cells' mean floor plus depth, blended (over stairs the mean floors
 	// ramp, so the layer climbs them; the bed, a cell's highest floor, made a flat pool the steps poked through); the rays stop at the
 	// geometry, so no floor bounds it from below (the 8-unit floor map held step edges as staircases of texels and cut the fog
@@ -809,6 +845,9 @@ float4 MarchHalf(float3 camera, float3 direction, float from, float to, uint cou
 		const float extinction = FogAt(position, shading, upInLayer, visibility, local) * (1.0 - smoothstep(MaxDistance * (1.0 - DISTANCE_FADE), MaxDistance, distance));
 		if (extinction <= 0.0)
 			continue;
+#if defined(CELL_TOP_CHECK)
+		fogOverCellTop += overCellTop ? 1.0 : 0.0;
+#endif
 		const float stepTransmittance = exp(-extinction * segment);
 		const float3 positionCR = position - FrameBuffer::CameraPosAdjust.xyz;
 		// 4d: near the camera the shadow map itself, so actors' shadows show (the per-cell light is 16 units)
@@ -947,7 +986,7 @@ float SurfaceDistance(float depth, float2 uv)
 // over that, the most the ground map and the ray's end may shift it. TOP 1: dilated a texel (the march's bilinear reach
 // into the neighbours). TOP 2: one max mip from the one before. TOP 3: the light (sun and sky visibility) once per cell
 // and level at the fog's mid-height, and past the grid once per TOP_TEXEL at the settled fog's; the march reads it. 4l:
-// with Light Limit Fix on All, its lights per cell and level too.
+// with Light Limit Fix on All, its lights per cell and level too. TOP 4 (2b): the cells' highest fog top, from TOP 3's.
 #	if TOP < 3
 RWTexture2D<float> TopOut : register(u0);
 Texture2D<float> TopIn : register(t16);
@@ -1024,6 +1063,14 @@ Texture2D<float> TopIn : register(t16);
 		return;
 	const uint2 from = id.xy * 2;
 	TopOut[id.xy] = max(max(TopIn[from], TopIn[from + uint2(1, 0)]), max(TopIn[from + uint2(0, 1)], TopIn[from + 1]));
+}
+#	elif TOP == 4
+RWTexture2D<float> CellTopOut : register(u0);
+
+[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
+	if (any(id.xy >= Resolution))
+		return;
+	CellTopOut[id.xy] = CellTopOf(id.xy);
 }
 #	else
 RWTexture2DArray<float4> DrawAOut : register(u0);
@@ -1297,6 +1344,9 @@ float3 LandscapePoint(uint2 pixel, uint2 size)
 		landscapeFlat = smoothstep(0.64, 0.87, abs(normal.z) / max(length(normal), 1e-6));
 	}
 	FogHalf[dispatchID.xy] = FogOverRay(depth, uv, float2(dispatchID.xy));
+#	if defined(CELL_TOP_CHECK)
+	FogHalf[dispatchID.xy] = float4(fogOverCellTop, 0.0, 0.0, 1.0);
+#	endif
 	FogHalfDistance[dispatchID.xy] = SurfaceDistance(depth, uv);
 }
 #else
