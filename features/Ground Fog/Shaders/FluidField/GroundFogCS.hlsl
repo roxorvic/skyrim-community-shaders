@@ -495,10 +495,10 @@ float4 CellFog(float3 position, out bool o_inside, out float o_ground, out float
 		{
 			const int2 offset = int2(k & 1, k >> 1);
 			const uint3 texel = uint3(uint2(base + offset) & mask, 0);
-			const float4 bed = Bed[texel];
 			const float4 a = DrawA[texel];
 			const float4 b = DrawB[texel];
-			const bool open = bed.z != 2.0 && a.x > NO_FLOOR;
+			// TOP 3 gives a floor only where the bed is not closed
+			const bool open = a.x > NO_FLOOR;
 			surfaces[k] = open ? a.x + a.y : -1e30;
 			shares[k] = open ? (offset.x ? f.x : 1.0 - f.x) * (offset.y ? f.y : 1.0 - f.y) : 0.0;
 			columns[k] = float4(a.y, a.zw, b.x);
