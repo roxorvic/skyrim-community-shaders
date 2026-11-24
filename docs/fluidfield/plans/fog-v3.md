@@ -570,6 +570,21 @@ along the ray.
 **Accept:** a campfire's or a glowing spell's particle light tints the fog round it (with Local Lights on); no change
 without LLF.
 
+### 4k. Perlin-Worley clumps (added 2026-11-24, review D4)
+
+**Why:** the clumps and the detail were plain value noise (blobby, grid-aligned); Perlin-Worley with a Worley erosion
+octave (Schneider 2015, Horizon Zero Dawn and Nubis) is the standard for cloud and fog shapes: rounded puffs with frayed
+edges.
+
+**Do:** `EnsureNoise` builds, once on the CPU, tiling and at the same sizes: the clump texture as Perlin-Worley
+(gradient fbm from 4 cells a side, remapped by inverted Worley fbm from 4 cells), the detail texture as Worley fbm from 8
+cells (the erosion octave). Each is remapped to the mean and spread of the value noise it replaces, so the draw's
+thresholds (`noise × 2.2 − 0.6`, `noise × 4.0 − 2.6`, the billow round 0.5) keep their meaning. The draw is unchanged.
+Banks keep their value noise.
+
+**Accept:** rounder, puffier clumps with frayed edges, no grid; the same amount of fog and wisps. The thresholds will
+likely need tuning in game.
+
 ### 5. Ambient drift from a texture (sim optimisation 6)
 
 **Problem:** `FogInputsCS`' `AmbientDrift` evaluates about 64 hash-noise lookups per cell per level per frame.

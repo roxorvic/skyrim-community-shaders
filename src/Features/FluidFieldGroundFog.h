@@ -208,7 +208,7 @@ private:
 	winrt::com_ptr<ID3D11Buffer> groundFogCB;
 	winrt::com_ptr<ID3D11Buffer> groundDebugCB;
 	winrt::com_ptr<ID3D11SamplerState> linearSampler;
-	/** @brief Tiling value noise for the fog (GroundFogCS), built once, kept in memory, and its wrapping sampler. */
+	/** @brief Tiling noise for the fog (GroundFogCS), built once, kept in memory, and its wrapping sampler. */
 	std::array<winrt::com_ptr<ID3D11ShaderResourceView>, 3> noiseSRVs;  ///< Detail and clumps (3D), banks (2D)
 	winrt::com_ptr<ID3D11SamplerState> wrapSampler;
 	winrt::com_ptr<ID3D11SamplerState> shadowSampler;  ///< Comparison, for the game's sun shadow cascades (4d)

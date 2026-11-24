@@ -56,8 +56,8 @@ Texture2D<float> GroundMax : register(t3);     // Per resident tile, its highest
 Texture2DArray<float4> Bed : register(t4);     // Per level: x height, z kind (2 closed)
 Texture2D<uint> ContactLow : register(t5);     // Lowest and highest point of what stands over each texel (FogContactCS)
 Texture2D<uint> ContactHigh : register(t6);
-Texture3D<float> Noise : register(t7);        // Tiling value noise, 8 lattice cells a side: detail
-Texture3D<float> ClumpNoise : register(t10);  // 4 cells: clumps
+Texture3D<float> Noise : register(t7);        // Tiling Worley fbm from 8 cells a side: detail, the erosion octave (4k)
+Texture3D<float> ClumpNoise : register(t10);  // Tiling Perlin-Worley from 4 cells: clumps
 Texture2D<float> BankNoise : register(t11);
 Texture2D<float2> LandMap : register(t12);
 Texture2D<float> FogTop : register(t15);  // The fog's highest top per TOP_TEXEL round the player, toroidal, max mips (TOP passes)

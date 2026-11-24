@@ -632,16 +632,80 @@ bool FluidFieldGroundFog::EnsureNoise()
 		};
 		return std::lerp(plane(cz), plane(cz + 1), fz);
 	};
+	// Tiling gradient (Perlin) noise and inverted Worley (1 at a cell's feature point, 0 a cell away), in lattice units
+	const auto gradient = [&](uint32_t a_cells, uint32_t a_seed, float x, float y, float z) {
+		static constexpr float GRADIENTS[12][3] = { { 1, 1, 0 }, { -1, 1, 0 }, { 1, -1, 0 }, { -1, -1, 0 }, { 1, 0, 1 }, { -1, 0, 1 }, { 1, 0, -1 }, { -1, 0, -1 }, { 0, 1, 1 }, { 0, -1, 1 }, { 0, 1, -1 }, { 0, -1, -1 } };
+		const auto ix = static_cast<uint32_t>(x), iy = static_cast<uint32_t>(y), iz = static_cast<uint32_t>(z);
+		const float fx = x - static_cast<float>(ix), fy = y - static_cast<float>(iy), fz = z - static_cast<float>(iz);
+		const auto corner = [&](uint32_t a, uint32_t b, uint32_t c) {
+			const auto& g = GRADIENTS[static_cast<uint32_t>(hash(ix + a, iy + b, iz + c, a_cells, a_seed) * 65535.0f) % 12];
+			return g[0] * (fx - static_cast<float>(a)) + g[1] * (fy - static_cast<float>(b)) + g[2] * (fz - static_cast<float>(c));
+		};
+		const auto fade = [](float t) { return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f); };
+		const float ux = fade(fx), uy = fade(fy), uz = fade(fz);
+		const auto plane = [&](uint32_t c) { return std::lerp(std::lerp(corner(0, 0, c), corner(1, 0, c), ux), std::lerp(corner(0, 1, c), corner(1, 1, c), ux), uy); };
+		return std::lerp(plane(0), plane(1), uz);
+	};
+	const auto worley = [&](uint32_t a_cells, uint32_t a_seed, float x, float y, float z) {
+		float nearest = 1.0f;
+		for (uint32_t c = 0; c < 3; c++)
+			for (uint32_t b = 0; b < 3; b++)
+				for (uint32_t a = 0; a < 3; a++) {
+					// Offset by a whole period, so the neighbour a cell back wraps without going negative
+					const uint32_t cx = static_cast<uint32_t>(x) + a + a_cells - 1, cy = static_cast<uint32_t>(y) + b + a_cells - 1, cz = static_cast<uint32_t>(z) + c + a_cells - 1;
+					const float px = static_cast<float>(cx) - static_cast<float>(a_cells) + hash(cx, cy, cz, a_cells, a_seed) - x;
+					const float py = static_cast<float>(cy) - static_cast<float>(a_cells) + hash(cx, cy, cz, a_cells, a_seed + 101) - y;
+					const float pz = static_cast<float>(cz) - static_cast<float>(a_cells) + hash(cx, cy, cz, a_cells, a_seed + 202) - z;
+					nearest = std::min(nearest, std::sqrt(px * px + py * py + pz * pz));
+				}
+		return 1.0f - nearest;
+	};
 	auto* device = globals::d3d::device;
-	// Detail and clumps: 3D, 64³, 8 and 4 lattice cells a side
-	constexpr uint32_t SIZE_3D = 64;
+	// Detail and clumps: 3D, 64³, tiling. Clumps: Perlin-Worley (Schneider 2015), gradient fbm from 4 cells a side
+	// remapped by inverted Worley fbm, so they bunch into rounded puffs; detail: Worley fbm from 8 cells, the erosion
+	// octave that frays their edges. Each is remapped to the mean and spread of the value noise it replaced (8 and 4
+	// cells), so the draw's thresholds keep their meaning
+	constexpr uint32_t SIZE_3D = 64, COUNT_3D = SIZE_3D * SIZE_3D * SIZE_3D;
 	for (uint32_t k = 0; k < 2; k++) {
-		const uint32_t cells = k == 0 ? 8 : 4;
-		std::vector<uint8_t> texels(SIZE_3D * SIZE_3D * SIZE_3D);
+		std::vector<float> noise(COUNT_3D), old(COUNT_3D);
 		for (uint32_t z = 0; z < SIZE_3D; z++)
 			for (uint32_t y = 0; y < SIZE_3D; y++)
-				for (uint32_t x = 0; x < SIZE_3D; x++)
-					texels[(z * SIZE_3D + y) * SIZE_3D + x] = static_cast<uint8_t>(std::clamp(value(SIZE_3D, cells, k + 1, x, y, z), 0.0f, 1.0f) * 255.0f + 0.5f);
+				for (uint32_t x = 0; x < SIZE_3D; x++) {
+					const uint32_t i = (z * SIZE_3D + y) * SIZE_3D + x;
+					old[i] = value(SIZE_3D, k == 0 ? 8 : 4, k + 1, x, y, z);
+					// Lattice units at the base octave (4 cells across the texture)
+					const float px = (x + 0.5f) / SIZE_3D * 4.0f, py = (y + 0.5f) / SIZE_3D * 4.0f, pz = (z + 0.5f) / SIZE_3D * 4.0f;
+					const auto fbm = [&](auto&& a_noise, uint32_t a_octave0, uint32_t a_seed, const std::array<float, 3>& a_weights) {
+						float sum = 0.0f;
+						for (uint32_t o = 0; o < 3; o++) {
+							const float scale = static_cast<float>((a_octave0 << o) / 4);
+							sum += a_noise(a_octave0 << o, a_seed + o, px * scale, py * scale, pz * scale) * a_weights[o];
+						}
+						return sum;
+					};
+					const float cells = fbm(worley, k == 0 ? 8u : 4u, k == 0 ? 20u : 10u, { 0.625f, 0.25f, 0.125f });
+					if (k == 0) {
+						noise[i] = cells;
+						continue;
+					}
+					const float perlin = fbm(gradient, 4u, 5u, { 1.0f / 1.75f, 0.5f / 1.75f, 0.25f / 1.75f }) * 0.5f + 0.5f;
+					// remap(perlin, cells - 1, 1, 0, 1)
+					noise[i] = (perlin - (cells - 1.0f)) / std::max(2.0f - cells, 1e-3f);
+				}
+		const auto stats = [](const std::vector<float>& a_values) {
+			double sum = 0.0, squares = 0.0;
+			for (const float v : a_values) {
+				sum += v;
+				squares += static_cast<double>(v) * v;
+			}
+			const double mean = sum / a_values.size();
+			return std::pair{ static_cast<float>(mean), static_cast<float>(std::sqrt(std::max(squares / a_values.size() - mean * mean, 1e-12))) };
+		};
+		const auto [mean, spread] = stats(noise);
+		const auto [oldMean, oldSpread] = stats(old);
+		std::vector<uint8_t> texels(COUNT_3D);
+		for (uint32_t i = 0; i < COUNT_3D; i++)
+			texels[i] = static_cast<uint8_t>(std::clamp((noise[i] - mean) / spread * oldSpread + oldMean, 0.0f, 1.0f) * 255.0f + 0.5f);
 		const D3D11_TEXTURE3D_DESC desc{ .Width = SIZE_3D, .Height = SIZE_3D, .Depth = SIZE_3D, .MipLevels = 1, .Format = DXGI_FORMAT_R8_UNORM, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE, .CPUAccessFlags = 0, .MiscFlags = 0 };
 		const D3D11_SUBRESOURCE_DATA data{ .pSysMem = texels.data(), .SysMemPitch = SIZE_3D, .SysMemSlicePitch = SIZE_3D * SIZE_3D };
 		winrt::com_ptr<ID3D11Texture3D> texture;
