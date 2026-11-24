@@ -419,6 +419,16 @@ loads indoors, 16 to 20 outdoors, 4 more with 4l's cell lights) before it finds 
 **Accept:** the same picture (the half-resolution output equal bit for bit in a replay); 0 samples with fog over the
 bound; the march's time measured before and after.
 
+**Outcome (2026-11-24, f74e274b5):** built as written; the pass runs inside the Fog Cells marker and the march reads the
+map at t30. Replay of both captures with the committed march (the captured build's constant layout and noise constants
+put back, since the captures predate both): `CELL_TOP_CHECK` wrote 0 everywhere (and 179,890 with the bound lowered by
+30 units, so it can fail); the half-resolution output equal bit for bit, with the bound worked out in place and with it
+read from a stand-in texture (the captures have no such texture: a replaced TOP 3 wrote it into the indoor-unused lower
+level of DrawA); the march 0.890 to 0.662 ms and 1.766 to 1.179 ms with the stand-in. The pass itself costs about
+0.005 ms (its shader run in the march's slot: 0.002 ms over an empty pass). Not proven: the pass's own write and
+binding (built, compiled, not in the captures), and anything outdoors (two levels, `GROUND_FIX`): both captures are
+interiors.
+
 ### 2c. Small costs out of the march and the composite (added 2026-11-24, march review B, D, E)
 
 **Why:** three reads or sums the draw did without need, found in the same review.
@@ -433,6 +443,18 @@ bound; the march's time measured before and after.
 
 **Accept:** the same picture bit for bit (the march's and the composite's outputs compared in a replay); times measured.
 
+**Outcome (2026-11-24; 4d19076d7, 5bb3e6ad4, b1d3b18d9), replay of both captures:**
+
+- No bed read: equal bit for bit; the march 0.663 to 0.656 ms and 1.178 to 1.168 ms after 2b.
+- Composite: the scene target equal byte for byte; 0.129 to 0.095 ms and 0.133 to 0.094 ms.
+- One step growth: the march 0.656 to 0.607 ms and 1.172 to 1.110 ms. Equal bit for bit in one frame; in the other 92 of
+  921,600 texels differ by one half-float step (the far half's length differs from the near half's by a float rounding).
+- **The march's time moves with the shape of the code, not only its work:** twice in this round a change of a few
+  instructions inside a block that was not even running (the rain holes' early outs as branches; the wisps' fade written
+  as smoothstep's upper edge) made the whole march 7% slower on the test GPU, the same every run, and an equal rewrite
+  took it back. Single items' savings of a few percent are within that; the sum is what counts: the march, all items in,
+  0.890 to 0.616 ms and 1.766 to 1.129 ms. Measure after every change to the march (the replay does it in a minute).
+
 ### 2d. The top map's mips overlap (added 2026-11-24, march review bug 3)
 
 **Why:** a ray's band takes the highest of 9 probes, each one texel of the top map's mip whose texels span the probes'
@@ -446,6 +468,11 @@ probe covers the ray half a spacing to either side whatever the ray's direction.
 
 **Accept:** no fog cut on a rise between the camera and distant fog (Victor's check, as item 2); the band's growth and
 the cost measured in a replay.
+
+**Outcome (2026-11-24, 20b3ee221):** built as written. Replay of both captures with the six mip passes replaced: no fog
+was being cut in them (the 7,913 rays newly marched in one frame found none); the band grows by 5% and 10% on average,
+the samples by 6%; the march 0.605 to 0.620 ms and 1.106 to 1.136 ms (the march before 2b would have paid 0.03 and 0.07);
+the mip passes cost the same.
 
 ### 3. Lighting per cell (draw optimisation 1)
 
@@ -720,8 +747,11 @@ ceiling over churned deep fog.
 
 **Do:** the wisps fade out to the lower of twice the top and the depth times `FLUFF_REACH`.
 
-**Accept:** over a wake in deep fog the wisps thin out with no flat cut; still fog unchanged (its wisps ended under the
-reach already).
+**Accept:** over a wake in deep fog the wisps thin out with no flat cut; still fog unchanged but for the deepest pools'
+highest wisps (at Pool Depth and the noise's top they reached 2.9 depths).
+
+**Outcome (2026-11-24, 4e50d473b):** built. Replay of both captures (still fog): 32 and 443 of 921,600 texels change, the
+transmittance by 0.007 and 0.024 at most; the march's time as before. Not seen over a wake: no capture has churn.
 
 ### 4n. Rain holes whole (added 2026-11-24, march review bug 4)
 
@@ -734,6 +764,15 @@ The cost per fog sample in rain measured in a replay with the rain forced on, be
 
 **Accept:** round holes at every size (Victor's check in rain); the cost per sample in rain reported.
 
+**Outcome (2026-11-24, 6b5662c67): the cap, not the search.** The search as far as the widest hole (7 x 7 squares, each
+skipped where out of reach or too old) was built and measured in a replay with the rain forced on, every square dropping
+(the worst case): the march 0.80 to 2.01 ms and 1.41 to 3.24 ms, against 0.62 and 1.14 ms dry; the 3 x 3 search costs
+0.17 and 0.26 ms over dry. So each hole is capped at what the 3 x 3 covers round its own drop: 1 to 1.5 squares (4 to 6
+units) by the drop's place in its square, where it reached 2.8 (11 units). The holes are round and **smaller than
+tuned**: in that replay the rain took 37% of the fog where it took 60%. If they read too faint again, the cheap way to
+wide round holes is a drop map: one small pass a frame in rain writes each square's live drops, and a second gathers
+them into a hole field the march reads with one sample (not built). Dry weather: equal bit for bit, the same cost.
+
 ### 4o. The once-a-ray lights' point weighted by the fog in front (added 2026-11-24, march review bug 1)
 
 **Why:** the pick's lights (4j, Nearest and All without Light Limit Fix) are looked up once a ray at the fog's
@@ -744,6 +783,10 @@ and not by the near half's: in dense fog the point lay too far along the ray.
 the step's transmittance, plus the step's); the far half's sum then counts by what the near half lets through.
 
 **Accept:** a torch's glow in dense fog sits where the fog facing the camera is, not behind it; thin fog as before.
+
+**Outcome (2026-11-24, 7f68ba2f5):** built. Replay of both captures (8 picked lights): the transmittance equal bit for
+bit; the in-scattered light changed in 23% of the texels, by 0.04 and 0.07 at most, 1.6% and 3.4% brighter on average;
+no change in cost.
 
 ### 4p. History: bilinear, by the fog's own distance, right under dynamic resolution (added 2026-11-24, march review)
 
@@ -764,6 +807,23 @@ dynamic resolution renders into part of it.
 
 **Accept:** no blocky crawl in the fog under a slow camera; fog over a pool against a far wall holds while strafing; no
 change at depth edges (Victor's checks, moving and still).
+
+**Outcome (2026-11-24; 3627a52b6, fffce0dc0, 6e653e00f):**
+
+- Dynamic resolution: the place goes through `GetPreviousDynamicResolutionAdjustedScreenPosition`. With it off (the
+  captures) the pass's outputs are equal byte for byte; with it on, not tested.
+- Bilinear: in a replay, one frame over a history built the old way, the step in transmittance from one fog texel to
+  the next falls by a third (0.046 to 0.031, 0.027 to 0.017); the pass 0.046 to 0.048 ms.
+- The fog's distance: only the march's output grew, R32F to R32G32F (the history needs the surface's distance alone, so
+  its two copies stay R32F: 3.7 MB more at 2560 x 1440). Half floats were not enough: the distant fog's reach is the
+  drawn landscape's extent and can pass their 65504. The captures have no second channel, so the reprojection ran in a
+  replay only as a stand-in (the fog's distance through the one channel, the surface's worked out again): no fog texel
+  changed by more than 0.001 in the still frame, 0.4% by over 0.05 in the moving one. Not seen in game.
+- **One history for all views (left as it is):** when the fog is drawn for a second view in a frame (`PickFogLights`
+  notes it happens; not in the captures), both views share the half-resolution targets and the history, so each
+  reprojects the other's, and a second view of another size re-creates them every draw. A fix needs a set per view (the
+  half-resolution targets, both histories, `historyIndex`, `historyValid`, `lastEye`) keyed by the render target the
+  draw goes to and its size. Not small, and which target the second view uses is not known here: not built.
 
 ### 4q. Clean-ups from the march review (added 2026-11-24)
 
