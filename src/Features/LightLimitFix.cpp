@@ -651,7 +651,6 @@ void LightLimitFix::UpdateLights()
 			strictLightDataTemp.WorldEyePosition = { eyePosition.x, eyePosition.y, eyePosition.z, 0.0f };
 	}
 
-	static eastl::vector<LightData> lightsData;
 	lightsData.clear();
 	lightsData.reserve(MAX_LIGHTS);
 

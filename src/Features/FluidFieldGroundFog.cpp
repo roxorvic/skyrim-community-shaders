@@ -8,6 +8,7 @@
 #include "Features/LinearLighting.h"
 #include "Features/Skylighting.h"
 #include "Features/TerrainShadows.h"
+#include "Features/ViewAtmosphere.h"
 #include "Features/VolumetricLighting.h"
 #include "Features/VolumetricShadows.h"
 #include "Features/WetnessEffects.h"
@@ -99,7 +100,7 @@ void FluidFieldGroundFog::DrawSettings()
 		int lights = static_cast<int>(settings.LocalLights);
 		if (ImGui::Combo(T(TKEY("local_lights"), "Local Lights"), &lights, LIGHT_TIERS, IM_ARRAYSIZE(LIGHT_TIERS)))
 			settings.LocalLights = static_cast<uint>(lights);
-		tooltip(T(TKEY("local_lights_tooltip"), "Torches, fires and other lights glowing in the fog. Nearest: the 4 lights closest to you. All: the 8 closest."));
+		tooltip(T(TKEY("local_lights_tooltip"), "Torches, fires and other lights glowing in the fog. Nearest: the 4 lights closest to you. All: with Light Limit Fix, every light it holds lights the fog where it reaches, with its shadows; without it, the 8 closest."));
 		static constexpr uint MIN_SAMPLES = 12, MAX_SAMPLES = 64;
 		ImGui::SliderScalar(T(TKEY("samples"), "Samples"), ImGuiDataType_U32, &settings.Samples, &MIN_SAMPLES, &MAX_SAMPLES, "%u", ImGuiSliderFlags_AlwaysClamp);
 		tooltip(T(TKEY("samples_tooltip"), "Samples along each view ray through the fog. More: finer shadow edges and wakes, but the fog costs more, roughly in proportion."));
@@ -338,6 +339,9 @@ void FluidFieldGroundFog::ReleaseFogTop()
 	lightFarSRV = nullptr;
 	drawA = nullptr;
 	drawB = nullptr;
+	cellLightUAV = nullptr;
+	cellLightSRV = nullptr;
+	cellLight = nullptr;
 	lightFar = nullptr;
 	fogTopMipSRVs = {};
 	fogTopMipUAVs = {};
@@ -365,6 +369,8 @@ bool FluidFieldGroundFog::EnsureFogTop()
 	D3D11_TEXTURE2D_DESC lightDesc{ .Width = GRID_RESOLUTION, .Height = GRID_RESOLUTION, .MipLevels = 1, .ArraySize = 2, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = { 1, 0 }, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, .CPUAccessFlags = 0, .MiscFlags = 0 };
 	ok = ok && SUCCEEDED(device->CreateTexture2D(&lightDesc, nullptr, drawA.put())) && SUCCEEDED(device->CreateShaderResourceView(drawA.get(), nullptr, drawASRV.put())) && SUCCEEDED(device->CreateUnorderedAccessView(drawA.get(), nullptr, drawAUAV.put()));
 	ok = ok && SUCCEEDED(device->CreateTexture2D(&lightDesc, nullptr, drawB.put())) && SUCCEEDED(device->CreateShaderResourceView(drawB.get(), nullptr, drawBSRV.put())) && SUCCEEDED(device->CreateUnorderedAccessView(drawB.get(), nullptr, drawBUAV.put()));
+	lightDesc.Format = DXGI_FORMAT_R11G11B10_FLOAT;
+	ok = ok && SUCCEEDED(device->CreateTexture2D(&lightDesc, nullptr, cellLight.put())) && SUCCEEDED(device->CreateShaderResourceView(cellLight.get(), nullptr, cellLightSRV.put())) && SUCCEEDED(device->CreateUnorderedAccessView(cellLight.get(), nullptr, cellLightUAV.put()));
 	lightDesc.Width = lightDesc.Height = TOP_TEXELS;
 	lightDesc.ArraySize = 1;
 	lightDesc.Format = DXGI_FORMAT_R8G8_UNORM;
@@ -377,6 +383,7 @@ bool FluidFieldGroundFog::EnsureFogTop()
 	Util::SetResourceName(fogTop.get(), "FluidField::FogTop");
 	Util::SetResourceName(drawA.get(), "FluidField::FogDrawA");
 	Util::SetResourceName(drawB.get(), "FluidField::FogDrawB");
+	Util::SetResourceName(cellLight.get(), "FluidField::FogCellLight");
 	Util::SetResourceName(lightFar.get(), "FluidField::FogLightFar");
 	return true;
 }
@@ -612,12 +619,12 @@ namespace
 
 	void UnbindAll(ID3D11DeviceContext* a_context)
 	{
-		ID3D11ShaderResourceView* nullSRVs[14]{};
+		ID3D11ShaderResourceView* nullSRVs[16]{};
 		ID3D11UnorderedAccessView* nullUAVs[3]{};
 		ID3D11SamplerState* nullSamplers[3]{};
 		ID3D11Buffer* nullCB = nullptr;
-		a_context->CSSetShaderResources(0, static_cast<UINT>(std::size(nullSRVs)), nullSRVs);
-		a_context->CSSetShaderResources(14, 13, nullSRVs);
+		a_context->CSSetShaderResources(0, 14, nullSRVs);
+		a_context->CSSetShaderResources(14, 16, nullSRVs);
 		a_context->CSSetShaderResources(18, 1, nullSRVs);
 		a_context->CSSetShaderResources(35, 3, nullSRVs);
 		a_context->CSSetShaderResources(98, 1, nullSRVs);
@@ -793,6 +800,9 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 				defines.emplace_back("TERRAIN_SHADOWS", "");
 			if (i == 3 && globals::features::cloudShadows.loaded)
 				defines.emplace_back("CLOUD_SHADOWS", "");
+			// 4l: Light Limit Fix's lights per cell
+			if (i == 3 && globals::features::lightLimitFix.loaded)
+				defines.emplace_back("LIGHT_LIMIT_FIX", "");
 			fogTopCS[i].attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\FluidField\\GroundFogCS.hlsl", defines, "cs_5_0")));
 		}
 		if (!groundFogCS || !groundFogCompositeCS || !groundFogTemporalCS || !fogTopCS[0] || !fogTopCS[1] || !fogTopCS[2] || !fogTopCS[3] || !EnsureFogTop()) {
@@ -812,8 +822,15 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 	// 4d: the game's sun shadow cascades (actors in them), as Skylighting captures them for its probes
 	ID3D11ShaderResourceView* sceneShadowSRV = skylighting.loaded ? skylighting.shadowCascadeSRV : nullptr;
 	ID3D11ShaderResourceView* skySRV = skylighting.loaded && skylighting.texProbeArray ? skylighting.texProbeArray->srv.get() : nullptr;
-	const uint32_t lightCount = settings.LocalLights != 0 ? PickFogLights() : 0u;
-	ID3D11ShaderResourceView* lightSRV = lightCount > 0 ? fogLights->SRV() : nullptr;
+	// 4l: on All with Light Limit Fix, its lights per cell, shadowed (its local shadow cache, the engine's local shadow
+	// maps, as Exponential Height Fog binds them); otherwise the pick, once a ray
+	auto& lightLimitFix = globals::features::lightLimitFix;
+	const bool cellLit = settings.LocalLights == 2 && lightLimitFix.loaded && lightLimitFix.lights;
+	const auto [engineShadowMaps, engineShadowCB] = globals::features::viewAtmosphere.PrepareLocalShadows(cellLit);
+	const bool shadowCache = cellLit && lightLimitFix.IsLocalShadowCacheActive() && lightLimitFix.localShadowBuffer && lightLimitFix.localShadowCache;
+	const uint32_t lightCount = cellLit ? PickCellLights(engineShadowMaps != nullptr, shadowCache) : settings.LocalLights != 0 ? PickFogLights() :
+	                                                                                                                             0u;
+	ID3D11ShaderResourceView* lightSRV = !cellLit && lightCount > 0 ? fogLights->SRV() : nullptr;
 
 	// 4e: with Volumetric Lighting on, the fog's sun takes its colour, phase and strength (the weather's, as SkySync reads them)
 	static const auto* volumetricLighting = reinterpret_cast<const RE::BSVolumetricLightingRenderData*>(REL::RelocationID(527719, 414629).address() - offsetof(RE::BSVolumetricLightingRenderData, color));
@@ -859,7 +876,8 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 		.vlIntensity = vlOn ? volumetricLighting->intensity : 0.0f,
 		.hasSunShadow = sunShadowSRV && directionalShadowSRV && sunHere ? 1u : 0u,
 		.hasSky = skySRV && !currentPlace ? 1u : 0u,
-		.localLights = lightCount > 0 ? settings.LocalLights : 0u,
+		.localLights = lightCount == 0 ? 0u : cellLit ? 3u :
+		                                                settings.LocalLights,
 		.hasSceneShadow = sceneShadowSRV && directionalShadowSRV && sunHere ? 1u : 0u,
 		.vlColour = { volumetricLighting->color.red, volumetricLighting->color.green, volumetricLighting->color.blue },
 		.hasVL = vlOn && !currentPlace ? 1u : 0u,
@@ -921,12 +939,29 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 		context->CSSetShaderResources(60, 1, &terrainSRV);
 	ID3D11ShaderResourceView* cloudSRV = cloudShadows.loaded && cloudShadows.texCubemapCloudOccCopy ? cloudShadows.texCubemapCloudOccCopy->srv.get() : nullptr;
 	context->CSSetShaderResources(25, 1, &cloudSRV);
-	ID3D11UnorderedAccessView* cellUAVs[] = { drawAUAV.get(), lightFarUAV.get(), drawBUAV.get() };
-	context->CSSetUnorderedAccessViews(0, 3, cellUAVs, nullptr);
+	const bool perCell = cellLit && lightCount > 0;
+	ID3D11Buffer* engineShadowBuffer = engineShadowCB;
+	if (perCell) {
+		// 4l: t27 the engine's local shadow maps, t29 the cell lights; t102, t103 LLF's local shadow cache; b1 the engine's shadows
+		ID3D11ShaderResourceView* lightSRVs[] = { engineShadowMaps, nullptr, cellLights->SRV() };
+		context->CSSetShaderResources(27, 3, lightSRVs);
+		ID3D11ShaderResourceView* cacheSRVs[] = { shadowCache ? lightLimitFix.localShadowBuffer->srv.get() : nullptr, shadowCache ? lightLimitFix.localShadowCache->srv.get() : nullptr };
+		context->CSSetShaderResources(102, 2, cacheSRVs);
+		context->CSSetConstantBuffers(1, 1, &engineShadowBuffer);
+	}
+	ID3D11UnorderedAccessView* cellUAVs[] = { drawAUAV.get(), lightFarUAV.get(), drawBUAV.get(), perCell ? cellLightUAV.get() : nullptr };
+	context->CSSetUnorderedAccessViews(0, 4, cellUAVs, nullptr);
 	context->CSSetShader(fogTopCS[3].get(), nullptr, 0);
 	context->Dispatch((GRID_RESOLUTION + 7) / 8, (GRID_RESOLUTION + 7) / 8, 1);
-	ID3D11UnorderedAccessView* noUAVs[3]{};
-	context->CSSetUnorderedAccessViews(0, 3, noUAVs, nullptr);
+	ID3D11UnorderedAccessView* noUAVs[4]{};
+	context->CSSetUnorderedAccessViews(0, 4, noUAVs, nullptr);
+	if (perCell) {
+		ID3D11ShaderResourceView* noSRVs[3]{};
+		context->CSSetShaderResources(27, 3, noSRVs);
+		context->CSSetShaderResources(102, 2, noSRVs);
+		ID3D11Buffer* noCB = nullptr;
+		context->CSSetConstantBuffers(1, 1, &noCB);
+	}
 	globals::profiler->EndPass();
 	globals::profiler->BeginPass("FluidField::Ground Fog");
 	ID3D11ShaderResourceView* topSRV = fogTopSRV.get();
@@ -935,6 +970,8 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 	context->CSSetShaderResources(26, 1, &carrySRV);
 	ID3D11ShaderResourceView* cellSRVs[] = { drawASRV.get(), lightFarSRV.get(), drawBSRV.get() };
 	context->CSSetShaderResources(19, 3, cellSRVs);
+	ID3D11ShaderResourceView* cellLightRead = perCell ? cellLightSRV.get() : nullptr;
+	context->CSSetShaderResources(28, 1, &cellLightRead);
 	ID3D11UnorderedAccessView* halfUAVs[] = { fogHalf->uav.get(), fogHalfDistance->uav.get() };
 	context->CSSetUnorderedAccessViews(0, 2, halfUAVs, nullptr);
 	context->CSSetShader(groundFogCS.get(), nullptr, 0);
@@ -1042,6 +1079,57 @@ uint32_t FluidFieldGroundFog::PickFogLights()
 	fogLights->Update(picked.data(), sizeof(picked));
 	lightPickCount = static_cast<uint32_t>(kept);
 	return lightPickCount;
+}
+
+uint32_t FluidFieldGroundFog::PickCellLights(bool a_engineShadows, bool a_shadowCache)
+{
+	// Once a frame: world positions serve every view's draw
+	if (cellLightFrame == globals::state->frameCount)
+		return cellLightCount;
+	cellLightFrame = globals::state->frameCount;
+	if (!cellLights) {
+		cellLights = std::make_unique<StructuredBuffer>(StructuredBufferDesc<LightLimitFix::LightData>(MAX_CELL_LIGHTS), MAX_CELL_LIGHTS, "FluidField::FogCellLights");
+		cellLights->CreateSRV();
+	}
+	using Flags = LightLimitFix::LightFlags;
+	const auto& lightLimitFix = globals::features::lightLimitFix;
+	// LLF's positions are relative to the eye it cached when it built them this frame
+	const auto& eye = lightLimitFix.eyePositionCached;
+	const auto& player = FluidFieldSim::Field::Get().GetPlayerPosition();
+	const float lo[2] = { static_cast<float>(gridMin[0]) * cellSize, static_cast<float>(gridMin[1]) * cellSize };
+	const float size = static_cast<float>(GRID_RESOLUTION) * cellSize;
+	static std::vector<std::pair<float, LightLimitFix::LightData>> candidates;
+	candidates.clear();
+	const auto count = std::min<std::size_t>(lightLimitFix.lightCount, lightLimitFix.lightsData.size());
+	for (std::size_t i = 0; i < count; i++) {
+		auto light = lightLimitFix.lightsData[i];
+		if (light.lightFlags.any(Flags::Disabled))
+			continue;
+		// As Exponential Height Fog's SampleLocalLightShadow: a shadow caster whose shadow is not bound gives no light
+		const bool cached = light.lightFlags.any(Flags::LocalShadow);
+		const bool masked = !cached && light.lightFlags.any(Flags::Shadow);
+		if (cached ? !a_shadowCache : masked ? !a_engineShadows || light.shadowMaskIndex >= LightLimitFix::SHADOW_MASK_CHANNEL_COUNT :
+											   light.lightFlags.any(Flags::ShadowCaster))
+			continue;
+		auto& position = light.positionWS.data;
+		position.x += eye.x;
+		position.y += eye.y;
+		position.z += eye.z;
+		// Its sphere reaches the grid and the fog's heights (taken as within half the grid's width of the player's)
+		const float r = light.radius;
+		if (position.x + r < lo[0] || position.x - r > lo[0] + size || position.y + r < lo[1] || position.y - r > lo[1] + size || std::abs(position.z - player.z) > r + 0.5f * size)
+			continue;
+		const float dx = position.x - player.x, dy = position.y - player.y, dz = position.z - player.z;
+		candidates.emplace_back(std::sqrt(dx * dx + dy * dy + dz * dz) - r, light);
+	}
+	const std::size_t kept = std::min<std::size_t>(MAX_CELL_LIGHTS, candidates.size());
+	std::ranges::partial_sort(candidates, candidates.begin() + kept, {}, &std::pair<float, LightLimitFix::LightData>::first);
+	std::array<LightLimitFix::LightData, MAX_CELL_LIGHTS> picked{};
+	for (std::size_t i = 0; i < kept; i++)
+		picked[i] = candidates[i].second;
+	cellLights->Update(picked.data(), sizeof(picked));
+	cellLightCount = static_cast<uint32_t>(kept);
+	return cellLightCount;
 }
 
 void FluidFieldGroundFog::DrawDebug(ID3D11UnorderedAccessView* a_main, ID3D11ShaderResourceView* a_depth)

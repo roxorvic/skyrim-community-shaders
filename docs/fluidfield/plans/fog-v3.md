@@ -600,9 +600,9 @@ Victor wants LLF fully integrated with the fog.
 `currentParticleLights` (under its mutex), built as LLF builds them (radius halved, colour times alpha over pi), into the
 same nearest-4/8 pick. No shader change.
 
-**Later (Victor's choice, see the 2026-11-24 answers on D3):** per-cell local lights baked in TOP 3, from this pick or
-from all of LLF's lights (its light buffer, binned into world tiles), so every light reaches the fog and the light varies
-along the ray.
+**Later (Victor's choice, see the 2026-11-24 answers on D3):** per-cell local lights baked in TOP 3 from all of LLF's
+lights, so every light reaches the fog and the light varies along the ray: item 4l. This pick stays for Nearest and
+without LLF.
 
 **Accept:** a campfire's or a glowing spell's particle light tints the fog round it (with Local Lights on); no change
 without LLF.
@@ -621,6 +621,36 @@ Banks keep their value noise.
 
 **Accept:** rounder, puffier clumps with frayed edges, no grid; the same amount of fog and wisps. The thresholds will
 likely need tuning in game.
+
+### 4l. Light Limit Fix's lights per cell, with their shadows (added 2026-11-24, review C2/D3)
+
+**Why:** the fog's local lights were the 4 or 8 nearest the camera (4j's pick), evaluated once a ray at the fog's
+scatter-weighted middle and unshadowed: the glow slid with the view, could not vary along a ray and shone through walls.
+Victor wants Light Limit Fix fully integrated.
+
+**Do:**
+
+- With LLF loaded and Local Lights on All: once a frame, the lights LLF uploaded this frame (`LightLimitFix::lightsData`,
+  made a member for this: engine lights, particle lights, Physical Sky's lightning) whose sphere reaches the fog grid's
+  rectangle and lies within half the grid's width of the player's height, nearest the player first, at most 64, into a
+  list with world positions (LLF keeps them relative to its cached eye; world positions serve every draw's camera).
+  Disabled lights are left out, and, as Exponential Height Fog's volumetric fog does, shadow casters whose shadow is not
+  bound (its `SampleLocalLightShadow` gives them 0).
+- TOP 3 (compiled with `LIGHT_LIMIT_FIX` when LLF is loaded), per cell and level with fog and in view (3a), at the
+  fog's mid-height as the sun and sky: every listed light within its radius, by LLF's own attenuation and fade, shadowed
+  from LLF's local shadow cache (t102, t103) or the engine's local shadow maps (`ViewAtmosphere::PrepareLocalShadows`,
+  t27 and b1), as `SampleLocalLightShadow`; times one strength constant. Into `CellLight` (R11G11B10F, two slices,
+  toroidal as DrawA and DrawB).
+- The march reads it per sample, on the same level and with the same weights as the cell's other data, in place of the
+  once-a-ray lookup; it fades out over the grid's edge band (no local light in the settled fog past the grid).
+- The pick stays: without LLF, and on Nearest (cheaper). Off stays off. No new settings.
+- A flat list, not world-tile bins: at most 64 lights, each one distance test a cell (about 80 thousand cells and levels
+  with fog in view: 5 million tests, a few float4 loads each, all threads reading the same light), the attenuation and
+  shadow only within its radius.
+
+**Accept:** a torch or campfire lights the fog round it and not behind a wall; the glow stays put as the camera moves
+and varies along a ray; lightning flashes light the fog; with Nearest or without LLF, as before. The strength constant
+needs tuning in game.
 
 ### 5. Ambient drift from a texture (sim optimisation 6)
 
@@ -1052,7 +1082,7 @@ continuously. Cost measured.
 - **Rain:** today's dents are enough. No further work.
 - **Lightning flashes lighting the fog:** not needed. (Corrected 2026-11-24: the fog's local lights did **not** pick up
   Light Limit Fix's lights; they came from the scene's active lists only. Item 4j adds LLF's particle lights. Lightning,
-  which LLF adds from Physical Sky in photometric units, is still left out.)
+  which LLF adds from Physical Sky in photometric units, is left out of the pick; item 4l's per-cell path takes it.)
 - **Waterfalls feeding mist into pools:** later, once waterfalls are back in scope.
 
 ---

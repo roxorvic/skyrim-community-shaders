@@ -294,6 +294,8 @@ public:
 	eastl::unique_ptr<Buffer> lightIndexList = nullptr;
 	eastl::unique_ptr<Buffer> lightGrid = nullptr;
 
+	/** @brief This frame's lights as uploaded to `lights` (the first lightCount), positions relative to eyePositionCached. */
+	eastl::vector<LightData> lightsData;
 	std::uint32_t lightCount = 0;
 	std::uint32_t particleLightCount = 0;
 	float lightsNear = 1;
