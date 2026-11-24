@@ -1272,7 +1272,8 @@ bool InView(float3 world, float radius)
 #elif defined(TEMPORAL)
 // 4a/4b: this frame's half-resolution fog blended with last frame's, reprojected by the surface each texel shows: the
 // march's jitter averages out over frames while the camera moves too (the game's TAA can't resolve it then: stripes).
-// Last frame's is clamped to the range round this frame's texel (no ghosting) and dropped across a depth edge.
+// Last frame's, read bilinearly, is clamped to the range round this frame's texel (no ghosting) and dropped across a depth
+// edge (by its nearest texel's distance).
 Texture2D<float4> FogNow : register(t8);
 Texture2D<float> FogNowDistance : register(t9);
 Texture2D<float4> FogHistory : register(t24);
@@ -1317,7 +1318,8 @@ static const float BLEND_NEW = 0.15;
 						hi = max(hi, n);
 					}
 				}
-				const float4 history = clamp(FogHistory[historyTexel], lo, hi);
+				// 4p: between its texels (the nearest one moved the history in whole texels under a slow camera)
+				const float4 history = clamp(FogHistory.SampleLevel(LinearSampler, historyPlace, 0), lo, hi);
 				result = lerp(history, now, BLEND_NEW);
 			}
 		}
