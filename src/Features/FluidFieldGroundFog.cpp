@@ -583,7 +583,7 @@ namespace
 		ID3D11SamplerState* nullSamplers[3]{};
 		ID3D11Buffer* nullCB = nullptr;
 		a_context->CSSetShaderResources(0, static_cast<UINT>(std::size(nullSRVs)), nullSRVs);
-		a_context->CSSetShaderResources(14, 10, nullSRVs);
+		a_context->CSSetShaderResources(14, 13, nullSRVs);
 		a_context->CSSetShaderResources(18, 1, nullSRVs);
 		a_context->CSSetShaderResources(35, 3, nullSRVs);
 		a_context->CSSetShaderResources(98, 1, nullSRVs);
@@ -813,6 +813,8 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 	globals::profiler->BeginPass("FluidField::Ground Fog");
 	ID3D11ShaderResourceView* topSRV = fogTopSRV.get();
 	context->CSSetShaderResources(15, 1, &topSRV);
+	ID3D11ShaderResourceView* carrySRV = solver.GetCarrySRV();
+	context->CSSetShaderResources(26, 1, &carrySRV);
 	ID3D11ShaderResourceView* cellSRVs[] = { drawASRV.get(), lightFarSRV.get(), drawBSRV.get() };
 	context->CSSetShaderResources(19, 3, cellSRVs);
 	ID3D11UnorderedAccessView* halfUAVs[] = { fogHalf->uav.get(), fogHalfDistance->uav.get() };

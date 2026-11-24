@@ -42,7 +42,13 @@ namespace FluidFieldSim
 	{
 		ReleaseResources();
 		bed = CreateLayer(device, a_resolution, LEVELS, DXGI_FORMAT_R32G32B32A32_FLOAT, name, "Bed");
-		drift = CreateLayer(device, DRIFT_TEXELS, 1, DXGI_FORMAT_R16G16_FLOAT, name, "Drift");
+		drift = CreateLayer(device, DRIFT_TEXELS, 1, DXGI_FORMAT_R32_FLOAT, name, "Drift");
+		swirl[0] = CreateLayer(device, SWIRL_CELLS, 1, DXGI_FORMAT_R16G16_FLOAT, name, "Swirl A");
+		swirl[1] = CreateLayer(device, SWIRL_CELLS, 1, DXGI_FORMAT_R16G16_FLOAT, name, "Swirl B");
+		pressure[0] = CreateLayer(device, SWIRL_CELLS, 1, DXGI_FORMAT_R32_FLOAT, name, "Pressure A");
+		pressure[1] = CreateLayer(device, SWIRL_CELLS, 1, DXGI_FORMAT_R32_FLOAT, name, "Pressure B");
+		carry[0] = CreateLayer(device, CARRY_TEXELS, 1, DXGI_FORMAT_R16G16_FLOAT, name, "Carry A");
+		carry[1] = CreateLayer(device, CARRY_TEXELS, 1, DXGI_FORMAT_R16G16_FLOAT, name, "Carry B");
 		drawFloor = CreateLayer(device, a_resolution, LEVELS, DXGI_FORMAT_R32G32_FLOAT, name, "Draw Floor");
 		depth = CreateLayer(device, a_resolution, LEVELS, DXGI_FORMAT_R32_FLOAT, name, "Depth");
 		velocity = CreateLayer(device, a_resolution, LEVELS, DXGI_FORMAT_R16G16_FLOAT, name, "Velocity");
@@ -61,6 +67,8 @@ namespace FluidFieldSim
 		samplerDesc.AddressU = samplerDesc.AddressV = samplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
 		samplerDesc.MaxLOD = D3D11_FLOAT32_MAX;
 		winrt::check_hresult(device->CreateSamplerState(&samplerDesc, sampler.put()));
+		samplerDesc.AddressU = samplerDesc.AddressV = samplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+		winrt::check_hresult(device->CreateSamplerState(&samplerDesc, wrapSampler.put()));
 		resolution = a_resolution;
 		seeded = false;
 	}
@@ -70,6 +78,10 @@ namespace FluidFieldSim
 		bedCS.attach(compile(L"FogBedCS.hlsl"));
 		splatCS.attach(compile(L"FogSplatCS.hlsl"));
 		driftCS.attach(compile(L"FogDriftCS.hlsl"));
+		swirlCS.attach(compile(L"FogSwirlCS.hlsl"));
+		pressureCS.attach(compile(L"FogPressureCS.hlsl"));
+		projectCS.attach(compile(L"FogProjectCS.hlsl"));
+		carryCS.attach(compile(L"FogCarryCS.hlsl"));
 		inputsCS.attach(compile(L"FogInputsCS.hlsl"));
 		fluxCS.attach(compile(L"FogFluxCS.hlsl"));
 		depthCS.attach(compile(L"FogDepthCS.hlsl"));
@@ -82,15 +94,16 @@ namespace FluidFieldSim
 
 	void FogSolver::ReleaseShaders()
 	{
-		bedCS = splatCS = inputsCS = fluxCS = depthCS = contactCS = nullptr;
+		bedCS = splatCS = driftCS = swirlCS = pressureCS = projectCS = carryCS = inputsCS = fluxCS = depthCS = contactCS = nullptr;
 	}
 
 	void FogSolver::ReleaseResources()
 	{
 		bed = drift = drawFloor = depth = velocity = column = force = contactLow = contactHigh = flux[0] = flux[1] = {};
+		swirl[0] = swirl[1] = pressure[0] = pressure[1] = carry[0] = carry[1] = {};
 		pushers = contacts = {};
 		constants = nullptr;
-		sampler = nullptr;
+		sampler = wrapSampler = nullptr;
 		resolution = 0;
 	}
 
@@ -100,6 +113,10 @@ namespace FluidFieldSim
 			// Forces start at zero; afterwards each step's inputs clear what they read
 			const UINT zero[4] = {};
 			context->ClearUnorderedAccessViewUint(force.uav.get(), zero);
+			// The stir's passes read neighbours and last step's results: none may start as garbage
+			const float none[4] = {};
+			for (auto* stirLayer : { &swirl[0], &swirl[1], &pressure[0], &pressure[1], &carry[0], &carry[1] })
+				context->ClearUnorderedAccessViewFloat(stirLayer->uav.get(), none);
 		}
 		const auto upload = [&](Buffer& a_buffer, std::span<const Mover> a_movers) {
 			const auto count = static_cast<std::uint32_t>(std::min<std::size_t>(a_movers.size(), MAX_MOVERS));
@@ -182,8 +199,8 @@ namespace FluidFieldSim
 
 	void FogSolver::Bed(ID3D11DeviceContext* context, const FogGround& ground)
 	{
-		ID3D11SamplerState* s = sampler.get();
-		context->CSSetSamplers(0, 1, &s);
+		ID3D11SamplerState* samplers[] = { sampler.get(), wrapSampler.get() };
+		context->CSSetSamplers(0, 2, samplers);
 		ID3D11ShaderResourceView* srvs[] = { ground.tiles, ground.land };
 		ID3D11UnorderedAccessView* uavs[] = { bed.uav.get(), drawFloor.uav.get() };
 		Dispatch(context, bedCS.get(), srvs, uavs, 0, 1);
@@ -202,8 +219,37 @@ namespace FluidFieldSim
 	{
 		if (layer.drift <= 0.0f)
 			return;
+		ID3D11ShaderResourceView* srvs[] = { bed.srv.get() };
 		ID3D11UnorderedAccessView* uavs[] = { drift.uav.get() };
-		Dispatch(context, driftCS.get(), {}, uavs, (DRIFT_TEXELS / 8) * (DRIFT_TEXELS / 8), 1);
+		Dispatch(context, driftCS.get(), srvs, uavs, (DRIFT_TEXELS / 8) * (DRIFT_TEXELS / 8), 1);
+	}
+
+	void FogSolver::Swirl(ID3D11DeviceContext* context)
+	{
+		constexpr std::uint32_t groups = (SWIRL_CELLS / 8) * (SWIRL_CELLS / 8);
+		{
+			ID3D11ShaderResourceView* srvs[] = { bed.srv.get(), swirl[0].srv.get(), force.srv.get() };
+			ID3D11UnorderedAccessView* uavs[] = { swirl[1].uav.get() };
+			Dispatch(context, swirlCS.get(), srvs, uavs, groups, 1);
+		}
+		// An even count leaves the result in pressure[0], the next step's warm start
+		static_assert(PRESSURE_ITERATIONS % 2 == 0);
+		for (std::uint32_t i = 0; i < PRESSURE_ITERATIONS; i++) {
+			ID3D11ShaderResourceView* srvs[] = { bed.srv.get(), swirl[1].srv.get(), pressure[i & 1].srv.get() };
+			ID3D11UnorderedAccessView* uavs[] = { pressure[(i + 1) & 1].uav.get() };
+			Dispatch(context, pressureCS.get(), srvs, uavs, groups, 1);
+		}
+		ID3D11ShaderResourceView* srvs[] = { bed.srv.get(), swirl[1].srv.get(), pressure[0].srv.get() };
+		ID3D11UnorderedAccessView* uavs[] = { swirl[0].uav.get() };
+		Dispatch(context, projectCS.get(), srvs, uavs, groups, 1);
+	}
+
+	void FogSolver::Carry(ID3D11DeviceContext* context)
+	{
+		ID3D11ShaderResourceView* srvs[] = { swirl[0].srv.get(), carry[carryCurrent].srv.get() };
+		ID3D11UnorderedAccessView* uavs[] = { carry[carryCurrent ^ 1].uav.get() };
+		Dispatch(context, carryCS.get(), srvs, uavs, (CARRY_TEXELS / 8) * (CARRY_TEXELS / 8), 1);
+		carryCurrent ^= 1;
 	}
 
 	void FogSolver::Inputs(ID3D11DeviceContext* context, const FogLayerParams& layer)
@@ -242,9 +288,9 @@ namespace FluidFieldSim
 	void FogSolver::EndStep(ID3D11DeviceContext* context)
 	{
 		ID3D11Buffer* nullCB = nullptr;
-		ID3D11SamplerState* nullSampler = nullptr;
+		ID3D11SamplerState* nullSamplers[2] = {};
 		context->CSSetConstantBuffers(0, 1, &nullCB);
-		context->CSSetSamplers(0, 1, &nullSampler);
+		context->CSSetSamplers(0, 2, nullSamplers);
 		context->CSSetShader(nullptr, nullptr, 0);
 	}
 }

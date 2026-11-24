@@ -9,7 +9,7 @@
 Texture2DArray<float2> Velocity : register(t1);  // Last step's
 Texture2DArray<float4> FluxIn : register(t2);
 Texture2D<float> PrecipOcclusion : register(t3);  // Depth from above; HasOcclusion 0: none
-Texture2D<float2> DriftField : register(t4);      // FogDriftCS's, already times Drift
+Texture2D<float> DriftField : register(t4);       // FogDriftCS's stream function, already times Drift
 SamplerState LinearSampler : register(s0);
 RWTexture2DArray<float> Depth : register(u0);
 RWTexture2DArray<float4> Flux : register(u1);  // Ping-pong: typed loads of RGBA16F are optional on D3D11
@@ -57,16 +57,27 @@ bool Open(int2 cell, float z)
 	return any(uv <= 0.0) || any(uv >= 1.0) || position.z <= PrecipOcclusion.SampleLevel(LinearSampler, uv, 0) + 0.001;
 }
 
-/** The ambient drift at a cell (FogDriftCS's texture, bilinear): slow eddies the fog wanders in. */
-float2 AmbientDrift(int2 cell)
+/** The drift's stream function at a point in cells (FogDriftCS's texture, bilinear). */
+float StreamAt(float2 cellPosition)
 {
-	const float2 c = (float2(cell) + 0.5) / DRIFT_TEXEL - 0.5;
+	const float2 c = cellPosition / DRIFT_TEXEL - 0.5;
 	const int2 base = int2(floor(c));
 	const float2 f = c - float2(base);
 	const uint mask = DRIFT_TEXELS - 1;
-	const float2 a = lerp(DriftField[uint2(base) & mask], DriftField[uint2(base + int2(1, 0)) & mask], f.x);
-	const float2 b = lerp(DriftField[uint2(base + int2(0, 1)) & mask], DriftField[uint2(base + 1) & mask], f.x);
+	const float a = lerp(DriftField[uint2(base) & mask], DriftField[uint2(base + int2(1, 0)) & mask], f.x);
+	const float b = lerp(DriftField[uint2(base + int2(0, 1)) & mask], DriftField[uint2(base + 1) & mask], f.x);
 	return lerp(a, b, f.y);
+}
+
+/** The ambient drift at a cell: the curl of the stream function, slow eddies the fog wanders in. Differences across a
+ * whole drift texel, so the bilinear's kinks at texel lines don't show as steps. */
+float2 AmbientDrift(int2 cell)
+{
+	static const float H = 0.5 * DRIFT_TEXEL;
+	const float2 c = float2(cell) + 0.5;
+	const float dx = StreamAt(c + float2(H, 0.0)) - StreamAt(c - float2(H, 0.0));
+	const float dy = StreamAt(c + float2(0.0, H)) - StreamAt(c - float2(0.0, H));
+	return float2(dy, -dx) / (2.0 * H * CellSize);
 }
 
 /** 1 on flat ground, SLOPE_SOURCE on a slope steeper than about 20 degrees: fog forms most on flats; slopes keep a thin layer

@@ -66,6 +66,7 @@ Texture2DArray<float4> DrawA : register(t19);  // Per cell and level, toroidal a
 Texture2DArray<float4> DrawB : register(t21);  // Likewise: x churn, y share that carries fog, z settled depth, w light (PackLight)
 Texture2D<float2> LightFar : register(t20);    // Sun and sky visibility per TOP_TEXEL past the grid, toroidal as FogTop
 Texture2DArray<float2> DrawFloor : register(t22);
+Texture2D<float2> Carry : register(t26);             // How far the stir carried the fog (FogCarryCS, 9a), round the grid's middle
 Texture2DArray<float> SunShadowMap : register(t23);  // The game's sun shadow cascades, actors in them (Skylighting captures them)  // The solver's per-level mean floor and carrying share (FogBedCS), for TOP 3  // The depth of the landscape alone (LandscapeDepth), as DepthTexture  // The loaded landscape: x height, y flags (fog may form, water), 32 units a texel   // 2D, 8 cells and 32: banks, near and far
 SamplerState LinearSampler : register(s0);
 SamplerState WrapSampler : register(s1);
@@ -347,6 +348,18 @@ float4 FogColumn(float2 xy, float ground, float forming, out float2 o_light)
 	const float edge = saturate(fromEdge / EDGE_BAND);
 	o_light = lerp(farLight, weights > 1e-4 ? light / weights : farLight, edge);
 	return float4(lerp(settled, simulated.x, edge), simulated.yzw * edge);
+}
+
+/** The stir's window (FogCommon.hlsli SWIRL_CELLS): cells a side, and the band at its edge the carry fades out over. */
+static const float SWIRL_CELLS = 128.0;
+static const float CARRY_FADE = 8.0;
+
+/** How far the stir has carried the fog here (9a): its noise is sampled that far back, so the clumps wind into curls. */
+float2 CarriedOffset(float2 xy)
+{
+	const float2 fromMiddle = abs(xy / CellSize - (float2(GridMin) + 0.5 * Resolution));
+	const float fade = saturate((0.5 * SWIRL_CELLS - 4.0 - max(fromMiddle.x, fromMiddle.y)) / CARRY_FADE);
+	return fade > 0.0 ? Carry.SampleLevel(WrapSampler, xy / (CellSize * SWIRL_CELLS), 0) * fade : 0.0;
 }
 
 /** Noise 0 to 1 at a position, carried by the fog's flow: two phases half a period apart, cross-faded so no restart shows. */
@@ -642,7 +655,7 @@ float FogAt(float3 position, out float shading, out float upInLayer, out float2 
 	if (depth <= 0.5 || height > depth * FLUFF_REACH)
 		return 0.0;
 	// The top: billowing more where the fog is deep, lifted where it churns
-	const float noise = FlowNoise(position, column.yz);
+	const float noise = FlowNoise(position + float3(CarriedOffset(position.xy), 0.0), column.yz);
 	const float puff = saturate(depth / MaxDepth);
 	// Under an overhang, never into its underside
 	const float top = min(depth * (1.0 + BILLOW * puff * (noise * 2.0 - 1.0) + LIFT * saturate(column.w / LIFT_SPEED)), ceiling - CEILING_MARGIN - ground);

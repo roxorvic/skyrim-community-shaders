@@ -1,7 +1,7 @@
 // Ground fog v3 (D194): heavy fog on a toroidal grid round the player, moved by a virtual-pipe model. Fog flows only from
 // a higher fog surface (ground + depth) to a lower one; rocks take fog only from ground above their tops. D195: up to two
 // levels a cell (the top surface, and the floor under an overhang or at a ledge's foot), each with its own depth; texture
-// arrays hold one slice a level. Shared by FogBedCS, FogSplatCS, FogInputsCS, FogFluxCS, FogDepthCS and FogContactCS.
+// arrays hold one slice a level. Shared by the Fog*CS passes.
 
 cbuffer FogCB : register(b0)
 {
@@ -53,6 +53,22 @@ static const float FORCE_SCALE = 256.0;
 static const int DRIFT_TEXEL = 4;
 static const int DRIFT_TEXELS = 128;
 
+/** The stir (FogSwirlCS, 9b): SWIRL_CELLS a side of the sim's cells round the grid's middle, toroidal; the carried offsets
+ * (FogCarryCS, 9a) twice as fine over the same window. Both sample at world xy / (CellSize * SWIRL_CELLS), wrapping. */
+static const int SWIRL_CELLS = 128;
+static const int CARRY_TEXELS = 256;
+
+int2 SwirlMin(int2 gridMin)
+{
+	return gridMin + int(Resolution / 2) - SWIRL_CELLS / 2;
+}
+
+bool InSwirl(int2 cell, int2 gridMin)
+{
+	const int2 lo = SwirlMin(gridMin);
+	return all(cell >= lo) && all(cell < lo + SWIRL_CELLS);
+}
+
 /** World drift texel of the drift texture's texel (0, 0) window corner. */
 int2 DriftMin()
 {
@@ -95,6 +111,13 @@ struct Mover
 
 #ifdef FOG_BEDS
 Texture2DArray<float4> Bed : register(FOG_BEDS);  // Per level: x height, y fog source share, z kind
+
+/** A cell the stir and the drift go round: the top level is rock or closed (a wall indoors). */
+bool Solid(int2 cell)
+{
+	const float kind = Bed[uint3(TexelOf(cell), 0)].z;
+	return kind == KIND_ROCK || kind == KIND_CLOSED;
+}
 
 /**
  * The level of a neighbouring cell that a level's fog flows into: its floor the nearest at or under this floor (a step up

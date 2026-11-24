@@ -9,6 +9,7 @@
 
 #include "FluidField/FogSolver.h"
 
+#include <DirectXPackedVector.h>
 #include <d3dcompiler.h>
 
 #include <algorithm>
@@ -392,6 +393,44 @@ int main(int argc, char** argv)
 			for (std::uint32_t x = 1; x < N; x++)
 				worst = std::max(worst, std::abs(bed[y * N + x] - landHeight((x + 0.5f) * CELL, (y + 0.5f) * CELL)));
 		pass &= Check("7. no tile: the bed is the land map's", worst < 0.01f, std::format("worst error {:.4f}", worst));
+	}
+
+	// 8. The stir (9a/9b): a mover's swing carries the clumps (finite, capped offsets), and they settle once it stops
+	{
+		Run run(gpu, solver, [&](float, float) { return std::pair{ 0.0f, std::uint32_t{ MAY_FORM } }; });
+		// The longest carried offset, or infinity if any is not finite
+		const auto carried = [&] {
+			winrt::com_ptr<ID3D11Resource> resource;
+			solver.GetCarrySRV()->GetResource(resource.put());
+			const auto texture = resource.as<ID3D11Texture2D>();
+			D3D11_TEXTURE2D_DESC desc{};
+			texture->GetDesc(&desc);
+			desc.Usage = D3D11_USAGE_STAGING;
+			desc.BindFlags = 0;
+			desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+			winrt::com_ptr<ID3D11Texture2D> staging;
+			winrt::check_hresult(gpu.device->CreateTexture2D(&desc, nullptr, staging.put()));
+			gpu.context->CopyResource(staging.get(), texture.get());
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			winrt::check_hresult(gpu.context->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapped));
+			float longest = 0.0f;
+			for (std::uint32_t y = 0; y < desc.Height; y++) {
+				const auto* row = reinterpret_cast<const DirectX::PackedVector::HALF*>(static_cast<const std::uint8_t*>(mapped.pData) + y * mapped.RowPitch);
+				for (std::uint32_t x = 0; x < desc.Width; x++) {
+					const float ox = DirectX::PackedVector::XMConvertHalfToFloat(row[x * 2]), oy = DirectX::PackedVector::XMConvertHalfToFloat(row[x * 2 + 1]);
+					longest = std::isfinite(ox) && std::isfinite(oy) ? std::max(longest, std::hypot(ox, oy)) : std::numeric_limits<float>::infinity();
+				}
+			}
+			gpu.context->Unmap(staging.get(), 0);
+			return longest;
+		};
+		const Mover swing{ .from = { centre - 32.0f, centre }, .to = { centre + 32.0f, centre }, .radius = 24.0f, .shove = 150.0f, .velocity = { 0.0f, 300.0f }, .cut = 0.0f, .bottom = 0.0f, .top = 100.0f, .pad = 0.0f };
+		run.Step(Closed(), 30, std::span(&swing, 1));
+		const float stirred = carried();
+		run.Step(Closed(), 300);
+		const float settled = carried();
+		pass &= Check("8. a swing carries the clumps", stirred > 2.0f && stirred <= 160.5f, std::format("longest offset {:.1f}", stirred));
+		pass &= Check("8. carried clumps settle", settled < 0.25f * stirred, std::format("{:.1f} after 10 s", settled));
 	}
 
 	std::printf("%s\n", pass ? "All cases passed" : "Some cases FAILED");

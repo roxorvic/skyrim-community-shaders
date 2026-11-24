@@ -594,6 +594,46 @@ and mines.
 - Tiles cached and instant on re-entry.
 - Cost measured in a lit barrow corridor.
 
+### 9a. Carried detail: the clumps ride the stir (added 2026-11-23, from the literature round)
+
+**Why:** the Godot "Ocarina of Time-style" fog video and Stam / Selle et al.: detail carried along the flow (semi-Lagrangian
+with a MacCormack correction) winds into streaks and spirals, with no grid showing. Ours only moves depth between
+cells; the clumps scroll in place.
+
+**Do:**
+
+- An offset field (2 per sim cell, 8 units at Fog Detail Medium, 256 a side round the player, toroidal) holding, per
+  point, how far the fog there has been carried: the draw samples its noise at position + offset.
+- Each step, advected by the stir velocity (9b) with MacCormack: forward and back traces, half the error added back,
+  clamped to the corners of the backtraced cell (Selle et al.'s limiter). It eases back to zero over a few seconds, and is
+  capped in length.
+- No new settings.
+
+**Accept:** a swing or a run leaves the clumps visibly wound into curls that settle within seconds; still fog looks as it
+did; no grid in the trail's clumps; cost measured.
+
+### 9b. Stir: a small incompressible swirl field (added 2026-11-23)
+
+**Why:** a push that can't pile up turns into swirls (Stam 1999, Harris GPU Gems 38); vorticity confinement keeps them
+(Fedkiw et al. 2001). The depth sim stays compressible on purpose (fog pools and thins); this field only stirs.
+
+**Do:** 128² velocity cells (the sim's cell size) round the player, level 0. Per step: self-advect (semi-Lagrangian),
+take the movers' pushes from the force texture, confinement, damping; divergence and 20 Jacobi pressure iterations
+(warm-started), then subtract the gradient. Rock and closed cells are solid. It drives 9a only.
+
+**Accept:** a sword swing leaves a turning curl; walking leaves a pair of eddies behind; cost measured (estimate 0.1 ms).
+
+### 9c. Ambient drift kept off walls (added 2026-11-23)
+
+**Why:** Bridson et al. 2007: take the curl of a potential ramped to zero near solids, and the flow runs along walls
+instead of into them; a modulation field varies its strength by area.
+
+**Do:** FogDriftCS writes the potential (two noise scales, centred), times a ramp by the distance to the nearest rock or
+closed cell (96 units), times a slow large-scale strength noise (0.4 to 1.3); FogInputsCS takes its curl.
+
+**Accept:** the drift no longer pushes fog into walls and rocks; its strength varies from area to area; same speed in the
+open as before.
+
 ### 10. Physics clutter as movers (review missing 4)
 
 **Goal:** objects knocked or thrown (clutter, baskets, bodies in ragdoll already done) push and cut the fog.

@@ -70,7 +70,7 @@ namespace FluidFieldSim
 		void ReleaseShaders();
 		void ReleaseResources();
 		bool HasResources() const { return resolution != 0; }
-		bool HasShaders() const { return bedCS && splatCS && driftCS && inputsCS && fluxCS && depthCS && contactCS; }
+		bool HasShaders() const { return bedCS && splatCS && driftCS && swirlCS && pressureCS && projectCS && carryCS && inputsCS && fluxCS && depthCS && contactCS; }
 		std::uint32_t GetResolution() const { return resolution; }
 
 		/** @brief The next step seeds every cell with the settled field. */
@@ -87,6 +87,8 @@ namespace FluidFieldSim
 			wrap("Fog Bed", [&] { Bed(context, ground); });
 			wrap("Fog Splat", [&] { Splat(context); });
 			wrap("Fog Drift", [&] { Drift(context, layer); });
+			wrap("Fog Swirl", [&] { Swirl(context); });
+			wrap("Fog Carry", [&] { Carry(context); });
 			wrap("Fog Inputs", [&] { Inputs(context, layer); });
 			wrap("Fog Flux", [&] { Flux(context); });
 			wrap("Fog Depth", [&] { Depth(context); });
@@ -107,6 +109,8 @@ namespace FluidFieldSim
 		/** @brief The contact map's lowest and highest points per texel (encoded as FogContactCS's EncodeHeight). */
 		ID3D11ShaderResourceView* GetContactLowSRV() const { return contactLow.srv.get(); }
 		ID3D11ShaderResourceView* GetContactHighSRV() const { return contactHigh.srv.get(); }
+		/** @brief Items 9a/9b: how far the stir has carried the fog, CARRY_TEXELS a side over the stir's window (FogCommon.hlsli). */
+		ID3D11ShaderResourceView* GetCarrySRV() const { return carry[carryCurrent].srv.get(); }
 		ID3D11Texture2D* GetDepthTexture() const { return depth.texture.get(); }
 		ID3D11Texture2D* GetBedTexture() const { return bed.texture.get(); }  ///< For tests/FluidField
 
@@ -151,6 +155,8 @@ namespace FluidFieldSim
 		void Bed(ID3D11DeviceContext* context, const FogGround& ground);
 		void Splat(ID3D11DeviceContext* context);
 		void Drift(ID3D11DeviceContext* context, const FogLayerParams& layer);
+		void Swirl(ID3D11DeviceContext* context);
+		void Carry(ID3D11DeviceContext* context);
 		void Inputs(ID3D11DeviceContext* context, const FogLayerParams& layer);
 		void Flux(ID3D11DeviceContext* context);
 		void Depth(ID3D11DeviceContext* context);
@@ -165,11 +171,15 @@ namespace FluidFieldSim
 		Layer drift;
 		Layer bed, drawFloor, depth, velocity, column, force, contactLow, contactHigh;
 		Layer flux[2];  ///< Ping-pong; flux[0] holds the step's result
+		/** @brief Items 9a/9b (FogCommon.hlsli SWIRL_CELLS, CARRY_TEXELS); swirl[0] and pressure[0] hold each step's result. */
+		static constexpr std::uint32_t SWIRL_CELLS = 128, CARRY_TEXELS = 256, PRESSURE_ITERATIONS = 20;
+		Layer swirl[2], pressure[2], carry[2];
+		std::uint32_t carryCurrent = 0;
 		Buffer pushers, contacts;
 		std::uint32_t pusherCount = 0, contactCount = 0;
 		winrt::com_ptr<ID3D11Buffer> constants;
-		winrt::com_ptr<ID3D11SamplerState> sampler;
-		winrt::com_ptr<ID3D11ComputeShader> bedCS, splatCS, driftCS, inputsCS, fluxCS, depthCS, contactCS;
+		winrt::com_ptr<ID3D11SamplerState> sampler, wrapSampler;
+		winrt::com_ptr<ID3D11ComputeShader> bedCS, splatCS, driftCS, swirlCS, pressureCS, projectCS, carryCS, inputsCS, fluxCS, depthCS, contactCS;
 		std::int32_t prevGridMin[2]{};
 		bool seeded = false;
 	};
