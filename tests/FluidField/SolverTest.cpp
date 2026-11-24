@@ -431,6 +431,12 @@ int main(int argc, char** argv)
 		const float settled = carried();
 		pass &= Check("8. a swing carries the clumps", stirred > 2.0f && stirred <= 160.5f, std::format("longest offset {:.1f}", stirred));
 		pass &= Check("8. carried clumps settle", settled < 0.25f * stirred, std::format("{:.1f} after 10 s", settled));
+		// 9d: idle past STIR_SLEEP_SECONDS the stir sleeps with its fields zeroed; a swing wakes it at once
+		run.Step(Closed(), 450);
+		const float asleep = carried();
+		run.Step(Closed(), 30, std::span(&swing, 1));
+		const float woken = carried();
+		pass &= Check("8. the stir sleeps, a swing wakes it", asleep == 0.0f && woken > 2.0f, std::format("asleep {:.2f}, woken {:.1f}", asleep, woken));
 	}
 
 	std::printf("%s\n", pass ? "All cases passed" : "Some cases FAILED");

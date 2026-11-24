@@ -115,9 +115,8 @@ namespace FluidFieldSim
 			const UINT zero[4] = {};
 			context->ClearUnorderedAccessViewUint(force.uav.get(), zero);
 			// The stir's passes read neighbours and last step's results: none may start as garbage
-			const float none[4] = {};
-			for (auto* stirLayer : { &swirl[0], &swirl[1], &pressure[0], &pressure[1], &carry[0], &carry[1] })
-				context->ClearUnorderedAccessViewFloat(stirLayer->uav.get(), none);
+			ClearStir(context);
+			stirIdle = STIR_SLEEP_SECONDS;
 		}
 		const auto upload = [&](Buffer& a_buffer, std::span<const Mover> a_movers) {
 			const auto count = static_cast<std::uint32_t>(std::min<std::size_t>(a_movers.size(), MAX_MOVERS));
@@ -131,6 +130,20 @@ namespace FluidFieldSim
 		};
 		pusherCount = upload(pushers, movers.pushers);
 		contactCount = upload(contacts, movers.contacts);
+
+		// 9d: the stir runs while a pusher reaches its window (FogSplatCS's footprint), then until its fields have decayed
+		const std::int32_t middle = static_cast<std::int32_t>(resolution / 2) - static_cast<std::int32_t>(SWIRL_CELLS / 2);
+		const float windowLo[2] = { static_cast<float>(grid.gridMin[0] + middle) * grid.cellSize, static_cast<float>(grid.gridMin[1] + middle) * grid.cellSize };
+		const float windowSize = SWIRL_CELLS * grid.cellSize;
+		const bool touched = std::ranges::any_of(movers.pushers.first(pusherCount), [&](const Mover& m) {
+			const float reach = 2.5f * std::max(m.radius, grid.cellSize);
+			return std::max(m.from[0], m.to[0]) + reach > windowLo[0] && std::min(m.from[0], m.to[0]) - reach < windowLo[0] + windowSize &&
+			       std::max(m.from[1], m.to[1]) + reach > windowLo[1] && std::min(m.from[1], m.to[1]) - reach < windowLo[1] + windowSize;
+		});
+		const bool wasAwake = stirIdle < STIR_SLEEP_SECONDS;
+		stirIdle = touched ? 0.0f : stirIdle + grid.deltaTime;
+		if (wasAwake && stirIdle >= STIR_SLEEP_SECONDS)
+			ClearStir(context);
 
 		Constants c{};
 		c.gridMin[0] = grid.gridMin[0];
@@ -226,8 +239,17 @@ namespace FluidFieldSim
 		Dispatch(context, driftCS.get(), srvs, uavs, (DRIFT_TEXELS / 8) * (DRIFT_TEXELS / 8), 1);
 	}
 
+	void FogSolver::ClearStir(ID3D11DeviceContext* context)
+	{
+		const float none[4] = {};
+		for (auto* stirLayer : { &swirl[0], &swirl[1], &pressure[0], &pressure[1], &carry[0], &carry[1] })
+			context->ClearUnorderedAccessViewFloat(stirLayer->uav.get(), none);
+	}
+
 	void FogSolver::Swirl(ID3D11DeviceContext* context)
 	{
+		if (stirIdle >= STIR_SLEEP_SECONDS)
+			return;
 		constexpr std::uint32_t groups = (SWIRL_CELLS / 8) * (SWIRL_CELLS / 8);
 		{
 			ID3D11ShaderResourceView* srvs[] = { bed.srv.get(), swirl[0].srv.get(), force.srv.get() };
@@ -248,6 +270,8 @@ namespace FluidFieldSim
 
 	void FogSolver::Carry(ID3D11DeviceContext* context)
 	{
+		if (stirIdle >= STIR_SLEEP_SECONDS)
+			return;
 		ID3D11ShaderResourceView* srvs[] = { swirl[0].srv.get(), carry[carryCurrent].srv.get() };
 		ID3D11UnorderedAccessView* uavs[] = { carry[carryCurrent ^ 1].uav.get() };
 		Dispatch(context, carryCS.get(), srvs, uavs, (CARRY_TEXELS / 8) * (CARRY_TEXELS / 8), 1);

@@ -173,8 +173,13 @@ namespace FluidFieldSim
 		Layer flux[2];  ///< Ping-pong; flux[0] holds the step's result
 		/** @brief Items 9a/9b (FogCommon.hlsli SWIRL_CELLS, CARRY_TEXELS); swirl[0] and pressure[0] hold each step's result. */
 		static constexpr std::uint32_t SWIRL_CELLS = 128, CARRY_TEXELS = 256, PRESSURE_ITERATIONS = 20;
+		/** @brief 9d: seconds without a pusher in the stir's window after which it sleeps (both fields long decayed). */
+		static constexpr float STIR_SLEEP_SECONDS = 20.0f;
 		Layer swirl[2], pressure[2], carry[2];
 		std::uint32_t carryCurrent = 0;
+		float stirIdle = STIR_SLEEP_SECONDS;  ///< Seconds since a pusher last reached the stir's window
+		/** @brief Zeroes the stir's fields, so the draw reads no offset while it sleeps. */
+		void ClearStir(ID3D11DeviceContext* context);
 		Buffer pushers, contacts;
 		std::uint32_t pusherCount = 0, contactCount = 0;
 		winrt::com_ptr<ID3D11Buffer> constants;

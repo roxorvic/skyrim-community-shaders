@@ -672,6 +672,18 @@ closed cell (96 units), times a slow large-scale strength noise (0.4 to 1.3); Fo
 **Accept:** the drift no longer pushes fog into walls and rocks; its strength varies from area to area; same speed in the
 open as before.
 
+### 9d. The stir sleeps (added 2026-11-24, review B2)
+
+**Why:** the stir (9b) and the carry (9a) ran 23 dispatches a frame even with nothing moving near the player.
+
+**Do:** the solver keeps the seconds since a pusher last reached the stir's window (its segment, widened by FogSplatCS's
+2.5 radii). Past 20 s (the swirl has decayed by e^-12, the carry to under a quarter of a unit) it zeroes the swirl,
+pressure and carry textures once and skips Swirl, Pressure, Project and Carry; the next pusher in the window wakes it the
+same step. The draw keeps reading the (zeroed) carry texture. No new settings.
+
+**Accept:** `SolverTest` case 8 (a swing carries, settles, the stir sleeps and a swing wakes it); in game, no pop when it
+falls asleep; the four passes gone from the profiler while nothing moves nearby.
+
 ### 10. Physics clutter as movers (review missing 4)
 
 **Goal:** objects knocked or thrown (clutter, baskets, bodies in ragdoll already done) push and cut the fog.
