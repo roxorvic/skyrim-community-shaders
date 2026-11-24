@@ -46,7 +46,8 @@ cbuffer GroundFogCB : register(b0)
 	uint HasVL;           // Volumetric Lighting is on: the fog's sun takes its colour, phase and strength
 	uint HasHistory;      // Last frame's fog is valid to blend with (TEMPORAL)
 	uint LightCount;      // FogLights this frame
-	float2 HistoryPad;
+	float NoiseFlow;      // The fog's motion carries the noise this many times as fast (a tuning slider)
+	float NoiseContrast;  // Stretches the noise round its middle: clearer clumps and gaps (a tuning slider)
 };
 
 Texture2D<float> DepthTexture : register(t0);
@@ -157,8 +158,6 @@ static const float CLUMPING = 0.7;
 /** Wisps: how far over the top they stray (times the depth), and their density relative to the fog's. */
 static const float WISP_REACH = 1.0;
 static const float WISP_DENSITY = 0.35;
-/** The fog's motion carries the noise this many times as fast, so its drift reads. */
-static const float NOISE_FLOW_GAIN = 6.0;
 /** World units one bank noise tile spans; how much the banks thin and thicken the fog; their drift, world units a second. */
 static const float BANK_SPAN = 8000.0;
 static const float2 BANK_RANGE = float2(0.45, 1.3);
@@ -372,7 +371,7 @@ float2 CarriedOffset(float2 xy)
 float FlowNoise(float3 position, float2 velocity, float a_up)
 {
 	const float speed = length(velocity);
-	const float2 flow = velocity * NOISE_FLOW_GAIN * min(1.0, MAX_FLOW / max(speed * NOISE_FLOW_GAIN, 1e-3)) * FLOW_PERIOD * lerp(SHEAR.x, SHEAR.y, a_up);
+	const float2 flow = velocity * NoiseFlow * min(1.0, MAX_FLOW / max(speed * NoiseFlow, 1e-3)) * FLOW_PERIOD * lerp(SHEAR.x, SHEAR.y, a_up);
 	const float time = SharedData::Timer / FLOW_PERIOD;
 	const float phaseA = frac(time), phaseB = frac(time + 0.5);
 	const float3 span = float3(NOISE_SPAN, NOISE_SPAN, NOISE_SPAN_UP);
@@ -661,7 +660,7 @@ float FogAt(float3 position, out float shading, out float upInLayer, out float2 
 	if (depth <= 0.5 || height > depth * FLUFF_REACH)
 		return 0.0;
 	// The top: billowing more where the fog is deep, lifted where it churns
-	const float noise = FlowNoise(position + float3(CarriedOffset(position.xy), 0.0), column.yz, saturate(height / depth));
+	const float noise = saturate((FlowNoise(position + float3(CarriedOffset(position.xy), 0.0), column.yz, saturate(height / depth)) - 0.5) * NoiseContrast + 0.5);
 	const float puff = saturate(depth / MaxDepth);
 	// Under an overhang, never into its underside
 	const float top = min(depth * (1.0 + BILLOW * puff * (noise * 2.0 - 1.0) + LIFT * saturate(column.w / LIFT_SPEED)), ceiling - CEILING_MARGIN - ground);

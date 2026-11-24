@@ -64,6 +64,8 @@ struct FluidFieldGroundFog : Feature
 	/** @brief Debug: draws the interior's navmesh round the player as a wireframe (no depth test). Not saved. */
 	void DrawNavmeshOverlay();
 	bool showNavmesh = false;
+	/** @brief Tuning sliders for the clump noise (GroundFogCS NoiseFlow, NoiseContrast). Not saved. */
+	float noiseFlow = 1.0f, noiseContrast = 1.0f;
 
 	/** @brief The settings in force: indoors (in a dungeon), the interior tuning in place of the outdoor one. */
 	Settings ActiveSettings() const;
@@ -158,7 +160,8 @@ private:
 		uint32_t hasVL;           ///< Volumetric Lighting is on: the fog's sun takes its colour, phase and strength
 		uint32_t hasHistory;      ///< Last frame's fog is valid to blend with (the TEMPORAL pass)
 		uint32_t lightCount;      ///< FogLights this frame
-		float historyPad[2];
+		float noiseFlow;          ///< The fog's motion carries the noise this many times as fast
+		float noiseContrast;      ///< Stretches the noise round its middle
 	};
 	static_assert(sizeof(GroundFogConstants) == 48 + 256 * 16 + 112);
 
@@ -241,6 +244,9 @@ private:
 	float lastEye[3]{};
 	winrt::com_ptr<ID3D11ComputeShader> groundFogTemporalCS;
 	bool drawFailed = false;
+	/** @brief For the UI: why the last draw was skipped (null: drawn), the target it went to, and draws a frame. */
+	const char* drawSkipped = "not called yet";
+	uint32_t drawTarget = 0, drawFrame = 0, drawCount = 0, drawsAFrame = 0;
 	/** @brief The rays' bounds (GroundFogCS's TOP passes): the fog's highest top per 64-unit texel round the player, then
 	 * dilated into fogTop's first mip, with max mips. */
 	static constexpr uint32_t TOP_TEXELS = 512, TOP_MIPS = 7;

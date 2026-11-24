@@ -105,6 +105,10 @@ void FluidFieldGroundFog::DrawSettings()
 		tooltip(T(TKEY("samples_tooltip"), "Samples along each view ray through the fog. More: finer shadow edges and wakes, but the fog costs more, roughly in proportion."));
 		if (FluidFieldSim::LandscapeDepth::GetReach() > 0.0f)
 			ImGui::Text(T(TKEY("distant_reach_now"), "Distant fog reaches %.0f m"), DistantDistance() / 70.0f);
+		ImGui::SliderFloat(T(TKEY("debug_noise_flow"), "Noise Scroll"), &noiseFlow, 0.0f, 8.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+		tooltip(T(TKEY("debug_noise_flow_tooltip"), "Tuning, not saved. How many times the fog's own speed its clump pattern scrolls at. 0: the pattern moves only with the curls a mover leaves. It was fixed at 6."));
+		ImGui::SliderFloat(T(TKEY("debug_noise_contrast"), "Clump Contrast"), &noiseContrast, 0.5f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		tooltip(T(TKEY("debug_noise_contrast_tooltip"), "Tuning, not saved. Stretches the clump pattern round its middle. Higher: the layer breaks into clearer clumps and gaps."));
 		ImGui::Checkbox(T(TKEY("debug_navmesh"), "Show Navmesh"), &showNavmesh);
 		tooltip(T(TKEY("debug_navmesh_tooltip"), "Indoors, draws the cell's navmesh round you as lines (seen through walls): green level with your feet, blue below, yellow above. Fog lies on it."));
 		bool debugView = settings.DebugView == 1;
@@ -117,6 +121,8 @@ void FluidFieldGroundFog::DrawSettings()
 	}
 	if (IsActive())
 		ImGui::Text(T(TKEY("ground_status"), "Ground: %zu tiles queued, %u provisional, %.3f ms a frame"), ground.GetQueued(), ground.GetProvisional(), groundMs);
+	if (IsActive())
+		ImGui::Text(T(TKEY("draw_status"), "Fog draw: %s; %u a frame, into render target %u"), drawSkipped ? drawSkipped : "drawn", drawsAFrame, drawTarget);
 	if (IsActive())
 		ImGui::Text(T(TKEY("movers_status"), "Movers: %zu pushing and %zu cutting found, %zu and %zu kept, %.3f ms a frame"), airSources.GetGathered()[0], airSources.GetGathered()[1], airSources.GetPushers().size(), airSources.GetContacts().size(), moversMs);
 }
@@ -548,19 +554,24 @@ void FluidFieldGroundFog::Prepass()
 
 void FluidFieldGroundFog::DrawAfterWorld()
 {
-	if (!IsActive() || !fogReady || (Util::IsInterior() && !InDungeon()))
+	if (!IsActive())
 		return;
+	// Why nothing was drawn, for the settings UI
+	const auto skip = [&](const char* a_why) { drawSkipped = a_why; };
+	if (!fogReady || (Util::IsInterior() && !InDungeon()))
+		return skip(!fogReady ? "the fog did not step this frame" : "no fog in this interior");
 	auto* renderer = globals::game::renderer;
 	// The targets the world was just rendered into; not always kMAIN, so the fog follows whatever is bound
 	const auto& shadow = globals::game::shadowState->GetRuntimeData();
 	const auto colorIndex = static_cast<uint32_t>(shadow.renderTargets[0]);
 	const auto depthIndex = shadow.depthStencil;
+	drawTarget = colorIndex;
 	if (colorIndex >= RE::RENDER_TARGET::kTOTAL || depthIndex >= RE::RENDER_TARGET_DEPTHSTENCIL::kTOTAL)
-		return;
+		return skip("no render target or depth is bound after the world");
 	auto& main = renderer->GetRuntimeData().renderTargets[colorIndex];
 	auto& depth = renderer->GetDepthStencilData().depthStencils[depthIndex];
 	if (!main.UAV || !depth.depthSRV)
-		return;
+		return skip(!main.UAV ? "the bound render target cannot be written by a compute pass" : "the bound depth cannot be read");
 
 	// The live depth holds the water surfaces; it can only be read once it is no longer bound
 	globals::d3d::context->OMSetRenderTargets(0, nullptr, nullptr);
@@ -570,8 +581,15 @@ void FluidFieldGroundFog::DrawAfterWorld()
 		samplerDesc.AddressU = samplerDesc.AddressV = samplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
 		samplerDesc.MaxLOD = D3D11_FLOAT32_MAX;
 		if (FAILED(globals::d3d::device->CreateSamplerState(&samplerDesc, linearSampler.put())))
-			return;
+			return skip("a sampler could not be created");
 	}
+	if (drawFrame != globals::state->frameCount) {
+		drawFrame = globals::state->frameCount;
+		drawsAFrame = drawCount;
+		drawCount = 0;
+	}
+	drawCount++;
+	skip(nullptr);
 	if (settings.DebugView == 1)
 		DrawDebug(main.UAV, depth.depthSRV);
 	else
@@ -756,8 +774,11 @@ bool FluidFieldGroundFog::EnsureNoise()
 void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11UnorderedAccessView* a_main, ID3D11ShaderResourceView* a_depth)
 {
 	const auto active = ActiveSettings();
-	if (drawFailed || active.FogDensity <= 0.0f || !EnsureNoise())
+	if (drawFailed || active.FogDensity <= 0.0f || !EnsureNoise()) {
+		drawSkipped = drawFailed ? "its shaders failed to compile" : active.FogDensity <= 0.0f ? "Density is 0" :
+		                                                                                         "its noise textures could not be made";
 		return;
+	}
 	auto* context = globals::d3d::context;
 	if (!groundFogCS) {
 		groundFogCS.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\FluidField\\GroundFogCS.hlsl", {}, "cs_5_0")));
@@ -843,7 +864,8 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 		.hasVL = vlOn && !currentPlace ? 1u : 0u,
 		.hasHistory = historyValid ? 1u : 0u,
 		.lightCount = lightCount,
-		.historyPad = {}
+		.noiseFlow = noiseFlow,
+		.noiseContrast = noiseContrast
 	};
 	std::memcpy(constants.slotTiles, ground.GetSlots().data(), sizeof(constants.slotTiles));
 	if (!Upload(context, groundFogCB, constants))

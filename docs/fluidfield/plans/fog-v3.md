@@ -286,9 +286,13 @@ test spot each time.
 - **Ground logic (Victor, 2026-11-24):** indoors the navmesh puts fog in unwanted places and the build runs the whole
   outdoor pipeline to pick a floor: the indoor logic needs refining as a whole, after the hole log's result (TEMP log in
   `GroundTiles::Build`, cache version 17). Outdoors wants a logic pass too, later.
-- **Navmesh seams:** indoor tiles are handed navmesh triangles within 8 units but spread the floor over 56, so strips
-  along tile borders get no ground (Bleak Falls Barrow: 799 texels in 41 of 100 tiles). Fix proposed (copy within 56
-  units), not yet approved.
+- **Navmesh seams (fixed 2026-11-24, approved by Victor):** indoor tiles were handed navmesh triangles within 8 units
+  but spread the floor over 56, so strips along tile borders got no ground (Bleak Falls Barrow: 799 texels in 41 of 100
+  tiles). They are now handed the triangles within 56 units; cache version 18.
+- **Hole log result (2026-11-24, seven tiles of Bleak Falls Barrow, the hall's not among them; log removed):** of the
+  navmeshed texels left without ground, 2,406 had nothing drawn and 1,069 only wall-class faces (settled tiles with no
+  floor read), 1,350 had rock in place of a floor within the navmesh's reach, 2,289 a top out of reach (one sample: the
+  same rock-over-floor case after the step-edge rule cleared its flag). Both causes go into the indoor ground rework.
 - **Coexistence:** agreed change (Victor, 2026-11-12): coordinate with Exponential Height Fog (action plan items 18-23);
   back off only for GroundFog (Nexus 198571).
 
@@ -824,6 +828,20 @@ interiors, the fog as before.
 - A battle with many actors and corpses: fires near the player still clear the fog; the UI's counts show the cap at work.
 - Leaving a house with no fog after casting spells and shouting there: nothing bursts in the fog outside.
 - Cost at 64, 128 and 256 read from the UI (main thread) and the profiler's Fog Splat and Fog Contact (GPU).
+
+### 9j. Tuning sliders and a draw status (added 2026-11-24)
+
+**Why:** Victor saw little clumping with the Perlin-Worley noise ("mostly a consistent layer"), and the noise scroll
+(six times the fog's speed) likely drowns the stir's curls (review A1). With Linear Lighting off the fog did not render,
+with nothing in the log.
+
+**Do:**
+
+- Two sliders in the settings, not saved: **Noise Scroll** (0 to 8, now 1, was fixed at 6) and **Clump Contrast**
+  (stretches the noise round its middle, 1 = as before), to tune in game.
+- A status line: whether the fog was drawn, why not when it was not, how many times a frame, into which render target.
+
+**Accept:** Victor's values for both sliders become the constants; the status line names the reason in Vanilla mode.
 
 ### 10. Physics clutter as movers (review missing 4)
 
