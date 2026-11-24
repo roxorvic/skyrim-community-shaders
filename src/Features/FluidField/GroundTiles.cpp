@@ -58,7 +58,7 @@ namespace FluidFieldSim
 		constexpr float STEEP_RISE = 1.2f * GroundTiles::TEXEL;
 
 		/** @brief Bump when the build changes: older cached tiles are ignored. */
-		constexpr uint32_t CACHE_VERSION = 16;
+		constexpr uint32_t CACHE_VERSION = 18;
 		/** @brief Indoors, a mesh floor within this height of the navmesh's is ground (navmeshes float a little over the floor and
 		 * ramp over steps). */
 		constexpr float NAVMESH_REACH = 48.0f;
@@ -703,9 +703,11 @@ namespace FluidFieldSim
 			job->landscape = a_landscape.Subset(min[0], min[1], max[0], max[1]);
 			a_water.CollectPlanes(min[0], min[1], max[0], max[1], job->water);
 			meshes.Copy(min, max, job->triangles);
+			// As far out as Build spreads the navmesh floor (NAVMESH_WIDEN texels past its margin), so neighbouring tiles agree
+			constexpr float SPREAD = NAVMESH_WIDEN * TEXEL;
 			for (const auto& triangle : navmesh)
-				if (std::max({ triangle.a[0], triangle.b[0], triangle.c[0] }) >= min[0] && std::min({ triangle.a[0], triangle.b[0], triangle.c[0] }) <= max[0] &&
-					std::max({ triangle.a[1], triangle.b[1], triangle.c[1] }) >= min[1] && std::min({ triangle.a[1], triangle.b[1], triangle.c[1] }) <= max[1])
+				if (std::max({ triangle.a[0], triangle.b[0], triangle.c[0] }) >= min[0] - SPREAD && std::min({ triangle.a[0], triangle.b[0], triangle.c[0] }) <= max[0] + SPREAD &&
+					std::max({ triangle.a[1], triangle.b[1], triangle.c[1] }) >= min[1] - SPREAD && std::min({ triangle.a[1], triangle.b[1], triangle.c[1] }) <= max[1] + SPREAD)
 					job->navmesh.push_back(triangle);
 			fresh.push_back(std::move(job));
 			slot.inFlight = true;
