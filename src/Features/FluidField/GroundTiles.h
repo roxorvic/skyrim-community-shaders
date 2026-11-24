@@ -140,7 +140,8 @@ namespace FluidFieldSim
 		/** @brief A resident slot's tile as uploaded (consumers treat a slot whose tile is not the wanted one as unknown). */
 		struct SlotTile
 		{
-			int32_t x, y, valid, pad;
+			int32_t x, y, valid;
+			int32_t serial;  ///< Item 6a: the upload's, never reused, so a consumer sees any change by comparing
 		};
 
 		GroundTiles() = default;
@@ -167,6 +168,8 @@ namespace FluidFieldSim
 		 * texel t in texel t & (LAND_TEXELS - 1)); valid within LAND_REACH cells of GetLandCell(). */
 		ID3D11ShaderResourceView* GetLandSRV() const { return landSRV.get(); }
 		const int32_t* GetLandCell() const { return landCell; }
+		/** @brief Counts the land map's uploads (item 6a): a consumer sees a change by comparing. */
+		uint32_t GetLandVersion() const { return landVersion; }
 		static constexpr float LAND_TEXEL = 32.0f;
 		static constexpr uint32_t LAND_TEXELS = 1024;
 		static constexpr int32_t LAND_REACH = 2;
@@ -231,6 +234,8 @@ namespace FluidFieldSim
 		winrt::com_ptr<ID3D11ShaderResourceView> landSRV;
 		std::unordered_set<uint64_t> landFilled;  ///< Cells rasterized into the land map
 		int32_t landCell[2]{};
+		uint32_t landVersion = 0;
+		int32_t uploadSerial = 0;
 		/** @brief Rasterizes one loaded cell a frame into the land map (the middle tier). */
 		void UpdateLand(ID3D11Device* a_device, ID3D11DeviceContext* a_context, const LandscapeCache& a_landscape, const WaterSurfaces& a_water, float a_playerX, float a_playerY);
 		int32_t tileMin[2]{};

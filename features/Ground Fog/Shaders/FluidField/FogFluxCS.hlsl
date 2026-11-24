@@ -1,9 +1,10 @@
 // Ground fog v3 (D194), pass 2, per level: each outflow speeds up by the fall of the fog's surface to the level it flows
-// into (Target, D195). Nothing flows into a rock from ground no higher than its top (across a rock, only level or down),
+// into (Target, D195; baked by FogTargetsCS, 6a). Nothing flows into a rock from ground no higher than its top (across a rock, only level or down),
 // across the grid's edge or into a closed level. Outflows are scaled so a level never sends more than it holds: depth
 // stays positive and fog is conserved.
 
 #define FOG_BEDS t0
+#define FOG_TARGETS t3
 #include "FluidField/FogCommon.hlsli"
 
 Texture2DArray<float> DepthIn : register(t1);
@@ -29,7 +30,7 @@ static const float WIND_HEAD = 0.2;
 	float outflow[4] = { old.x, old.y, old.z, old.w };
 	[unroll] for (int d = 0; d < 4; d++)
 	{
-		const int target = Target(cell, level, DIRECTIONS[d]);
+		const int target = BakedTarget(cell, level, d);
 		bool open = target >= 0;
 		float fall = 0.0;
 		if (open) {

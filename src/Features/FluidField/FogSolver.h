@@ -19,8 +19,9 @@ namespace FluidFieldSim
 		ID3D11ShaderResourceView* tiles = nullptr;  ///< Top height, flags, lower height, flags per 8-unit texel, toroidal
 		ID3D11ShaderResourceView* land = nullptr;   ///< GroundTiles::GetLandSRV, where no tile is resident; may be null
 		std::int32_t tileMin[2]{};
-		std::array<std::int32_t, 256 * 4> slots{};  ///< Per resident slot (16 a side): tile x, y, valid, pad
+		std::array<std::int32_t, 256 * 4> slots{};  ///< Per resident slot (16 a side): tile x, y, valid, upload serial
 		std::int32_t landCell[2]{};                 ///< GroundTiles::GetLandCell
+		std::uint32_t landVersion = 0;              ///< GroundTiles::GetLandVersion
 	};
 
 	/** @brief The layer's look and behaviour for a step. */
@@ -54,7 +55,7 @@ namespace FluidFieldSim
 
 	/**
 	 * @brief D194: heavy fog on a toroidal grid round the player, moved by a virtual-pipe model (FogCommon.hlsli); D195: up
-	 * to two levels a cell. Each step: beds from the ground, movers splatted, inputs (seeding, sources, evaporation, pushes,
+	 * to two levels a cell. Each step: beds and flow targets where the ground changed, movers splatted, inputs (seeding, sources, evaporation, pushes,
 	 * cuts, confinement), flux, depth, and the contact map. Owns its GPU resources.
 	 */
 	class FogSolver
@@ -70,7 +71,7 @@ namespace FluidFieldSim
 		void ReleaseShaders();
 		void ReleaseResources();
 		bool HasResources() const { return resolution != 0; }
-		bool HasShaders() const { return bedCS && splatCS && driftCS && swirlCS && pressureCS && projectCS && carryCS && inputsCS && fluxCS && depthCS && contactCS; }
+		bool HasShaders() const { return bedCS && targetsCS && splatCS && driftCS && swirlCS && pressureCS && projectCS && carryCS && inputsCS && fluxCS && depthCS && contactCS; }
 		std::uint32_t GetResolution() const { return resolution; }
 
 		/** @brief The next step seeds every cell with the settled field. */
@@ -85,6 +86,7 @@ namespace FluidFieldSim
 		{
 			BeginStep(context, grid, layer, ground, movers);
 			wrap("Fog Bed", [&] { Bed(context, ground); });
+			wrap("Fog Targets", [&] { Targets(context); });
 			wrap("Fog Splat", [&] { Splat(context); });
 			wrap("Fog Drift", [&] { Drift(context, grid, layer); });
 			wrap("Fog Swirl", [&] { Swirl(context); });
@@ -112,7 +114,9 @@ namespace FluidFieldSim
 		/** @brief Items 9a/9b: how far the stir has carried the fog, CARRY_TEXELS a side over the stir's window (FogCommon.hlsli). */
 		ID3D11ShaderResourceView* GetCarrySRV() const { return carry[carryCurrent].srv.get(); }
 		ID3D11Texture2D* GetDepthTexture() const { return depth.texture.get(); }
-		ID3D11Texture2D* GetBedTexture() const { return bed.texture.get(); }  ///< For tests/FluidField
+		ID3D11Texture2D* GetBedTexture() const { return bed.texture.get(); }              ///< For tests/FluidField
+		ID3D11Texture2D* GetDrawFloorTexture() const { return drawFloor.texture.get(); }  ///< For tests/FluidField
+		ID3D11Texture2D* GetTargetsTexture() const { return targets.texture.get(); }      ///< For tests/FluidField
 
 	private:
 		struct Layer
@@ -133,7 +137,8 @@ namespace FluidFieldSim
 			std::int32_t prevGridMin[2];
 			float cellSize, deltaTime;
 			std::uint32_t resolution;
-			float gravity, groundThickness, poolDepth, sourceRate, evaporateRate, fluxDamping, confinement, hollowGain, pad0;
+			float gravity, groundThickness, poolDepth, sourceRate, evaporateRate, fluxDamping, confinement, hollowGain;
+			std::uint32_t bedAll;
 			std::int32_t slots[256 * 4];
 			std::int32_t tileMin[2];
 			std::int32_t landCell[2];
@@ -153,6 +158,7 @@ namespace FluidFieldSim
 		static Buffer CreateMoverBuffer(ID3D11Device* device, const NameFn& name, const char* label);
 		void BeginStep(ID3D11DeviceContext* context, const StepParams& grid, const FogLayerParams& layer, const FogGround& ground, const FogMovers& movers);
 		void Bed(ID3D11DeviceContext* context, const FogGround& ground);
+		void Targets(ID3D11DeviceContext* context);
 		void Splat(ID3D11DeviceContext* context);
 		void Drift(ID3D11DeviceContext* context, const StepParams& grid, const FogLayerParams& layer);
 		void Swirl(ID3D11DeviceContext* context);
@@ -174,6 +180,14 @@ namespace FluidFieldSim
 		std::int32_t driftMin[2]{};
 		std::uint32_t driftAge = DRIFT_INTERVAL;
 		Layer bed, drawFloor, depth, velocity, column, force, contactLow, contactHigh;
+		/** @brief Item 6a: per cell, the level each level flows into per direction (FogTargetsCS), two bits apiece. */
+		Layer targets;
+		/** @brief Item 6a: the ground last step's beds were built from; a change rebuilds the cells it touches. */
+		std::array<std::int32_t, 256 * 4> lastSlots{};
+		std::int32_t lastTileMin[2]{}, lastLandCell[2]{};
+		std::uint32_t lastLandVersion = 0;
+		ID3D11ShaderResourceView* lastLand = nullptr;
+		float lastCellSize = 0.0f;
 		Layer flux[2];  ///< Ping-pong; flux[0] holds the step's result
 		/** @brief Items 9a/9b (FogCommon.hlsli SWIRL_CELLS, CARRY_TEXELS); swirl[0] and pressure[0] hold each step's result. */
 		static constexpr std::uint32_t SWIRL_CELLS = 128, CARRY_TEXELS = 256, PRESSURE_ITERATIONS = 20;
@@ -188,7 +202,7 @@ namespace FluidFieldSim
 		std::uint32_t pusherCount = 0, contactCount = 0;
 		winrt::com_ptr<ID3D11Buffer> constants;
 		winrt::com_ptr<ID3D11SamplerState> sampler, wrapSampler;
-		winrt::com_ptr<ID3D11ComputeShader> bedCS, splatCS, driftCS, swirlCS, pressureCS, projectCS, carryCS, inputsCS, fluxCS, depthCS, contactCS;
+		winrt::com_ptr<ID3D11ComputeShader> bedCS, targetsCS, splatCS, driftCS, swirlCS, pressureCS, projectCS, carryCS, inputsCS, fluxCS, depthCS, contactCS;
 		std::int32_t prevGridMin[2]{};
 		bool seeded = false;
 	};

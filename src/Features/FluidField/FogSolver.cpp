@@ -51,6 +51,7 @@ namespace FluidFieldSim
 		carry[0] = CreateLayer(device, CARRY_TEXELS, 1, DXGI_FORMAT_R16G16_FLOAT, name, "Carry A");
 		carry[1] = CreateLayer(device, CARRY_TEXELS, 1, DXGI_FORMAT_R16G16_FLOAT, name, "Carry B");
 		drawFloor = CreateLayer(device, a_resolution, LEVELS, DXGI_FORMAT_R32G32_FLOAT, name, "Draw Floor");
+		targets = CreateLayer(device, a_resolution, 1, DXGI_FORMAT_R16_UINT, name, "Targets");
 		depth = CreateLayer(device, a_resolution, LEVELS, DXGI_FORMAT_R32_FLOAT, name, "Depth");
 		velocity = CreateLayer(device, a_resolution, LEVELS, DXGI_FORMAT_R16G16_FLOAT, name, "Velocity");
 		column = CreateLayer(device, a_resolution, LEVELS, DXGI_FORMAT_R16G16B16A16_FLOAT, name, "Column");
@@ -77,6 +78,7 @@ namespace FluidFieldSim
 	bool FogSolver::CompileShaders(const CompileFn& compile)
 	{
 		bedCS.attach(compile(L"FogBedCS.hlsl"));
+		targetsCS.attach(compile(L"FogTargetsCS.hlsl"));
 		splatCS.attach(compile(L"FogSplatCS.hlsl"));
 		driftCS.attach(compile(L"FogDriftCS.hlsl"));
 		swirlCS.attach(compile(L"FogSwirlCS.hlsl"));
@@ -95,12 +97,12 @@ namespace FluidFieldSim
 
 	void FogSolver::ReleaseShaders()
 	{
-		bedCS = splatCS = driftCS = swirlCS = pressureCS = projectCS = carryCS = inputsCS = fluxCS = depthCS = contactCS = nullptr;
+		bedCS = targetsCS = splatCS = driftCS = swirlCS = pressureCS = projectCS = carryCS = inputsCS = fluxCS = depthCS = contactCS = nullptr;
 	}
 
 	void FogSolver::ReleaseResources()
 	{
-		bed = drift = drawFloor = depth = velocity = column = force = contactLow = contactHigh = flux[0] = flux[1] = {};
+		bed = drift = drawFloor = targets = depth = velocity = column = force = contactLow = contactHigh = flux[0] = flux[1] = {};
 		swirl[0] = swirl[1] = pressure[0] = pressure[1] = carry[0] = carry[1] = {};
 		pushers = contacts = {};
 		constants = nullptr;
@@ -172,6 +174,19 @@ namespace FluidFieldSim
 		std::memcpy(c.eye, layer.eye, sizeof(c.eye));
 		c.hasOcclusion = layer.occlusion ? 1 : 0;
 		std::memcpy(c.slots, ground.slots.data(), sizeof(c.slots));
+		// 6a: w flags a slot changed since last step (an upload, a reassignment); the beds over it are rebuilt
+		for (std::size_t i = 0; i < 256; i++)
+			c.slots[i * 4 + 3] = std::equal(&ground.slots[i * 4], &ground.slots[i * 4 + 4], &lastSlots[i * 4]) ? 0 : 1;
+		c.bedAll = !seeded || grid.cellSize != lastCellSize || ground.tileMin[0] != lastTileMin[0] || ground.tileMin[1] != lastTileMin[1] ||
+		                   ground.landCell[0] != lastLandCell[0] || ground.landCell[1] != lastLandCell[1] || ground.landVersion != lastLandVersion || ground.land != lastLand ?
+		               1u :
+		               0u;
+		lastSlots = ground.slots;
+		std::copy_n(ground.tileMin, 2, lastTileMin);
+		std::copy_n(ground.landCell, 2, lastLandCell);
+		lastLandVersion = ground.landVersion;
+		lastLand = ground.land;
+		lastCellSize = grid.cellSize;
 		c.tileMin[0] = ground.tileMin[0];
 		c.tileMin[1] = ground.tileMin[1];
 		c.landCell[0] = ground.landCell[0];
@@ -220,6 +235,13 @@ namespace FluidFieldSim
 		ID3D11ShaderResourceView* srvs[] = { ground.tiles, ground.land };
 		ID3D11UnorderedAccessView* uavs[] = { bed.uav.get(), drawFloor.uav.get() };
 		Dispatch(context, bedCS.get(), srvs, uavs, 0, 1);
+	}
+
+	void FogSolver::Targets(ID3D11DeviceContext* context)
+	{
+		ID3D11ShaderResourceView* srvs[] = { bed.srv.get() };
+		ID3D11UnorderedAccessView* uavs[] = { targets.uav.get() };
+		Dispatch(context, targetsCS.get(), srvs, uavs, 0, 1);
 	}
 
 	void FogSolver::Splat(ID3D11DeviceContext* context)
@@ -295,14 +317,14 @@ namespace FluidFieldSim
 
 	void FogSolver::Flux(ID3D11DeviceContext* context)
 	{
-		ID3D11ShaderResourceView* srvs[] = { bed.srv.get(), depth.srv.get(), flux[1].srv.get() };
+		ID3D11ShaderResourceView* srvs[] = { bed.srv.get(), depth.srv.get(), flux[1].srv.get(), targets.srv.get() };
 		ID3D11UnorderedAccessView* uavs[] = { flux[0].uav.get() };
 		Dispatch(context, fluxCS.get(), srvs, uavs, 0, LEVELS);
 	}
 
 	void FogSolver::Depth(ID3D11DeviceContext* context)
 	{
-		ID3D11ShaderResourceView* srvs[] = { flux[0].srv.get(), bed.srv.get() };
+		ID3D11ShaderResourceView* srvs[] = { flux[0].srv.get(), bed.srv.get(), targets.srv.get() };
 		ID3D11UnorderedAccessView* uavs[] = { depth.uav.get(), velocity.uav.get(), column.uav.get() };
 		Dispatch(context, depthCS.get(), srvs, uavs, 0, LEVELS);
 	}

@@ -1,7 +1,8 @@
-// Ground fog v3 (D194), pass 3, per level: depth takes in the flux its neighbours' levels send to it (Target, D195) and
+// Ground fog v3 (D194), pass 3, per level: depth takes in the flux its neighbours' levels send to it (Target, D195; baked, 6a) and
 // gives its own; velocity from the flux through its faces; the column the draw reads: depth, velocity and churn.
 
 #define FOG_BEDS t1
+#define FOG_TARGETS t2
 #include "FluidField/FogCommon.hlsli"
 
 Texture2DArray<float4> Flux : register(t0);
@@ -19,7 +20,7 @@ float Inflow(int2 cell, uint level, int d)
 	float sum = 0.0;
 	[unroll] for (uint m = 0; m < 2; m++)
 	{
-		if (Target(other, m, DIRECTIONS[back]) != int(level))
+		if (BakedTarget(other, m, back) != int(level))
 			continue;
 		const float4 flux = Flux[uint3(TexelOf(other), m)];
 		sum += back == 0 ? flux.x : back == 1 ? flux.y :

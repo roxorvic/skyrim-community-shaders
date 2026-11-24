@@ -648,6 +648,29 @@ frames, or derive it from the existing noise textures. Inputs reads it bilinearl
 Fog Depth 0.087 to 0.055 ms at Riverwood. The indirect level-1 dispatch is not done: deviation, revisit in the performance
 pass if the numbers ask for it.
 
+### 6a. The bed only where the ground changed; flow targets baked (added 2026-11-24, review B1)
+
+**Why:** FogBedCS rebuilt every cell's two beds from the ground tiles every step, and FogFluxCS and FogDepthCS called
+`Target` for every face every step (about 36 bed reads a cell and level), though all of it is static until the ground
+changes.
+
+**Do:**
+
+- GroundTiles stamps each upload into its slot's spare field (`SlotTile::pad`, a serial that only grows) and counts its
+  land map's uploads. The solver compares the slots with last step's: FogCB's `SlotTiles.w` is 1 for a slot that changed
+  since (an upload, a reassignment), and `BedAll` is set after a reset or when the cell size, the tile window, the land
+  map, its centre cell or its presence changed.
+- FogBedCS recomputes a cell only when it is new to the grid (outside last step's window), a ground tile under it is
+  flagged, or `BedAll`. The bed and DrawFloor textures are toroidal by world cell, so the others keep their values.
+- A new pass after it, FogTargetsCS, bakes the eight face targets (two levels by four directions, each none, 0 or 1, two
+  bits apiece) into a 16-bit texture, for changed cells, their neighbours (a target depends on both) and the grid's edge
+  cells (their neighbour went out of the grid). Not into the bed's fourth channel: a pass cannot read the beds round a
+  cell from the texture it writes (no typed float4 UAV loads in cs_5_0). FogFluxCS and FogDepthCS read the baked targets.
+- A tile uploaded this frame gives its new bed and targets the same step.
+
+**Accept:** bit-identical sim (the same depths in every `SolverTest` case); a new case: after a scroll and after a tile
+change, the incremental beds, DrawFloor and targets equal a full recompute. Fog Bed's time near zero standing still.
+
 ### 7. Cache bones per actor (CPU optimisation 8)
 
 **Problem:** `AirSources` looks bones up by name (`GetObjectByName`) every frame for every nearby actor. The creature-leg

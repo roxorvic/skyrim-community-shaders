@@ -474,6 +474,7 @@ namespace FluidFieldSim
 					const auto left = static_cast<UINT>((cx * PER_CELL) & (LAND_TEXELS - 1)), top = static_cast<UINT>((cy * PER_CELL) & (LAND_TEXELS - 1));
 					const D3D11_BOX box{ .left = left, .top = top, .front = 0, .right = left + PER_CELL, .bottom = top + PER_CELL, .back = 1 };
 					a_context->UpdateSubresource(landTexture.get(), 0, &box, texels.data(), PER_CELL * 2 * sizeof(float), 0);
+					landVersion++;
 					return;
 				}
 			}
@@ -655,7 +656,7 @@ namespace FluidFieldSim
 			const auto maxX = static_cast<UINT>((result.x & (SLOTS - 1)) * MAX_PER_TILE), maxY = static_cast<UINT>((result.y & (SLOTS - 1)) * MAX_PER_TILE);
 			const D3D11_BOX maxBox{ .left = maxX, .top = maxY, .front = 0, .right = maxX + MAX_PER_TILE, .bottom = maxY + MAX_PER_TILE, .back = 1 };
 			a_context->UpdateSubresource(maxTexture.get(), 0, &maxBox, highest.data(), MAX_PER_TILE * sizeof(float), 0);
-			slots[slot - state.data()] = { result.x, result.y, 1, 0 };
+			slots[slot - state.data()] = { result.x, result.y, 1, ++uploadSerial };
 			slot->built = true;
 			slot->final = result.settled;
 			if (result.settled)

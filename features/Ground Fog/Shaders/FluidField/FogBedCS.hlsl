@@ -1,7 +1,8 @@
 // Ground fog v3 (D194): each cell's two beds from the ground tiles' 8-unit texels under it. The top: their highest surface
 // (a step crossing the cell stays sharp), rock if that is a rock's top. D195, the lower level: the highest of their floors
 // under overhangs and of their tops a level below the cell's top (a ledge's foot), closed where there is none. Each with
-// the share of it fog may form on. Where no tile is resident, the loaded landscape (top only).
+// the share of it fog may form on. Where no tile is resident, the loaded landscape (top only). 6a: only cells whose ground
+// changed (BedChanged).
 
 #include "FluidField/FogCommon.hlsli"
 #include "FluidField/LandMap.hlsli"
@@ -33,8 +34,11 @@ float4 MakeBed(float height, uint flags, float count, float forming, float water
 	if (any(id.xy >= Resolution))
 		return;
 	const int2 cell = CellOf(id.xy);
-	const float2 lo = float2(cell) * CellSize, hi = lo + CellSize - 0.01;
-	const int2 t0 = int2(floor(lo / TILE_TEXEL)), t1 = int2(floor(hi / TILE_TEXEL));
+	// 6a: the textures are toroidal by world cell, so an unchanged cell keeps last step's
+	if (!BedChanged(cell))
+		return;
+	int2 t0, t1;
+	BedTexels(cell, t0, t1);
 
 	// The top first; then the floors a level under it
 	float top = -1e30;

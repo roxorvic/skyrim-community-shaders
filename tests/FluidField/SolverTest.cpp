@@ -3,7 +3,8 @@
 // Runs the real FogSolver and its HLSL on a WARP (software) D3D11 device over made-up ground and checks the layer's rules
 // (fog-v3.md): fog is conserved, a bowl fills level up to Pool Depth, fog spills off a ledge but never climbs onto it,
 // rocks take fog only from higher ground, a push conserves fog, fog under an overhang lies apart from the fog on it, and
-// where no tile is resident the bed is the loaded landscape.
+// where no tile is resident the bed is the loaded landscape, the stir carries and sleeps, and beds rebuilt only where the
+// ground changed equal a full rebuild.
 //
 // Exit code 0 = every case passed, 1 = a case failed, 2 = setup failure.
 
@@ -437,6 +438,86 @@ int main(int argc, char** argv)
 		run.Step(Closed(), 30, std::span(&swing, 1));
 		const float woken = carried();
 		pass &= Check("8. the stir sleeps, a swing wakes it", asleep == 0.0f && woken > 2.0f, std::format("asleep {:.2f}, woken {:.1f}", asleep, woken));
+	}
+
+	// 9. 6a: beds, draw floors and flow targets rebuilt only where the ground changed equal a full rebuild, after a scroll
+	//    and after a tile upload
+	{
+		FogSolver reference;
+		try {
+			reference.CreateResources(gpu.device.get(), N, nullptr);
+		} catch (const winrt::hresult_error&) {
+			return 2;
+		}
+		if (!reference.CompileShaders([&](const wchar_t* name) { return CompileShader(gpu.device.get(), roots, name); }))
+			return 2;
+		// Terraces a level apart, rock blocks and an overhang band: every kind of target
+		const auto terraces = [](float x, float y) {
+			const int step = (static_cast<int>(x / 40.0f) + static_cast<int>(y / 56.0f)) % 3;
+			const bool rock = static_cast<int>(x / 72.0f) % 5 == 2 && static_cast<int>(y / 72.0f) % 4 == 1;
+			return std::pair{ step * 30.0f + (rock ? 40.0f : 0.0f), rock ? std::uint32_t{ ROCK } : std::uint32_t{ MAY_FORM } };
+		};
+		const auto band = [](float, float y) { return y > 300.0f && y < 420.0f ? std::pair{ -60.0f, std::uint32_t{ MAY_FORM } } : std::pair{ -1.0e7f, std::uint32_t{ 0 } }; };
+		Run run(gpu, solver, terraces, band);
+		// Every texel and slice of two textures of the same layout
+		const auto same = [&](ID3D11Texture2D* a_texture, ID3D11Texture2D* a_other, std::uint32_t a_bytes) {
+			std::vector<std::uint8_t> sides[2];
+			ID3D11Texture2D* textures[2] = { a_texture, a_other };
+			for (int k = 0; k < 2; k++) {
+				D3D11_TEXTURE2D_DESC desc{};
+				textures[k]->GetDesc(&desc);
+				desc.Usage = D3D11_USAGE_STAGING;
+				desc.BindFlags = 0;
+				desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+				winrt::com_ptr<ID3D11Texture2D> staging;
+				winrt::check_hresult(gpu.device->CreateTexture2D(&desc, nullptr, staging.put()));
+				gpu.context->CopyResource(staging.get(), textures[k]);
+				for (std::uint32_t slice = 0; slice < desc.ArraySize; slice++) {
+					D3D11_MAPPED_SUBRESOURCE mapped{};
+					winrt::check_hresult(gpu.context->Map(staging.get(), slice, D3D11_MAP_READ, 0, &mapped));
+					for (std::uint32_t y = 0; y < desc.Height; y++) {
+						const auto* row = static_cast<const std::uint8_t*>(mapped.pData) + y * mapped.RowPitch;
+						sides[k].insert(sides[k].end(), row, row + desc.Width * a_bytes);
+					}
+					gpu.context->Unmap(staging.get(), slice);
+				}
+			}
+			return sides[0] == sides[1];
+		};
+		const auto matches = [&] {
+			return same(solver.GetBedTexture(), reference.GetBedTexture(), 16) && same(solver.GetDrawFloorTexture(), reference.GetDrawFloorTexture(), 8) &&
+			       same(solver.GetTargetsTexture(), reference.GetTargetsTexture(), 2);
+		};
+		const auto step = [&](FogSolver& a_solver, std::int32_t a_x, std::int32_t a_y) {
+			a_solver.Step(gpu.context.get(), StepParams{ .gridMin = { a_x, a_y }, .cellSize = CELL, .deltaTime = DT }, Closed(), run.ground);
+		};
+		step(solver, 0, 0);
+		step(solver, 5, 3);
+		reference.Reset();
+		step(reference, 5, 3);
+		const bool scrolled = matches();
+		// Tile (0, 0) uploads again, raised in a disc: its slot's serial moves on
+		std::vector<float> texels(128 * 128 * 4);
+		for (int y = 0; y < 128; y++)
+			for (int x = 0; x < 128; x++) {
+				const float wx = (x + 0.5f) * 8.0f, wy = (y + 0.5f) * 8.0f;
+				const auto [height, flags] = terraces(wx, wy);
+				const auto [lower, lowerFlags] = band(wx, wy);
+				float* texel = &texels[(static_cast<std::size_t>(y) * 128 + x) * 4];
+				texel[0] = height + (std::hypot(wx - 500.0f, wy - 600.0f) < 200.0f ? 50.0f : 0.0f);
+				texel[1] = static_cast<float>(flags);
+				texel[2] = lower;
+				texel[3] = static_cast<float>(lowerFlags);
+			}
+		const D3D11_BOX box{ .left = 0, .top = 0, .front = 0, .right = 128, .bottom = 128, .back = 1 };
+		gpu.context->UpdateSubresource(run.tiles.get(), 0, &box, texels.data(), 128 * 4 * sizeof(float), 0);
+		run.ground.slots[3]++;
+		step(solver, 5, 3);
+		const bool stale = matches();
+		reference.Reset();
+		step(reference, 5, 3);
+		const bool uploaded = matches();
+		pass &= Check("9. incremental beds equal a full rebuild", scrolled && uploaded && !stale, std::format("after a scroll {}, after an upload {}", scrolled ? "equal" : "DIFFER", uploaded ? "equal" : "DIFFER"));
 	}
 
 	std::printf("%s\n", pass ? "All cases passed" : "Some cases FAILED");

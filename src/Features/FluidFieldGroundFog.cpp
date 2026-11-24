@@ -433,6 +433,7 @@ FluidFieldSim::FogGround FluidFieldGroundFog::MakeGround() const
 	std::memcpy(out.slots.data(), ground.GetSlots().data(), sizeof(out.slots));
 	out.landCell[0] = ground.GetLandCell()[0];
 	out.landCell[1] = ground.GetLandCell()[1];
+	out.landVersion = ground.GetLandVersion();
 	return out;
 }
 

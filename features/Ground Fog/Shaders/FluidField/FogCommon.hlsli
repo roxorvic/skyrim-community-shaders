@@ -18,8 +18,8 @@ cbuffer FogCB : register(b0)
 	float FluxDamping;    // Per second
 	float Confinement;    // Vorticity confinement strength
 	float HollowGain;     // Settled depth added per unit of hollowness
-	float Pad0;
-	int4 SlotTiles[256];  // Ground tiles: per resident slot, xy the tile there, z 1 once valid
+	uint BedAll;          // 6a: every cell's bed is rebuilt (a reset, another cell size, tile window or land map)
+	int4 SlotTiles[256];  // Ground tiles: per resident slot, xy the tile there, z 1 once valid, w 1 if changed since last step
 	int2 TileMin;
 	int2 LandCell;  // The land map's centre cell (LandMap.hlsli)
 	uint HasLand;
@@ -92,6 +92,32 @@ bool InGrid(int2 cell)
 	return all(cell >= GridMin) && all(cell < GridMin + int(Resolution));
 }
 
+/** The ground texels a cell's bed is built from (FogBedCS), inclusive. */
+void BedTexels(int2 cell, out int2 t0, out int2 t1)
+{
+	const float2 lo = float2(cell) * CellSize, hi = lo + CellSize - 0.01;
+	t0 = int2(floor(lo / TILE_TEXEL));
+	t1 = int2(floor(hi / TILE_TEXEL));
+}
+
+/** 6a: whether a cell's bed must be rebuilt this step: new to the grid, or a ground tile under it changed. */
+bool BedChanged(int2 cell)
+{
+	if (BedAll != 0 || any(cell < PrevGridMin) || any(cell >= PrevGridMin + int(Resolution)))
+		return true;
+	int2 t0, t1;
+	BedTexels(cell, t0, t1);
+	[loop] for (int y = t0.y >> 7; y <= t1.y >> 7; y++)
+	{
+		[loop] for (int x = t0.x >> 7; x <= t1.x >> 7; x++)
+		{
+			if (SlotTiles[(y & (TILE_SLOTS - 1)) * TILE_SLOTS + (x & (TILE_SLOTS - 1))].w != 0)
+				return true;
+		}
+	}
+	return false;
+}
+
 /** Outflow directions, as Flux's channels: east, west, north, south. */
 static const int2 DIRECTIONS[4] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1) };
 
@@ -147,5 +173,15 @@ int Target(int2 cell, uint level, int2 direction)
 		}
 	}
 	return best >= 0 ? best : lowest;
+}
+#endif
+
+#ifdef FOG_TARGETS
+Texture2D<uint> Targets : register(FOG_TARGETS);  // 6a: Target per level and direction, baked by FogTargetsCS
+
+/** Target(cell, level, DIRECTIONS[d]), as FogTargetsCS baked it. */
+int BakedTarget(int2 cell, uint level, uint d)
+{
+	return int((Targets[TexelOf(cell)] >> (level * 8 + d * 2)) & 3) - 1;
 }
 #endif
