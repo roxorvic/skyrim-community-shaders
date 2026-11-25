@@ -110,10 +110,11 @@ static const float PHASE_BACK_SHARE = 0.3;
 /** Light at the bottom of the layer (darker, cooler) and at its top, as a share of the sky light: light scatters in from above. */
 static const float3 BOTTOM_LIGHT = float3(0.78, 0.78, 0.8);
 static const float3 TOP_LIGHT = float3(1.1, 1.1, 1.1);
-/** Fog scatters light many times, washing the sky's colour toward white: the share of the sky's colour kept, and the sun's
- * share scattered in from every direction (not by the phase, not shadowed). */
-static const float SKY_SATURATION = 0.3;
+/** The share of the ambient's colour kept, and the sun's share scattered in from every direction (not by the phase, not
+ * shadowed). 4t: indoors the ambient's level over the fixed albedo (barrow fog was 0.19x the ground, captures 102234). */
+static const float SKY_SATURATION = 0.6;
 static const float SUN_MULTIPLE = 0.06;
+static const float SKY_LEVEL = 1.5;
 /** 4l: Light Limit Fix's lights per cell: their strength in the fog, over LLF's own attenuation (untuned). */
 static const float CELL_LIGHT_STRENGTH = 0.5;
 /** 4s: Screen Space GI's bounce (untuned). The floor fills half the sphere round fog over it, and the sky term's scale
@@ -145,6 +146,8 @@ static const float TOP_DENSITY = 0.45;
 static const float TOP_SOFTNESS = 0.8;
 /** How strongly fog above a point shades it from the sky. */
 static const float SELF_SHADING = 1.65;
+/** 4t: the share of that shade multiple scattering keeps however deep the fog (local lights; the ambient indoors). */
+static const float SKY_SHADE_FLOOR = 0.45;
 /** The sun's self-shadow: the fog between a point and the sun, along the sun's slant (its height in the sky, at least this). */
 static const float SUN_SELF_SHADING = 1.1;
 static const float LOWEST_SUN = 0.35;
@@ -855,9 +858,12 @@ float4 MarchHalf(float3 camera, float3 direction, float from, float to, uint cou
 		// Self-shadow: the sky dimmed by the fog straight above, the sun by the fog toward it along its slant
 		const float above = Density * shading;
 		const float sunShade = exp(-SUN_SELF_SHADING * above / max(SharedData::DirLightDirection.z, LOWEST_SUN));
-		const float skyShade = exp(-SELF_SHADING * above);
-		// 4l: Light Limit Fix's lights per cell, as the sun and sky (0 unless ReadsCellLight)
-		const float3 light = a_sun * visibility.x * sunShade + a_sky * visibility.y * skyShade * lerp(1.0 - SHADOW_SKY, 1.0, visibility.x) * lerp(BOTTOM_LIGHT, TOP_LIGHT, upInLayer) + Albedo * local;
+		const float shade = exp(-SELF_SHADING * above);
+		const float localShade = lerp(SKY_SHADE_FLOOR, 1.0, shade);
+		// 4t: outdoors unlit fog already sits ~2.7x over the ground (frame 84688): its ambient gets no floor there
+		const float skyShade = SharedData::InInterior ? localShade : shade;
+		// 4l: Light Limit Fix's lights per cell and 4s's bounce, shaded as the sky (0 unless ReadsCellLight)
+		const float3 light = a_sun * visibility.x * sunShade + a_sky * visibility.y * skyShade * lerp(1.0 - SHADOW_SKY, 1.0, visibility.x) * lerp(BOTTOM_LIGHT, TOP_LIGHT, upInLayer) + Albedo * local * localShade * lerp(BOTTOM_LIGHT, TOP_LIGHT, upInLayer);
 		const float3 scattered = (1.0 - stepTransmittance) * light;
 		const float4 here = float4(positionCR, 1.0) * (1.0 - stepTransmittance);
 		// Marching back to front, each step sits in front of everything marched so far
@@ -924,7 +930,8 @@ float4 FogOverRay(float depth, float2 uv, float2 pixel, out float o_fogDistance)
 	}
 	const float3 sunLight = Albedo * sunColour * phase * sunShare;
 	const float3 sky = Color::Ambient(max(float3(SharedData::AmbientSHR.x, SharedData::AmbientSHG.x, SharedData::AmbientSHB.x), 0.0) * 0.886);
-	const float3 skyLight = Albedo * (lerp(Color::RGBToLuminance(sky).xxx, sky, SKY_SATURATION) + sunColour * SUN_MULTIPLE);
+	// 4t: the ambient over the albedo's luma, so a place's tint does not cancel the ambient's hue
+	const float3 skyLight = Albedo * sunColour * SUN_MULTIPLE + (SharedData::InInterior ? SKY_LEVEL : 1.0) * Color::RGBToLuminance(Albedo) * lerp(Color::RGBToLuminance(sky).xxx, sky, SKY_SATURATION);
 	const float3 light = sunLight + skyLight;
 
 	// The LOD fog behind the simulated fog

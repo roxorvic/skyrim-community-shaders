@@ -164,7 +164,6 @@ resting-pattern hash per sample, and the 2D wisps and billows.
 
 - Enabled.
 - Density.
-- Brightness / Albedo.
 - Ground Thickness (20).
 - Pool Depth (40).
 - Ease In (s).
@@ -862,6 +861,80 @@ bounce is), it becomes the constant and the controls go.
 **Accept:** fxc on every GroundFogCS variant, DLL build, solver test; in game the status line names the bounce's state
 and the slider visibly scales it.
 
+### 4t. Unlit fog lit like the scene; no Brightness setting (added 2026-11-24, Victor)
+
+**Why:** Victor: the Brightness sliders (outdoors and indoors) go; Density stays. Fog the sun and local lights miss went
+grey and dark, and raising Brightness made it a flat pale grey that clashed with the scene. Captures 102234 (build
+deb9a86fd, barrow, Density 0.096), thick fog (opacity over 0.7) per unit opacity over the ground under it: the stream,
+all ambient, 0.19 at the fixed albedo (0.15); the hall, 97% local lights, 2.09. Causes: the ambient's self-shading has
+no floor, so thick fog keeps 8-9% of `Albedo x sky` (real fog scatters many times); the local lights are added
+unshaded (`+ Albedo * local`); `SKY_SATURATION` keeps 30% of the ambient's colour and the barrow tint (0.85, 0.9, 1.0)
+cancels the rest (ambient 43 deg sat 0.61, fog 174 deg sat 0.09). Outdoors the unlit fog already sits 2.7x over the
+ground (frame 84688), so a single ambient level cannot lift indoors without whitening outdoors.
+
+**Do:**
+
+- Both Brightness settings go: members, saved keys, sliders, tooltip and translations, load clamps, the interior
+  override; feature `.ini` 0-1-4 to 0-1-5. The albedo is fixed at 0.15 x (0.9, 0.92, 0.95) x the per-place tint.
+  `DistantFog` takes the same light.
+- The self-shade gets a floor, `lerp(SKY_SHADE_FLOOR, 1, exp(-SELF_SHADING x above))`, `SKY_SHADE_FLOOR` 0.45. The
+  CellLight term takes it and the sky term's bottom/top factor. The bounce shares it: it lives in the same CellLight
+  value, and over the layer the fog under a point (the floor's light) averages as the fog over it.
+- Indoors only, the ambient's self-shade takes the floor and its level is `SKY_LEVEL` 1.5 over the fixed albedo.
+  Outdoors the ambient keeps today's level and shading: with them, the sunlit fog in 84688 went up 36% (unlit 2.7x to
+  4.5x the ground). Victor to confirm this indoor gate.
+- The ambient is scaled by the albedo's luma, not its colour (the tint no longer cancels its hue); `SKY_SATURATION` 0.6
+  (1.0 gives sat 0.60 and reads as brown murk in 37425's crop; 0.3 stays grey).
+- Constants from the 102234 replays: F and L solve stream = hall = 1.35 (F 0.42, L 1.56), rounded.
+- Dropped: the per-frame ambient-measuring pass.
+
+**Accept:** fxc on every GroundFogCS variant; only the march's bytecode changes. Replays (fixed albedo, after vs before):
+stream 35826 / 37425 thick fog/ground 0.19 / 0.17 to 1.37 / 1.33, hue 174 to 43 deg (ambient 43); hall 38188 2.09 to
+1.41, the local light's shade over its thick fog p10-p90 0.39-0.53; 84688 sunlit fog -0.3%. Numbers, crops and scripts:
+`C:/dev/cs-deploy/tools/rdc/fog-light-102234` (`mk4t.py`, `run4t.sh`, `sw4t.py`, `crop4t.py`, `bc4t.py`). Then in game,
+in the barrow and outdoors.
+
+### 4u. The noise keeps its contrast through the flow fade (added 2026-11-24, Victor)
+
+**Why:** at a Density that shows the fog's full height, the whole fog pulses about once a second (Victor timed ~1 s):
+the top flattens and the wisps vanish everywhere at once, then return. `FlowNoise` cross-fades its two flow phases with
+one weight for every pixel; halfway, the mean of two independent noises has half the variance (`+0.37` made the phases
+independent even in still fog), and the billow and the wisps (noise over 0.65) fade together. Offline (the real noise
+textures, `FogAt`'s top, clumps and wisps): wisp mass swings 225% of its mean every 1.0 s, at any flow, rise off too.
+Not the sim: pools over ~160 u are overdamped.
+
+**Do:** divide the blend by its own spread, sqrt(w² + (1-w)² + 2w(1-w)ρ), round the noise's measured mean (0.474); both
+phases sample the same pattern half a flow apart, ρ = exp(-shift / 25 u), measured, so still fog does not morph. Two
+constants; no settings.
+
+**Accept:** fxc on every GroundFogCS variant; offline the locked wisp-mass swing falls from 225% to under 10%. In game at
+high Density: no common pulse; clumps and wisps come and go place by place. Wisps average ~2.6x as many (the old peak):
+`WISP_DENSITY` may want a trim by eye. Draw time measured on a replay.
+
+### 4v. Indoor fog darker in corners: grid openness (added 2026-11-24, Victor)
+
+**Why:** indoors the fog's ambient term is one value per frame: fog in corners, alcoves and corridors is as bright as in
+the middle of a hall. Outdoors Skylighting's visibility varies it per point; indoors Skylighting has no probes
+(`Skylighting::Prepass` needs sky mode `kFull`) and the fog binds it only outdoors. SSGI's AO is no base: in frame
+84688 only 11% of cells with on-screen floor taps had one pass the depth test.
+
+**Do:**
+
+- In TOP 3, indoors only, per lit cell and level: the share of the upper hemisphere the cell's light point sees past
+  the beds round it (16 directions, radii 48 and 96; a closed cell blocks its direction whole, an open one by its rise
+  over the light point; off the grid counts as open). It multiplies the sky visibility packed in `DrawB.w`.
+- The sun, local lights and the bounce are not scaled (the bounce is already local light; SSGI's indirect light holds
+  its own occlusion). Outdoors nothing changes.
+- Radii from one barrow's floor-to-wall distances (quartiles 36, 76, 125; interior 000371DE, v17 cache);
+  `OPEN_STRENGTH` (1.0) is a placeholder Victor tunes in game, after 4t's level.
+- Known limit: the ground has no ceilings indoors, so overhangs, tables and low roofs get none; walls thinner than about
+  96 units may be lost to the navmesh widening.
+
+**Accept:** fxc on every GroundFogCS variant, and the march's, composite's and temporal pass's bytecode unchanged; the
+exterior captures replay bit-identical in TOP 3's outputs. In a barrow: fog by walls, pillars and alcoves visibly darker
+than mid-room, no popping as the camera turns, nothing changed outdoors. Fog Cells' time measured with and without in a
+lit barrow corridor, under 0.05 ms added.
+
 ### 4m. Wisps fade out within the fog's reach (added 2026-11-24, march review)
 
 **Why:** wisps fade out from the fog's top to twice its top, which with full billow and lift is 3.6 times the depth; the
@@ -1407,6 +1480,10 @@ continuously. Cost measured.
   Light Limit Fix's lights; they came from the scene's active lists only. Item 4j adds LLF's particle lights. Lightning,
   which LLF adds from Physical Sky in photometric units, is left out of the pick; item 4l's per-cell path takes it.)
 - **Waterfalls feeding mist into pools:** later, once waterfalls are back in scope.
+- **Later pass (seen 2026-11-25 in captures 102234, build deb9a86fd; Victor):** dithering speckle at fog opacity edges
+  that the history does not resolve (frame 37425, mid-distance); hard-edged holes in the fog's opacity (39062, lower
+  right); fog hanging down ledge edges in vertical sheets (39062, upper left); a hard dark cut-out along a ledge and a
+  straight slanted fog edge (38188, left). Crops: `C:/dev/cs-deploy/tools/rdc/captures` + the 4t analysis notes.
 
 ---
 

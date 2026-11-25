@@ -40,7 +40,6 @@ struct FluidFieldGroundFog : Feature
 	{
 		bool Enabled = false;
 		float FogDensity = 0.04f;       ///< Extinction per world unit inside the fog
-		float FogBrightness = 0.15f;    ///< How brightly the fog is lit, as a fraction of the light around it
 		float GroundThickness = 20.0f;  ///< Fog depth on open ground where it forms, world units
 		float PoolDepth = 40.0f;        ///< Deepest fog in hollows, world units
 		float EaseIn = 20.0f;           ///< Seconds for fog to form back (about two thirds of the way)
@@ -51,7 +50,6 @@ struct FluidFieldGroundFog : Feature
 		uint DebugView = 0;             ///< 1 colours every surface by what the fog's ground takes it for, brighter where fog lies
 		// Indoors (dungeons), their own tuning; GroundFogPlaces.json's per-kind multipliers apply on top
 		float InteriorFogDensity = 0.04f;
-		float InteriorFogBrightness = 0.15f;
 		float InteriorGroundThickness = 20.0f;
 		float InteriorPoolDepth = 40.0f;
 		float InteriorEaseIn = 20.0f;

@@ -27,7 +27,6 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	FluidFieldGroundFog::Settings,
 	Enabled,
 	FogDensity,
-	FogBrightness,
 	GroundThickness,
 	PoolDepth,
 	EaseIn,
@@ -37,7 +36,6 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	Samples,
 	DebugView,
 	InteriorFogDensity,
-	InteriorFogBrightness,
 	InteriorGroundThickness,
 	InteriorPoolDepth,
 	InteriorEaseIn)
@@ -56,8 +54,6 @@ void FluidFieldGroundFog::DrawSettings()
 
 	ImGui::SliderFloat(T(TKEY("fog_density"), "Density"), &settings.FogDensity, 0.0f, 0.2f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
 	tooltip(T(TKEY("fog_density_tooltip"), "How thick the fog is inside its layer."));
-	ImGui::SliderFloat(T(TKEY("fog_brightness"), "Brightness"), &settings.FogBrightness, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-	tooltip(T(TKEY("fog_brightness_tooltip"), "How brightly the fog is lit by the sky and the sun."));
 	ImGui::SliderFloat(T(TKEY("ground_thickness"), "Ground Thickness"), &settings.GroundThickness, 5.0f, 60.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
 	tooltip(T(TKEY("ground_thickness_tooltip"), "How deep fog lies on open ground where it forms, in world units."));
 	ImGui::SliderFloat(T(TKEY("pool_depth"), "Pool Depth"), &settings.PoolDepth, 10.0f, 120.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
@@ -71,7 +67,6 @@ void FluidFieldGroundFog::DrawSettings()
 		ImGui::PushID("InteriorsSection");
 		ImGui::TextWrapped("%s", T(TKEY("interiors_hint"), "Dungeons, caves, mines and ruins use these instead of the values above. Each kind's own strength in GroundFogPlaces.json applies on top."));
 		ImGui::SliderFloat(T(TKEY("interior_fog_density"), "Density"), &settings.InteriorFogDensity, 0.0f, 0.2f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-		ImGui::SliderFloat(T(TKEY("interior_fog_brightness"), "Brightness"), &settings.InteriorFogBrightness, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		ImGui::SliderFloat(T(TKEY("interior_ground_thickness"), "Ground Thickness"), &settings.InteriorGroundThickness, 5.0f, 60.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
 		ImGui::SliderFloat(T(TKEY("interior_pool_depth"), "Pool Depth"), &settings.InteriorPoolDepth, 10.0f, 120.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
 		ImGui::SliderFloat(T(TKEY("interior_ease_in"), "Ease In"), &settings.InteriorEaseIn, 2.0f, 120.0f, "%.0f s", ImGuiSliderFlags_AlwaysClamp);
@@ -137,12 +132,10 @@ void FluidFieldGroundFog::LoadSettings(json& o_json)
 	const Settings defaults{};
 	const auto clamp = [](float a_value, float a_min, float a_max, float a_default) { return std::isfinite(a_value) ? std::clamp(a_value, a_min, a_max) : a_default; };
 	settings.FogDensity = clamp(settings.FogDensity, 0.0f, 0.2f, defaults.FogDensity);
-	settings.FogBrightness = clamp(settings.FogBrightness, 0.0f, 2.0f, defaults.FogBrightness);
 	settings.GroundThickness = clamp(settings.GroundThickness, 5.0f, 60.0f, defaults.GroundThickness);
 	settings.PoolDepth = clamp(settings.PoolDepth, 10.0f, 120.0f, defaults.PoolDepth);
 	settings.EaseIn = clamp(settings.EaseIn, 2.0f, 120.0f, defaults.EaseIn);
 	settings.InteriorFogDensity = clamp(settings.InteriorFogDensity, 0.0f, 0.2f, defaults.InteriorFogDensity);
-	settings.InteriorFogBrightness = clamp(settings.InteriorFogBrightness, 0.0f, 2.0f, defaults.InteriorFogBrightness);
 	settings.InteriorGroundThickness = clamp(settings.InteriorGroundThickness, 5.0f, 60.0f, defaults.InteriorGroundThickness);
 	settings.InteriorPoolDepth = clamp(settings.InteriorPoolDepth, 10.0f, 120.0f, defaults.InteriorPoolDepth);
 	settings.InteriorEaseIn = clamp(settings.InteriorEaseIn, 2.0f, 120.0f, defaults.InteriorEaseIn);
@@ -206,7 +199,6 @@ FluidFieldGroundFog::Settings FluidFieldGroundFog::ActiveSettings() const
 	Settings active = settings;
 	if (currentPlace) {
 		active.FogDensity = settings.InteriorFogDensity;
-		active.FogBrightness = settings.InteriorFogBrightness;
 		active.GroundThickness = settings.InteriorGroundThickness;
 		active.PoolDepth = settings.InteriorPoolDepth;
 		active.EaseIn = settings.InteriorEaseIn;
@@ -902,7 +894,7 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 		// To the loaded landscape's edge: settled fog past the simulated grid, fading out where Exponential Height Fog takes over
 		.maxDistance = (FluidFieldSim::GroundTiles::LAND_REACH + 0.5f) * FluidFieldSim::LandscapeCache::CELL_UNITS,
 		.maxDepth = std::max(active.PoolDepth, active.GroundThickness),
-		.albedo = { 0.9f * active.FogBrightness * tint[0], 0.92f * active.FogBrightness * tint[1], 0.95f * active.FogBrightness * tint[2] },
+		.albedo = { 0.135f * tint[0], 0.138f * tint[1], 0.1425f * tint[2] },
 		.farDepth = active.GroundThickness * (currentPlace ? currentPlace->amount : 1.0f),
 		.slotTiles = {},
 		.tileMin = { ground.GetTileMin()[0], ground.GetTileMin()[1] },
