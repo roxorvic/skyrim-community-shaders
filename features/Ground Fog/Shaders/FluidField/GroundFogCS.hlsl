@@ -148,8 +148,9 @@ static const float TOP_DENSITY = 0.45;
 static const float TOP_SOFTNESS = 0.8;
 /** How strongly fog above a point shades it from the sky. */
 static const float SELF_SHADING = 1.65;
-/** 4t: the share of that shade multiple scattering keeps however deep the fog (local lights; the ambient indoors). */
-static const float SKY_SHADE_FLOOR = 0.45;
+/** 4t: the share of that shade multiple scattering keeps however deep the fog: local lights, the ambient indoors (4w6:
+ * lower, so the stream's fog keeps its contrast). */
+static const float2 SKY_SHADE_FLOOR = float2(0.45, 0.1);
 /** The sun's self-shadow: the fog between a point and the sun, along the sun's slant (its height in the sky, at least this). */
 static const float SUN_SELF_SHADING = 1.1;
 static const float LOWEST_SUN = 0.35;
@@ -863,9 +864,9 @@ float4 MarchHalf(float3 camera, float3 direction, float from, float to, uint cou
 		const float above = Density * shading;
 		const float sunShade = exp(-SUN_SELF_SHADING * above / max(SharedData::DirLightDirection.z, LOWEST_SUN));
 		const float shade = exp(-SELF_SHADING * above);
-		const float localShade = lerp(SKY_SHADE_FLOOR, 1.0, shade);
+		const float localShade = lerp(SKY_SHADE_FLOOR.x, 1.0, shade);
 		// 4t: outdoors unlit fog already sits ~2.7x over the ground (frame 84688): its ambient gets no floor there
-		const float skyShade = SharedData::InInterior ? localShade : shade;
+		const float skyShade = SharedData::InInterior ? lerp(SKY_SHADE_FLOOR.y, 1.0, shade) : shade;
 		// 4l: Light Limit Fix's lights per cell and 4s's bounce, shaded as the sky (0 unless ReadsCellLight)
 		const float3 light = a_sun * visibility.x * sunShade + a_sky * visibility.y * skyShade * lerp(1.0 - SHADOW_SKY, 1.0, visibility.x) * lerp(BOTTOM_LIGHT, TOP_LIGHT, upInLayer) + Albedo * local * localShade * lerp(BOTTOM_LIGHT, TOP_LIGHT, upInLayer);
 		const float3 scattered = (1.0 - stepTransmittance) * light;
