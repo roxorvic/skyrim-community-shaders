@@ -174,6 +174,8 @@ static const float NOISE_DECORRELATION = 25.0;
 static const float2 SHEAR = float2(0.5, 1.5);
 /** How much the top rises and falls with the noise in fog Pool Depth deep (puff by depth). */
 static const float BILLOW = 0.45;
+/** 4w3: the noise range the top spans (its p10 to p90, round its mean): clumps rise and dip, not an even lid. */
+static const float2 TOP_NOISE = float2(0.3, 0.65);
 /** How much the top rises at full churn (LIFT_SPEED). */
 static const float LIFT = 0.35;  // A little: stirred fog rises to about waist height next to the mover, not over it
 static const float LIFT_SPEED = 60.0;
@@ -748,7 +750,7 @@ float FogAt(float3 position, out float shading, out float upInLayer, out float2 
 	const float noise = saturate((FlowNoise(position + float3(CarriedOffset(position.xy), 0.0), column.yz, saturate(height / depth)) - 0.5) * NoiseContrast + 0.5);
 	const float puff = saturate(depth / MaxDepth);
 	// Under an overhang, never into its underside
-	const float top = min(depth * (1.0 + BILLOW * puff * (noise * 2.0 - 1.0) + LIFT * saturate(column.w / LIFT_SPEED)), ceiling - CEILING_MARGIN - ground);
+	const float top = min(depth * (1.0 + BILLOW * puff * (smoothstep(TOP_NOISE.x, TOP_NOISE.y, noise) * 2.0 - 1.0) + LIFT * saturate(column.w / LIFT_SPEED)), ceiling - CEILING_MARGIN - ground);
 	if (top <= 0.5)
 		return 0.0;
 	// Dense at the bottom, breaking into clumps toward the top; a few wisps stray over it
