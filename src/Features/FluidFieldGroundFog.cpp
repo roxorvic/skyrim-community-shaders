@@ -833,7 +833,8 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 	const auto ssgiOutput = ssgi.GetOutputTextures();
 	ID3D11ShaderResourceView* const ilY = std::get<1>(ssgiOutput);
 	ID3D11ShaderResourceView* const ilCoCg = std::get<2>(ssgiOutput);
-	const bool bounce = ssgi.loaded && ssgi.settings.Enabled && ssgi.settings.EnableGI && ssgi.settings.GIStrength > 0.0f && ssgi.ShadersOK() && !ssgi.recompileFlag && ilY && ilCoCg && ssgi.texRadiance && ssgi.texWorkingDepth && globals::deferred && drawTarget == static_cast<uint32_t>(globals::deferred->forwardRenderTargets[0]);
+	ID3D11ShaderResourceView* masksSRV = globals::game::renderer->GetRuntimeData().renderTargets[MASKS].SRV;
+	const bool bounce = ssgi.loaded && ssgi.settings.Enabled && ssgi.settings.EnableGI && ssgi.settings.GIStrength > 0.0f && ssgi.ShadersOK() && !ssgi.recompileFlag && ilY && ilCoCg && ssgi.texRadiance && ssgi.texWorkingDepth && masksSRV && globals::deferred && drawTarget == static_cast<uint32_t>(globals::deferred->forwardRenderTargets[0]);
 	// The march reads CellLight only where this frame wrote it (GroundFogCS ReadsCellLight)
 	const bool perLight = cellLit && lightCount > 0;
 	const bool perCell = perLight || bounce;
@@ -961,9 +962,10 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 		context->CSSetConstantBuffers(1, 1, &engineShadowBuffer);
 	}
 	if (bounce) {
-		// 4s: t31 SSGI's radiance, t32 its depth, t33 and t34 its indirect light
+		// 4s: t31 SSGI's radiance, t32 its depth, t33 and t34 its indirect light, t38 Deferred's Masks (4s2)
 		ID3D11ShaderResourceView* giSRVs[] = { ssgi.texRadiance->srv.get(), ssgi.texWorkingDepth->srv.get(), ilY, ilCoCg };
 		context->CSSetShaderResources(31, 4, giSRVs);
+		context->CSSetShaderResources(38, 1, &masksSRV);
 	}
 	ID3D11UnorderedAccessView* cellUAVs[] = { drawAUAV.get(), lightFarUAV.get(), drawBUAV.get(), perCell ? cellLightUAV.get() : nullptr };
 	context->CSSetUnorderedAccessViews(0, 4, cellUAVs, nullptr);
@@ -974,6 +976,7 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 	if (bounce) {
 		ID3D11ShaderResourceView* noSRVs[4]{};
 		context->CSSetShaderResources(31, 4, noSRVs);
+		context->CSSetShaderResources(38, 1, noSRVs);
 	}
 	if (perLight) {
 		ID3D11ShaderResourceView* noSRVs[3]{};

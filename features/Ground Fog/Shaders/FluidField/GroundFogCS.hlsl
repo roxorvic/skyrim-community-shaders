@@ -120,7 +120,6 @@ static const float CELL_LIGHT_STRENGTH = 0.5;
  * its share of the game's ambient comes off, and the floor's relief the depth test allows, world units. */
 static const float BOUNCE_FLOOR = 0.5 * Math::PI;
 static const float BOUNCE_WALL = 1.0;
-static const float BOUNCE_ALBEDO = 0.2;
 static const float BOUNCE_RELIEF = 8.0;
 /** Sun's share of the fog's light: low ground fog is mostly sky-lit; more with Volumetric Lighting on, per its intensity (4e). */
 static const float SUN_SHARE = 0.17;
@@ -1133,6 +1132,7 @@ Texture2D<float3> GIRadiance : register(t31);
 Texture2D<float> GIDepth : register(t32);
 Texture2D<float4> GIIlY : register(t33);
 Texture2D<float2> GIIlCoCg : register(t34);
+Texture2D<float3> GIMasks : register(t38);  // Deferred's Masks: .z the YCoCg luma of the ambient in each pixel's diffuse
 
 /** SSGI's indirect light at a pixel as fog takes it, scattering every way: its luma SH's band 0 through the cosine lobe
  * (the sphere's mean, no normal's), the chroma scaled with it from the up-facing luma SSGI pairs it with. */
@@ -1167,7 +1167,8 @@ float3 CellBounce(float2 centre, float floorHeight)
 	const float2 a = (screen[1] - screen[0]) * texels, b = (screen[2] - screen[0]) * texels;
 	const uint mip = uint(clamp(floor(0.5 * log2(max(abs(a.x * b.y - a.y * b.x), 1.0))), 0.0, 4.0 - float(GIResMip)));
 	const uint depthMip = GIResMip + mip;
-	float3 floorLight = 0.0, wallLight = 0.0;
+	const float3 ambientUp = Color::Ambient(max(0.0, SharedData::GetAmbient(float3(0.0, 0.0, 1.0))));
+	float3 floorLight = 0.0, floorAmbient = 0.0, wallLight = 0.0;
 	float floorWeight = 0.0, wallWeight = 0.0;
 	[unroll] for (uint t = 0; t < 4; t++)
 	{
@@ -1177,17 +1178,19 @@ float3 CellBounce(float2 centre, float floorHeight)
 		const int2 texel = pixel >> depthMip;
 		const float w = saturate(1.0 - abs(GIDepth.Load(int3(texel, depthMip)) - depth[t]) / tolerance);
 		[branch] if (w > 0.0)
+		{
 			floorLight += GIRadiance.Load(int3(texel, mip)) * w;
+			floorAmbient += ColorManagement::SceneToLinear(ambientUp * (GIMasks.Load(int3(pixel, 0)).z / max(Color::RGBToYCoCg(ambientUp).x, 1e-5))) * w;
+		}
 		floorWeight += w;
 		const float wallW = saturate(1.0 - abs(GIDepth.Load(int3(pixel, 0)) - depth[t]) / tolerance);
 		[branch] if (wallW > 0.0)
 			wallLight += GIIndirect(pixel) * wallW;
 		wallWeight += wallW;
 	}
-	// Both carry SSGI's strength (applied in scene space); the floor's share of the game's ambient is in the fog's sky term
+	// Both carry SSGI's strength (applied in scene space); the ambient the game lit the floor with is in the fog's sky term
 	const float strength = ColorManagement::SceneToLinear(GIStrength);
-	const float3 ambient = ColorManagement::SceneToLinear(Color::Ambient(max(0.0, SharedData::GetAmbient(float3(0.0, 0.0, 1.0))))) * BOUNCE_ALBEDO;
-	floorLight = max(0.0, floorLight / strength - ambient * floorWeight) / max(floorWeight, 1.0);
+	floorLight = max(0.0, floorLight / strength - floorAmbient) / max(floorWeight, 1.0);
 	wallLight = wallLight / strength / max(wallWeight, 1.0);
 	return ColorManagement::LinearToScene(BOUNCE_FLOOR * floorLight + BOUNCE_WALL * wallLight);
 }

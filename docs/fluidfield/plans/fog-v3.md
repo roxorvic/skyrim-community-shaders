@@ -832,6 +832,22 @@ The march's, the composite's and the temporal pass's bytecode is unchanged; TOP 
 the compiler's scheduling. Constants in `GroundFogCS.hlsl`: `BOUNCE_FLOOR` (pi / 2), `BOUNCE_WALL` (1),
 `BOUNCE_ALBEDO` (0.2), `BOUNCE_RELIEF` (8 units).
 
+### 4s2. The floor bounce subtracts the ambient each pixel holds (added 2026-11-24, from the frame84688 check)
+
+**Why:** replayed on frame84688 (Whiterun, overcast) the floor bounce is invisible: the assumed ambient (0.2 times the
+ambient from above, luma 0.110) is larger than the floor radiance (median 0.061), so 84% of the cells with a floor tap
+kept get no floor bounce. The game already stores the ambient it put into each pixel: Lighting.hlsl (and RunGrass)
+write its YCoCg luma, after Skylighting's occlusion and times the pixel's albedo, to the Masks target's `.z`, and the
+deferred composite rebuilds and subtracts it from the same diffuse target SSGI copies its radiance from. Masks is
+written by the G-buffer draws only and is not touched again before the fog's per-cell pass.
+
+**Do:** bind the Masks target (`Deferred::Masks`, t38) to TOP 3 with SSGI's buffers; per kept floor tap subtract the
+ambient from Masks `.z` at that pixel, its colour the ambient from above scaled to that luma (no albedo read: an extra
+SRV for ~7% on the mean); drop `BOUNCE_ALBEDO`. Gate and everything else as in 4s.
+
+**Accept:** offline on frame84688's dumped textures with the shader's own taps, the share of floor-accepted cells with no
+floor bounce falls from 84% to under 10%; with SSGI off or AO only, nothing bound and the fog as before; then in game.
+
 ### 4m. Wisps fade out within the fog's reach (added 2026-11-24, march review)
 
 **Why:** wisps fade out from the fog's top to twice its top, which with full billow and lift is 3.6 times the depth; the
