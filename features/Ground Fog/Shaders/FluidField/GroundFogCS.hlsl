@@ -51,6 +51,7 @@ cbuffer GroundFogCB : register(b0)
 	float GIStrength;     // SSGI's GI strength, in its radiance and indirect light
 	float2 GIFrame;       // SSGI's frame, full-resolution pixels (dynamic resolution)
 	uint GIResMip;        // SSGI's resolution as a mip of its depth chain: 0 full, 1 half, 2 quarter
+	float BounceScale;    // Scales the bounce (a tuning slider)
 };
 
 Texture2D<float> DepthTexture : register(t0);
@@ -1192,7 +1193,7 @@ float3 CellBounce(float2 centre, float floorHeight)
 	const float strength = ColorManagement::SceneToLinear(GIStrength);
 	floorLight = max(0.0, floorLight / strength - floorAmbient) / max(floorWeight, 1.0);
 	wallLight = wallLight / strength / max(wallWeight, 1.0);
-	return ColorManagement::LinearToScene(BOUNCE_FLOOR * floorLight + BOUNCE_WALL * wallLight);
+	return ColorManagement::LinearToScene(BounceScale * (BOUNCE_FLOOR * floorLight + BOUNCE_WALL * wallLight));
 }
 #		endif
 

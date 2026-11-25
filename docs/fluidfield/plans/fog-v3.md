@@ -848,6 +848,20 @@ SRV for ~7% on the mean); drop `BOUNCE_ALBEDO`. Gate and everything else as in 4
 **Accept:** offline on frame84688's dumped textures with the shader's own taps, the share of floor-accepted cells with no
 floor bounce falls from 84% to under 10%; with SSGI off or AO only, nothing bound and the fog as before; then in game.
 
+### 4s3. Bounce tuning controls (added 2026-11-24, Victor; temporary)
+
+**Why:** with 4s2 the bounce runs, but it adds at most about 0.21 times the lit floor's brightness at full fog opacity
+(0.9 x 0.15 x pi/2), barely visible in clear weather, and Victor could not tell in game whether it ran at all.
+
+**Do:** tuning only, not saved, beside Noise Scroll and Clump Contrast: a Bounce checkbox (on; off is the same path as
+SSGI's GI off, nothing bound) and a Bounce Strength slider (0 to 8, 1 = today's look) scaling `CellBounce`'s floor and
+wall light (one constant, in the constant buffer's last pad). One status line: the bounce running, or the first gate
+condition that failed. Once Victor picks a strength by eye (after 4t's ambient level, which changes how visible the
+bounce is), it becomes the constant and the controls go.
+
+**Accept:** fxc on every GroundFogCS variant, DLL build, solver test; in game the status line names the bounce's state
+and the slider visibly scales it.
+
 ### 4m. Wisps fade out within the fog's reach (added 2026-11-24, march review)
 
 **Why:** wisps fade out from the fog's top to twice its top, which with full billow and lift is 3.6 times the depth; the

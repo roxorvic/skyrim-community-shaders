@@ -64,6 +64,11 @@ struct FluidFieldGroundFog : Feature
 	bool showNavmesh = false;
 	/** @brief Tuning sliders for the clump noise (GroundFogCS NoiseFlow, NoiseContrast). Not saved. */
 	float noiseFlow = 1.0f, noiseContrast = 1.0f;
+	/** @brief Tuning controls for SSGI's bounce in the fog (4s3). Not saved. */
+	bool bounceOn = true;
+	float bounceStrength = 1.0f;
+	/** @brief Why the bounce did not run in the last draw, or nullptr when it ran. */
+	const char* bounceOff = "not drawn yet";
 
 	/** @brief The settings in force: indoors (in a dungeon), the interior tuning in place of the outdoor one. */
 	Settings ActiveSettings() const;
@@ -162,7 +167,7 @@ private:
 		float giStrength;         ///< SSGI's GI strength, in its radiance and indirect light
 		float giFrame[2];         ///< SSGI's frame in full-resolution pixels, under dynamic resolution
 		uint32_t giResMip;        ///< SSGI's resolution as a mip of its depth chain: 0 full, 1 half, 2 quarter
-		float pad;                ///< To a whole 16-byte row
+		float bounceStrength;     ///< Scales the bounce (a tuning slider, 4s3)
 	};
 	static_assert(sizeof(GroundFogConstants) == 48 + 256 * 16 + 128);
 
