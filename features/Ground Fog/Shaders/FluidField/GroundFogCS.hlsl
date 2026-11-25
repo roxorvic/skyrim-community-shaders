@@ -51,7 +51,6 @@ cbuffer GroundFogCB : register(b0)
 	float GIStrength;     // SSGI's GI strength, in its radiance and indirect light
 	float2 GIFrame;       // SSGI's frame, full-resolution pixels (dynamic resolution)
 	uint GIResMip;        // SSGI's resolution as a mip of its depth chain: 0 full, 1 half, 2 quarter
-	float BounceScale;    // Scales the bounce (a tuning slider)
 };
 
 Texture2D<float> DepthTexture : register(t0);
@@ -123,6 +122,8 @@ static const float CELL_LIGHT_STRENGTH = 0.5;
 static const float BOUNCE_FLOOR = 0.5 * Math::PI;
 static const float BOUNCE_WALL = 1.0;
 static const float BOUNCE_RELIEF = 8.0;
+/** 4w1: the bounce's strength, Victor's pick in game with 4s3's slider. */
+static const float BOUNCE_STRENGTH = 2.0;
 /** 4v: indoors, the sky term per cell times how open the fog is round it: directions, the two radii (world units; one
  * barrow's floor-to-wall quartiles were 36, 76 and 125) and its strength (placeholder until seen in game). */
 static const uint OPEN_DIRECTIONS = 16;
@@ -1212,7 +1213,7 @@ float3 CellBounce(float2 centre, float floorHeight)
 	const float strength = ColorManagement::SceneToLinear(GIStrength);
 	floorLight = max(0.0, floorLight / strength - floorAmbient) / max(floorWeight, 1.0);
 	wallLight = wallLight / strength / max(wallWeight, 1.0);
-	return ColorManagement::LinearToScene(BounceScale * (BOUNCE_FLOOR * floorLight + BOUNCE_WALL * wallLight));
+	return ColorManagement::LinearToScene(BOUNCE_STRENGTH * (BOUNCE_FLOOR * floorLight + BOUNCE_WALL * wallLight));
 }
 #		endif
 

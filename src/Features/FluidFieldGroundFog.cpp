@@ -95,10 +95,6 @@ void FluidFieldGroundFog::DrawSettings()
 		tooltip(T(TKEY("debug_noise_flow_tooltip"), "Tuning, not saved. How many times the fog's own speed its clump pattern scrolls at. 0: the pattern moves only with the curls a mover leaves. It was fixed at 6."));
 		ImGui::SliderFloat(T(TKEY("debug_noise_contrast"), "Clump Contrast"), &noiseContrast, 0.5f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		tooltip(T(TKEY("debug_noise_contrast_tooltip"), "Tuning, not saved. Stretches the clump pattern round its middle. Higher: the layer breaks into clearer clumps and gaps."));
-		ImGui::Checkbox(T(TKEY("debug_bounce"), "Bounce"), &bounceOn);
-		tooltip(T(TKEY("debug_bounce_tooltip"), "Tuning, not saved. Light Screen Space GI bounces off the floor and walls into the fog."));
-		ImGui::SliderFloat(T(TKEY("debug_bounce_strength"), "Bounce Strength"), &bounceStrength, 0.0f, 8.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-		tooltip(T(TKEY("debug_bounce_strength_tooltip"), "Tuning, not saved. Scales the bounced light in the fog; 1 is the built-in level."));
 		ImGui::Checkbox(T(TKEY("debug_navmesh"), "Show Navmesh"), &showNavmesh);
 		tooltip(T(TKEY("debug_navmesh_tooltip"), "Indoors, draws the cell's navmesh round you as lines (seen through walls): green level with your feet, blue below, yellow above. Fog lies on it."));
 		bool debugView = settings.DebugView == 1;
@@ -113,8 +109,6 @@ void FluidFieldGroundFog::DrawSettings()
 		ImGui::Text(T(TKEY("ground_status"), "Ground: %zu tiles queued, %u provisional, %.3f ms a frame"), ground.GetQueued(), ground.GetProvisional(), groundMs);
 	if (IsActive())
 		ImGui::Text(T(TKEY("draw_status"), "Fog draw: %s; %u a frame, into render target %u"), drawSkipped ? drawSkipped : "drawn", drawsAFrame, drawTarget);
-	if (IsActive())
-		ImGui::Text(T(TKEY("bounce_status"), "Bounce: %s"), bounceOff ? bounceOff : "running");
 	if (IsActive())
 		ImGui::Text(T(TKEY("movers_status"), "Movers: %zu pushing and %zu cutting found, %zu and %zu kept, %.3f ms a frame"), airSources.GetGathered()[0], airSources.GetGathered()[1], airSources.GetPushers().size(), airSources.GetContacts().size(), moversMs);
 }
@@ -832,32 +826,7 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 	ID3D11ShaderResourceView* const ilY = std::get<1>(ssgiOutput);
 	ID3D11ShaderResourceView* const ilCoCg = std::get<2>(ssgiOutput);
 	ID3D11ShaderResourceView* masksSRV = globals::game::renderer->GetRuntimeData().renderTargets[MASKS].SRV;
-	bounceOff = [&]() -> const char* {
-		if (!bounceOn)
-			return "off (Bounce unticked)";
-		if (bounceStrength <= 0.0f)
-			return "off (Bounce Strength is 0)";
-		if (!ssgi.loaded)
-			return "off (Screen Space GI not loaded)";
-		if (!ssgi.settings.Enabled)
-			return "off (Screen Space GI is off)";
-		if (!ssgi.settings.EnableGI)
-			return "off (Screen Space GI's GI is off)";
-		if (ssgi.settings.GIStrength <= 0.0f)
-			return "off (Screen Space GI's GI strength is 0)";
-		if (!ssgi.ShadersOK())
-			return "off (Screen Space GI's shaders failed)";
-		if (ssgi.recompileFlag)
-			return "off (Screen Space GI is recompiling)";
-		if (!ilY || !ilCoCg || !ssgi.texRadiance || !ssgi.texWorkingDepth)
-			return "off (Screen Space GI's buffers missing)";
-		if (!masksSRV)
-			return "off (no Masks target)";
-		if (!globals::deferred || drawTarget != static_cast<uint32_t>(globals::deferred->forwardRenderTargets[0]))
-			return "off (not the main view's target)";
-		return nullptr;
-	}();
-	const bool bounce = !bounceOff;
+	const bool bounce = ssgi.loaded && ssgi.settings.Enabled && ssgi.settings.EnableGI && ssgi.settings.GIStrength > 0.0f && ssgi.ShadersOK() && !ssgi.recompileFlag && ilY && ilCoCg && ssgi.texRadiance && ssgi.texWorkingDepth && masksSRV && globals::deferred && drawTarget == static_cast<uint32_t>(globals::deferred->forwardRenderTargets[0]);
 	// The march reads CellLight only where this frame wrote it (GroundFogCS ReadsCellLight)
 	const bool perLight = cellLit && lightCount > 0;
 	const bool perCell = perLight || bounce;
@@ -920,8 +889,7 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 		.bounce = bounce ? 1u : 0u,
 		.giStrength = bounce ? ssgi.settings.GIStrength : 0.0f,
 		.giFrame = { giFrame.x, giFrame.y },
-		.giResMip = bounce ? static_cast<uint32_t>(std::clamp(ssgi.settings.ResolutionMode, 0, 2)) : 0u,
-		.bounceStrength = bounceStrength
+		.giResMip = bounce ? static_cast<uint32_t>(std::clamp(ssgi.settings.ResolutionMode, 0, 2)) : 0u
 	};
 	std::memcpy(constants.slotTiles, ground.GetSlots().data(), sizeof(constants.slotTiles));
 	if (!Upload(context, groundFogCB, constants))
