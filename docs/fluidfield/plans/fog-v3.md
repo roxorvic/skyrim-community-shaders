@@ -935,6 +935,142 @@ exterior captures replay bit-identical in TOP 3's outputs. In a barrow: fog by w
 than mid-room, no popping as the camera turns, nothing changed outdoors. Fog Cells' time measured with and without in a
 lit barrow corridor, under 0.05 ms added.
 
+### 4w. Look round from build 16d28dd55 (added 2026-11-25, Victor's in-game feedback)
+
+One item, one commit, one check each, in this order: 4w1, 4w2, 4w3, 4w4, 4w5, 4w6, 4w7; 4w8 waits for Victor. The exact
+edits are in `C:/dev/cs-deploy/tools/rdc/fog-look-4w/spec/spec.py`; `check.py` applies them to HEAD, compiles every
+GroundFogCS variant per item and writes each item's expected files, and `verify.py <item>` compares the tree with them.
+
+**Numbers' base:** replays of 16d28dd55's march on the 102234 (barrow) and 84688 (exterior) captures, term-split (the
+light is linear in each term), at Victor's saved Density (SettingsUser.json: 0.051 outdoors, 0.06 indoors; the barrow's
+x1.2 makes 0.072 against the captures' 0.096, and 0.051 against 84688's 0.02) and with 4w2's depths emulated in the draw.
+Thick fog = opacity over 0.7 on the ground; spread = its radiance p90/p10. HEAD as Victor sees it: stream 35826 / 37425
+thick fog 1.48 / 1.42x the ground, spread 1.45 / 1.57; hall 38188 1.55; exterior sunlit fog saturation 0.12, unlit 0.21.
+TOP 3 is not replayed (it is captured), so 4w5 is emulated in the march (the power on the blended openness).
+
+**Order and conflicts:** 4w2 changes the heights the light is tuned on (thinner fog shades itself less: alone it lifts
+the stream 1.48 to 1.55, the hall 1.55 to 1.80, exterior thick fog 2.0 to 2.65x the ground), so it goes first, then the
+top's shape (4w3, +7% in the stream). 4w5, 4w6 and 4w7 all move the indoor ambient's level, so `SKY_LEVEL` is re-solved
+once, in 4w7, on the whole chain (replayed). 4w4 is outdoors only (`SKY_SATURATION`) plus a grey albedo that keeps its luma.
+
+#### 4w1. Bounce fixed at 2.0; its tuning controls go
+
+**Why:** Victor found Bounce Strength 2.0 best (4s3: the controls go once he picks).
+
+**Do:** 9c330373c's code reverted (Bounce checkbox, Bounce Strength slider and tooltips, the status line, their members
+and five `en.json` keys; the bounce gate back to one condition; the constant buffer's last float back to `pad`), and
+`CellBounce` scaled by `BOUNCE_STRENGTH` 2.0. No saved settings change.
+
+**Accept:** fxc on every variant (all change: the constant buffer loses `BounceScale`); DLL build; `verify.py 4w1`. In
+game: no Bounce controls or status line; the bounce looks as at the slider's 2.0.
+
+#### 4w2. Every layer two thirds as tall
+
+**Why:** Victor: each layer about 2/3 as tall, so the whole fog sits 1/3 lower. The body, the billow, the lift, the wisps
+and the fluff reach are all shares of the column's depth, so the depth alone carries it.
+
+**Do:** the defaults: Ground Thickness 20 to 13, Pool Depth 40 to 27, outdoors and indoors; feature `.ini` 0-1-5 to
+0-1-6. Victor's SettingsUser.json saves neither depth, so the new defaults reach his game. No shader change.
+
+**Knock-ons:** the sim's flow is gravity on depth, so waves and spills run about sqrt(2/3) = 0.82 as fast; pools fill to
+27 (`HollowGain` reaches the cap sooner); the distant fog (`FarDepth`) is 1/3 thinner; a ray's band and step count shrink
+with the fog (`STEP_SPAN` 16, `FIRST_STEP` 4 stay); `CEILING_MARGIN` (6) and `INDOOR_BELOW` (24) are absolute, so
+relatively larger. Self-shading weakens (see above).
+
+**Accept:** fxc unchanged (`check.py`: no bytecode changes); DLL build; in game the fog's top about 1/3 lower, wakes and
+pools still settle (sim behaviour: Victor's look).
+
+#### 4w3. The top rises and falls in clumps
+
+**Why:** Victor: the pulse is mostly gone, but the top layer needs more vertical variety, in distinct clumps, not an even
+lid. Offline (the real noise textures, `FogAt`'s top solved per column over 1024 u, 4w2's depths): the top spans p10-p90
+0.80-1.11 of the depth in 27 u pools (8 u) and 0.90-1.06 on 13 u flats (2 u); only 1.4% of a pool stands over 1.2x. The
+noise's p10-p90 is 0.27-0.62 (mean 0.474), so `noise * 2 - 1` uses a third of the billow's range.
+
+**Do:** the top's noise stretched over its p10-p90 round its mean, `smoothstep(TOP_NOISE.x, TOP_NOISE.y, noise)`,
+`TOP_NOISE` (0.3, 0.65). Pools then span 0.55-1.43 of the depth (23.5 u; std of the top 0.12 to 0.31 of the depth), 28%
+of a pool over 1.2x; flats 0.78-1.21; the top's mean unchanged (0.97 / 0.98); its highest point unchanged, so
+`FLUFF_REACH`, `CellTop` and the top map hold. The clumps' size stays the noise's (correlation 0.5 at 12-16 u, was 24 u):
+larger clumps need the clump octave alone for the top, with its own 4u decorrelation measured (later, if wanted).
+
+**Accept:** fxc: the march changes; `verify.py 4w3`. Replays: stream thick fog +7% (in 4w7's level). In game: the top
+stands up in clumps and dips between them, no common pulse (4u), wisps as before.
+
+#### 4w4. Lit fog outdoors on the white side
+
+**Why:** Victor: exterior fog a bit too blue/grey; lit, more on the white side. In 84688 (Victor's density, 4w2's
+depths) sunlit fog has saturation 0.12 at hue 202: the albedo's own tint (0.9, 0.92, 0.95) colours the sun's term, and
+`SKY_SATURATION` 0.6 the ambient. Washing the sun toward white makes it bluer (its warmth cancels some blue), so not that.
+
+**Do:** the albedo grey at its luma, 0.1375 x the place's tint (the sky term already takes its luma, so no level
+changes); `SKY_SATURATION` (0.6, 0.3) indoors / outdoors (outdoors 4t's old 0.3).
+
+**Accept:** fxc: the march changes; DLL build; `verify.py 4w4`. Replay 84688: sunlit fog saturation 0.12 to 0.015 (hue
+202 to 194), unlit 0.23 to 0.10, luma unchanged. In game, clear 12:30: lit fog white, shaded fog keeps a cool tint.
+
+#### 4w5. Indoor ambient occlusion stronger
+
+**Why:** Victor: 4v is fine, if anything stronger. Openness per lit cell against the distance to the nearest wall
+(37425 / 38188): within 32 u median 0.50 / 0.49, 32-64 u 0.67, 64-96 u 0.82, 96-128 u 0.93, past 128 u 0.95-0.96. A
+power keeps mid-room near 0.9 and darkens walls most; a strength over 1 would turn the walls black (1 - 2 x 0.5 = 0);
+longer radii would darken mid-room too.
+
+**Do:** `Openness` returns `pow(open, OPEN_STRENGTH)`, `OPEN_STRENGTH` 2 (1 is today's look): mid-room 0.95 to 0.90,
+64-96 u 0.82 to 0.67, by the walls 0.5 to 0.25. The level comes back in 4w7.
+
+**Accept:** fxc: TOP 3 changes (all 16); `verify.py 4w5`. In a barrow: fog by walls and in alcoves clearly darker,
+mid-room as before (after 4w7). Fog Cells' time unchanged (one pow per cell).
+
+#### 4w6. Indoor fog keeps its contrast
+
+**Why:** Victor, in the stream: dark spots a bit darker, bright spots lighter. 4t's floor on the ambient's self-shade
+(0.45) flattened it: spread 4.0 to 1.65 at the captures' Density, 1.45 / 1.57 at Victor's. At his Density and 4w2's
+depths the self-shade is weak (Density x depth is 0.5x the captures'), so the floor alone barely helps (floor 0: 1.95 /
+2.31); with 4w5's power, floor 0.1 gives 1.91 / 2.51 (modelled). A slower second exponential instead of the floor was no
+better here.
+
+**Do:** the indoor ambient's floor separate from the local lights': `SKY_SHADE_FLOOR` (0.45, 0.1), x the local lights
+(as now), y the ambient indoors. Outdoors unchanged (no floor). The level comes back in 4w7.
+
+**Accept:** fxc: the march changes; `verify.py 4w6`. Numbers after 4w7.
+
+#### 4w7. The fog's floor darker, its top lighter; the indoor level re-solved
+
+**Why:** Victor: the difference between the fog's floor part and its top part more pronounced. Measured as the fog's
+radiance where it shows its top (light-weighted height over 0.55) over where it shows its floor (under 0.3), 4w2's
+depths: HEAD 1.73 / 1.68 in the stream, 1.46 hall, 1.50 outdoors. 4w5 and 4w6 alone raise the stream's to 3.0.
+
+**Do:** `BOTTOM_LIGHT` 0.78 to 0.6 (blue 0.615), `TOP_LIGHT` 1.1 to 1.2 (top over bottom 1.41 to 2.0; modelled stream
+3.6, hall 1.73, outdoors 1.55). `SKY_LEVEL` 1.5 to 2.5: the replayed chain (4w2 to 4w7) holding the stream 35826 at the
+1.48x Victor sees now.
+
+**Accept:** fxc: the march changes; `verify.py 4w7`. Replays of the chain at Victor's Density: stream 35826 / 37425
+thick fog 1.48 / 1.28x the ground (was 1.48 / 1.42), spread 2.42 / 3.07 (was 1.45 / 1.57), p10 0.69 / 0.59; hall 1.65
+(was 1.55, local light); exterior thick fog 2.72x (was 2.0; 4w2 mostly), sunlit saturation 0.015. In game, barrow and
+Riverwood at 12:30 clear: corners and deep fog darker, thin fog and tops lighter, no grey murk.
+
+**Risk:** with the lower floor, indoor brightness follows Density x depth more: at the captures' Density (0.096) and
+40 u pools the stream would sit near 0.85x the ground (estimate from the model). If Victor raises indoor Density or
+Pool Depth, check the stream again.
+
+#### 4w8. The sun at two heights per cell (on hold)
+
+**Why:** Victor approved: TOP 3 takes one sun visibility per cell at mid-height, so wisps cannot rise out of a shadow.
+
+**Measured first (84688, his Density, 4w2's depths):** against the sun sampled at every march sample, the shipped cell
+value is off by 1.6% of the sun's light, nearly all of it across the cell (the same xy at mid-height: 0.2%); two heights
+(0.25 and 1.45 of the depth) bring the 0.2% to 0.1%. Within 12.5 m the march already reads the shadow per sample (4d).
+So it buys nothing visible in a midday frame; it can show with a low sun beside rocks, walls or logs past 12.5 m.
+
+**Design (spec ready, not to do until a capture shows the gap):** `DrawB.w` (32-bit float) packs 24 bits: sun low, sun
+high, sky; `LightAt(point, depth)` takes the sun at `SUN_HEIGHTS` (0.25, 1.45) of the depth; `UnpackLight(packed,
+height, depth)` blends the two by the sample's height over the cell's floor (in `FogColumn` and both `CellFog` paths);
+the far texels keep one sun. No new texture. Cost: one more `SunVisibility` per lit cell and level in TOP 3 (Volumetric
+Shadows' map plus the terrain and cloud shadows), a few ALU per texel in the march.
+
+**Accept (if done):** fxc every variant; Fog Cells' and the march's time measured; a low-sun capture with fog by a rock
+past 12.5 m, replayed against per-sample sun as above, the error visibly lower.
+
 ### 4m. Wisps fade out within the fog's reach (added 2026-11-24, march review)
 
 **Why:** wisps fade out from the fog's top to twice its top, which with full billow and lift is 3.6 times the depth; the
@@ -1306,6 +1442,46 @@ a 512² grid at 48 units (±176 m) would outrun it, a 256² grid at 64 units (or
 finest level needs the stir and the contact cuts. A single 1024² grid at 12 units was weighed and dropped (about four
 times the grid's passes and memory, with cells finer than the screen resolves far out).
 
+### 9l. Settings menu: what is in force, debug apart (added 2026-11-25, Victor)
+
+**Why:** the Quality header mixes real settings (reach, samples, movers) with tuning sliders, debug views, a reset
+button and four dev status lines; Show Ground Map is saved, so a debug view survives a restart. CS has a standard Debug
+section (`Util::DebugSection`, enforced by `check-debug-sections.py`) the menu does not use. Every saved setting except
+`DebugView` is effective (menu review 2026-11-25), so this is a regroup, not a cut. Stays in the Fluid Field group
+(Victor: no Atmosphere group exists).
+
+**Do:**
+
+- Sections: Enabled (with the shader error line); **Outdoors** (Density, Ground Thickness, Pool Depth, Ease In);
+  **Interiors** (as now; tooltips reuse the outdoor ones); **Actors** (Stirring, Movers); **Quality**, always visible
+  (Distant Fog Reach with its "reaches N m" line under it, Samples).
+- **Debug** (`HasDebugSection`/`DrawDebugSection`): the ground, draw and movers status lines (the draw line stays
+  there only); Show Ground Map; Show Navmesh; Reset Field (`Util::Button`); "Tuning (not saved)": Noise Scroll and Clump
+  Contrast until Victor picks their values (9j).
+- Show Ground Map unsaved: `DebugView` leaves the settings (an old key is ignored, dropped at the next save). `.ini` bump.
+- Bounce controls and status: gone with 4w item G, which lands first. No shader or constant-buffer change.
+
+**Accept:** DLL build; `extract-i18n --check`, `check-debug-sections.py`, `check-hardcoded-ui-strings.py --check` pass.
+In game: the sections above, Debug collapsed with every status line and debug control in it, every control still moves
+the fog as before, a restart with Show Ground Map on comes back in the normal view.
+
+### 9m. Procedural Aurora lights the fog (added 2026-11-25, Victor; after the 4w look batch)
+
+**Why:** on aurora nights the fog takes only the weather's ambient (`AmbientSH`, DALC only, State.cpp:1663-1678), so it
+stays grey under green curtains. The aurora's per-frame data (colour, brightness, storm, visibility) is already in
+FeatureData b6, which the fog binds. Real aurora light is faint (~0.001-0.03 lux vs ~0.2 for a full moon): a visible tint
+is an art choice.
+
+**Do:** in `FogOverRay`, add `AuroraLight()` to `skyLight`: the middle colour (working space) x Brightness x
+lerp(0.75, 1, storm) x visibility (`Atmosphere.x`) x `AURORA_LIGHT`, times the albedo's luma, outside the saturation wash.
+It rides the sky's shading and reaches `DistantFog`; 0 indoors, by day, feature off. No C++. Sketch:
+`C:/Users/victa/AppData/Local/Temp/claude/c237366b8a8ea80b/3ac60598-f9e6-46dd-89e8-1509f88b8249/scratchpad/aurora/patched.hlsl`.
+`AURORA_LIGHT` from a capture at `fw 10e1f2` (community ID, unverified), 23:00, open ground: aurora/ambient luma ~0.2 quiet,
+~0.8 storm. Later, only if wanted: a one-group aurora sky-SH pass for animation and direction.
+
+**Accept:** fxc on every variant, only the march changes; fog under aurora takes its hue without whitening; day,
+interior, feature-off and `fw 81a` nights match the build before; draw time within noise.
+
 ### 10. Physics clutter as movers (review missing 4)
 
 **Goal:** objects knocked or thrown (clutter, baskets, bodies in ragdoll already done) push and cut the fog.
@@ -1484,6 +1660,9 @@ continuously. Cost measured.
   that the history does not resolve (frame 37425, mid-distance); hard-edged holes in the fog's opacity (39062, lower
   right); fog hanging down ledge edges in vertical sheets (39062, upper left); a hard dark cut-out along a ledge and a
   straight slanted fog edge (38188, left). Crops: `C:/dev/cs-deploy/tools/rdc/captures` + the 4t analysis notes.
+- **Under a bridge, still (2026-11-25, Victor, build 16d28dd55):** under a covered passage (arched stone bridge with a
+  wooden walkway over it, Riverwood) the floor under the deck has no fog: a dark fogless strip at the arch's foot with
+  fog on both sides. Player at (21530, -45478, -118), clear 12:30. Shot: `C:/dev/cs-deploy/tools/fog-issues/under-bridge_2026-11-25.png`.
 
 ---
 
