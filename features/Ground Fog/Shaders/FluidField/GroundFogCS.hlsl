@@ -122,6 +122,11 @@ static const float CELL_LIGHT_STRENGTH = 0.5;
 static const float BOUNCE_FLOOR = 0.5 * Math::PI;
 static const float BOUNCE_WALL = 1.0;
 static const float BOUNCE_RELIEF = 8.0;
+/** 4v: indoors, the sky term per cell times how open the fog is round it: directions, the two radii (world units; one
+ * barrow's floor-to-wall quartiles were 36, 76 and 125) and its strength (placeholder until seen in game). */
+static const uint OPEN_DIRECTIONS = 16;
+static const float2 OPEN_RADII = float2(48.0, 96.0);
+static const float OPEN_STRENGTH = 1.0;
 /** Sun's share of the fog's light: low ground fog is mostly sky-lit; more with Volumetric Lighting on, per its intensity (4e). */
 static const float SUN_SHARE = 0.17;
 static const float VL_SUN_SHARE = 0.2;
@@ -1221,6 +1226,33 @@ float2 LightAt(float3 world)
 	return float2(SunVisibility(positionCR), SkyVisibility(positionCR));
 }
 
+/** 4v: the share of the sky a cell's light point sees past the beds round it on its level: per direction the steepest
+ * rise over OPEN_RADII, a closed bed (indoors: a wall) blocking it whole; off the grid is open. 1 outdoors, where
+ * Skylighting shades the sky term. */
+float Openness(int2 cell, uint level, float3 world)
+{
+	if (!SharedData::InInterior)
+		return 1.0;
+	float open = 0.0;
+	[loop] for (uint d = 0; d < OPEN_DIRECTIONS; d++)
+	{
+		float2 direction;
+		sincos(d * (2.0 * Math::PI / OPEN_DIRECTIONS), direction.y, direction.x);
+		float rise = 0.0;
+		[unroll] for (uint r = 0; r < 2; r++)
+		{
+			const int2 other = cell + int2(round(direction * OPEN_RADII[r] / CellSize));
+			if (any(other < GridMin) || any(other >= GridMin + int(Resolution)))
+				continue;
+			const float4 bed = Bed[uint3(uint2(other) & (Resolution - 1), level)];
+			const float up = max(0.0, bed.x - world.z);
+			rise = max(rise, bed.z == 2.0 ? 1.0 : up * rsqrt(up * up + OPEN_RADII[r] * OPEN_RADII[r]));
+		}
+		open += 1.0 - rise;
+	}
+	return lerp(1.0, open / OPEN_DIRECTIONS, OPEN_STRENGTH);
+}
+
 /** 3a: whether a sphere round a world point reaches this draw's view (b12, the march's camera): its four side planes,
  * which also leave out what lies behind the camera. */
 bool InView(float3 world, float radius)
@@ -1285,7 +1317,7 @@ bool InView(float3 world, float radius)
 				DrawAOut[texel] = float4(open ? drawFloor.x : floorFill, fill.xyz);
 				const float3 fillPoint = float3(centre, floorFill + 0.5 * fill.x);
 				const bool fillLit = fill.x > 0.5 && InView(fillPoint, viewReach);
-				DrawBOut[texel] = float4(fill.w, fillB.x, fillB.y, PackLight(fillLit ? LightAt(fillPoint) : 1.0));
+				DrawBOut[texel] = float4(fill.w, fillB.x, fillB.y, PackLight(fillLit ? LightAt(fillPoint) * float2(1.0, Openness(cell, level, fillPoint)) : 1.0));
 #		if defined(LIGHT_LIMIT_FIX) || defined(SCREEN_SPACE_GI)
 				if (LocalLights != 0)
 					CellLightOut[texel] = fillLit ? CellLightAt(fillPoint, floorFill) : 0.0;
@@ -1315,7 +1347,7 @@ bool InView(float3 world, float radius)
 		DrawAOut[texel] = float4(open ? drawFloor.x : -1.0e7, depth, column.yz);
 		const float3 lightPoint = float3(centre, bed.x + 0.5 * depth);
 		const bool lit = open && depth > 0.5 && InView(lightPoint, viewReach);
-		DrawBOut[texel] = float4(column.w, drawFloor.y, settled, PackLight(lit ? LightAt(lightPoint) : 1.0));
+		DrawBOut[texel] = float4(column.w, drawFloor.y, settled, PackLight(lit ? LightAt(lightPoint) * float2(1.0, Openness(cell, level, lightPoint)) : 1.0));
 #		if defined(LIGHT_LIMIT_FIX) || defined(SCREEN_SPACE_GI)
 		if (LocalLights != 0)
 			CellLightOut[texel] = lit ? CellLightAt(lightPoint, drawFloor.x) : 0.0;
