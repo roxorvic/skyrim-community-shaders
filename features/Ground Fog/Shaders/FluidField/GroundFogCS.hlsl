@@ -163,6 +163,9 @@ static const float NOISE_SPAN_UP = 160.0;
 static const float FLOW_PERIOD = 2.0;
 static const float MAX_FLOW = 250.0;
 static const float RISE = 12.0;
+/** The noise's mean, and the shift over which it decorrelates (its correlation falls as exp(-shift / this), measured). */
+static const float NOISE_MEAN = 0.474;
+static const float NOISE_DECORRELATION = 25.0;
 /** The flow's share at the bottom of the layer and at its top (4g: wind shear, the ground drags on the fog). */
 static const float2 SHEAR = float2(0.5, 1.5);
 /** How much the top rises and falls with the noise in fog Pool Depth deep (puff by depth). */
@@ -390,7 +393,7 @@ float2 CarriedOffset(float2 xy)
 }
 
 /** Noise 0 to 1 at a position, carried by the fog's flow (faster up in the layer: a_up, 0 bottom to 1 top): two phases
- * half a period apart, cross-faded so no restart shows. */
+ * half a period apart, cross-faded so no restart shows, at the same contrast through the fade. */
 float FlowNoise(float3 position, float2 velocity, float a_up)
 {
 	const float speed = length(velocity);
@@ -400,11 +403,15 @@ float FlowNoise(float3 position, float2 velocity, float a_up)
 	const float3 span = float3(NOISE_SPAN, NOISE_SPAN, NOISE_SPAN_UP);
 	const float3 p = (position - float3(0.0, 0.0, SharedData::Timer * RISE)) / span;
 	const float3 a = p - float3(flow * phaseA, 0.0) / span;
-	const float3 b = p - float3(flow * phaseB, 0.0) / span + 0.37;
+	const float3 b = p - float3(flow * phaseB, 0.0) / span;
 	// Clumps at the noise's span, detail at a fifth of it
 	const float noiseA = ClumpNoise.SampleLevel(WrapSampler, a, 0) * 0.6 + Noise.SampleLevel(WrapSampler, a * 2.3 + 0.13, 0) * 0.4;
 	const float noiseB = ClumpNoise.SampleLevel(WrapSampler, b, 0) * 0.6 + Noise.SampleLevel(WrapSampler, b * 2.3 + 0.13, 0) * 0.4;
-	return lerp(noiseA, noiseB, abs(phaseA * 2.0 - 1.0));
+	// The blend divided by its own spread (the phases are the pattern half a flow apart): the same contrast through the fade,
+	// or every clump and wisp flattens at once twice a period
+	const float w = abs(phaseA * 2.0 - 1.0);
+	const float rho = exp(-0.5 * length(flow) / NOISE_DECORRELATION);
+	return NOISE_MEAN + (lerp(noiseA, noiseB, w) - NOISE_MEAN) * rsqrt(w * w + (1.0 - w) * (1.0 - w) + 2.0 * w * (1.0 - w) * rho);
 }
 
 /** Banks: where the fog lies thicker or thinner over hundreds of metres, drifting slowly. */
