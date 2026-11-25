@@ -863,7 +863,7 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 		// To the loaded landscape's edge: settled fog past the simulated grid, fading out where Exponential Height Fog takes over
 		.maxDistance = (FluidFieldSim::GroundTiles::LAND_REACH + 0.5f) * FluidFieldSim::LandscapeCache::CELL_UNITS,
 		.maxDepth = std::max(active.PoolDepth, active.GroundThickness),
-		.albedo = { 0.135f * tint[0], 0.138f * tint[1], 0.1425f * tint[2] },
+		.albedo = { 0.1375f * tint[0], 0.1375f * tint[1], 0.1375f * tint[2] },  // Grey at the old luma (4w4: its blue tinted lit fog)
 		.farDepth = active.GroundThickness * (currentPlace ? currentPlace->amount : 1.0f),
 		.slotTiles = {},
 		.tileMin = { ground.GetTileMin()[0], ground.GetTileMin()[1] },

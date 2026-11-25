@@ -111,7 +111,7 @@ static const float3 BOTTOM_LIGHT = float3(0.78, 0.78, 0.8);
 static const float3 TOP_LIGHT = float3(1.1, 1.1, 1.1);
 /** The share of the ambient's colour kept, and the sun's share scattered in from every direction (not by the phase, not
  * shadowed). 4t: indoors the ambient's level over the fixed albedo (barrow fog was 0.19x the ground, captures 102234). */
-static const float SKY_SATURATION = 0.6;
+static const float2 SKY_SATURATION = float2(0.6, 0.3);  // Indoors, outdoors (4w4: lit fog outdoors read blue)
 static const float SUN_MULTIPLE = 0.06;
 static const float SKY_LEVEL = 1.5;
 /** 4l: Light Limit Fix's lights per cell: their strength in the fog, over LLF's own attenuation (untuned). */
@@ -934,7 +934,7 @@ float4 FogOverRay(float depth, float2 uv, float2 pixel, out float o_fogDistance)
 	const float3 sunLight = Albedo * sunColour * phase * sunShare;
 	const float3 sky = Color::Ambient(max(float3(SharedData::AmbientSHR.x, SharedData::AmbientSHG.x, SharedData::AmbientSHB.x), 0.0) * 0.886);
 	// 4t: the ambient over the albedo's luma, so a place's tint does not cancel the ambient's hue
-	const float3 skyLight = Albedo * sunColour * SUN_MULTIPLE + (SharedData::InInterior ? SKY_LEVEL : 1.0) * Color::RGBToLuminance(Albedo) * lerp(Color::RGBToLuminance(sky).xxx, sky, SKY_SATURATION);
+	const float3 skyLight = Albedo * sunColour * SUN_MULTIPLE + (SharedData::InInterior ? SKY_LEVEL : 1.0) * Color::RGBToLuminance(Albedo) * lerp(Color::RGBToLuminance(sky).xxx, sky, SharedData::InInterior ? SKY_SATURATION.x : SKY_SATURATION.y);
 	const float3 light = sunLight + skyLight;
 
 	// The LOD fog behind the simulated fog
