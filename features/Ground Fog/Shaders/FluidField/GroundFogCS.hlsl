@@ -107,13 +107,13 @@ static const float PHASE_FORWARD = 0.5;
 static const float PHASE_BACKWARD = -0.25;
 static const float PHASE_BACK_SHARE = 0.3;
 /** Light at the bottom of the layer (darker, cooler) and at its top, as a share of the sky light: light scatters in from above. */
-static const float3 BOTTOM_LIGHT = float3(0.78, 0.78, 0.8);
-static const float3 TOP_LIGHT = float3(1.1, 1.1, 1.1);
+static const float3 BOTTOM_LIGHT = float3(0.6, 0.6, 0.615);
+static const float3 TOP_LIGHT = float3(1.2, 1.2, 1.2);
 /** The share of the ambient's colour kept, and the sun's share scattered in from every direction (not by the phase, not
  * shadowed). 4t: indoors the ambient's level over the fixed albedo (barrow fog was 0.19x the ground, captures 102234). */
 static const float2 SKY_SATURATION = float2(0.6, 0.3);  // Indoors, outdoors (4w4: lit fog outdoors read blue)
 static const float SUN_MULTIPLE = 0.06;
-static const float SKY_LEVEL = 1.5;
+static const float SKY_LEVEL = 2.5;
 /** 4l: Light Limit Fix's lights per cell: their strength in the fog, over LLF's own attenuation (untuned). */
 static const float CELL_LIGHT_STRENGTH = 0.5;
 /** 4s: Screen Space GI's bounce (untuned). The floor fills half the sphere round fog over it, and the sky term's scale
