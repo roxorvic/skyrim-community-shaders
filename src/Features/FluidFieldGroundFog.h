@@ -40,8 +40,8 @@ struct FluidFieldGroundFog : Feature
 	{
 		bool Enabled = false;
 		float FogDensity = 0.04f;       ///< Extinction per world unit inside the fog
-		float GroundThickness = 20.0f;  ///< Fog depth on open ground where it forms, world units
-		float PoolDepth = 40.0f;        ///< Deepest fog in hollows, world units
+		float GroundThickness = 13.0f;  ///< Fog depth on open ground where it forms, world units
+		float PoolDepth = 27.0f;        ///< Deepest fog in hollows, world units
 		float EaseIn = 20.0f;           ///< Seconds for fog to form back (about two thirds of the way)
 		float Stir = 1.0f;              ///< How hard moving actors push the fog
 		uint Movers = 256;              ///< Most movers at once (64, 128 or 256); over it, the nearest to the player
@@ -50,8 +50,8 @@ struct FluidFieldGroundFog : Feature
 		uint DebugView = 0;             ///< 1 colours every surface by what the fog's ground takes it for, brighter where fog lies
 		// Indoors (dungeons), their own tuning; GroundFogPlaces.json's per-kind multipliers apply on top
 		float InteriorFogDensity = 0.04f;
-		float InteriorGroundThickness = 20.0f;
-		float InteriorPoolDepth = 40.0f;
+		float InteriorGroundThickness = 13.0f;
+		float InteriorPoolDepth = 27.0f;
 		float InteriorEaseIn = 20.0f;
 	};
 
