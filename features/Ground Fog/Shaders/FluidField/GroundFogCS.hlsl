@@ -125,10 +125,11 @@ static const float BOUNCE_RELIEF = 8.0;
 /** 4w1: the bounce's strength, Victor's pick in game with 4s3's slider. */
 static const float BOUNCE_STRENGTH = 2.0;
 /** 4v: indoors, the sky term per cell times how open the fog is round it: directions, the two radii (world units; one
- * barrow's floor-to-wall quartiles were 36, 76 and 125) and its strength (placeholder until seen in game). */
+ * barrow's floor-to-wall quartiles were 36, 76 and 125) and its strength, a power (4w5: mid-room 0.95 to 0.9, by walls
+ * 0.5 to 0.25; frames 37425, 38188). */
 static const uint OPEN_DIRECTIONS = 16;
 static const float2 OPEN_RADII = float2(48.0, 96.0);
-static const float OPEN_STRENGTH = 1.0;
+static const float OPEN_STRENGTH = 2.0;
 /** Sun's share of the fog's light: low ground fog is mostly sky-lit; more with Volumetric Lighting on, per its intensity (4e). */
 static const float SUN_SHARE = 0.17;
 static const float VL_SUN_SHARE = 0.2;
@@ -1267,7 +1268,7 @@ float Openness(int2 cell, uint level, float3 world)
 		}
 		open += 1.0 - rise;
 	}
-	return lerp(1.0, open / OPEN_DIRECTIONS, OPEN_STRENGTH);
+	return pow(open / OPEN_DIRECTIONS, OPEN_STRENGTH);
 }
 
 /** 3a: whether a sphere round a world point reaches this draw's view (b12, the march's camera): its four side planes,
