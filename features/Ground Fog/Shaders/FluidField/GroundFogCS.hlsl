@@ -65,7 +65,7 @@ Texture2D<float> DepthTexture : register(t0);
 Texture2D<float4> GroundTiles : register(t1);  // x top height, y flags, z lower height, w flags
 Texture2DArray<float4> Column : register(t2);  // Per level: x depth, yz velocity, w churn; toroidal
 Texture2D<float> GroundMax : register(t3);     // Per resident tile, its highest top per TOP_TEXEL (GroundTiles::GetMaxSRV)
-Texture2DArray<float4> Bed : register(t4);     // Per level: x height, z kind (2 closed)
+Texture2DArray<float4> Bed : register(t4);     // Per level: x height, z kind (2 closed), w ceiling (5a5)
 Texture2D<uint> ContactLow : register(t5);     // Lowest and highest point of what stands over each texel (FogContactCS)
 Texture2D<uint> ContactHigh : register(t6);
 Texture3D<float> Noise : register(t7);               // Tiling Worley fbm from 8 cells a side: detail, the erosion octave (4k)
@@ -1224,10 +1224,11 @@ float2 LightAt(float3 world)
 	return float2(SunVisibility(positionCR), SkyVisibility(positionCR));
 }
 
-/** 4v: the share of the sky a cell's light point sees past the beds round it on its level: per direction the steepest
- * rise over OPEN_RADII, a closed bed (indoors: a wall) blocking it whole; off the grid is open. 1 outdoors, where
+/** 4v: the share of the sky a cell's light point sees past the beds round it: per direction the steepest rise over
+ * OPEN_RADII, a closed bed (indoors: a wall) blocking it whole; off the grid is open. 5a5: each neighbour's level under
+ * the light point, not the same index (a floor under a gallery is lit against the floor beside it). 1 outdoors, where
  * Skylighting shades the sky term. */
-float Openness(int2 cell, uint level, float3 world)
+float Openness(int2 cell, float3 world)
 {
 	if (!SharedData::InInterior)
 		return 1.0;
@@ -1242,7 +1243,9 @@ float Openness(int2 cell, uint level, float3 world)
 			const int2 other = cell + int2(round(direction * OPEN_RADII[r] / CellSize));
 			if (any(other < GridMin) || any(other >= GridMin + int(Resolution)))
 				continue;
-			const float4 bed = Bed[uint3(uint2(other) & (Resolution - 1), level)];
+			const uint2 texel = uint2(other) & (Resolution - 1);
+			const float4 upperBed = Bed[uint3(texel, 0)], lowerBed = Bed[uint3(texel, 1)];
+			const float4 bed = upperBed.x > world.z + 0.5 * LEVEL_STEP && lowerBed.z != 2.0 && lowerBed.x <= world.z + 0.5 * LEVEL_STEP ? lowerBed : upperBed;
 			const float up = max(0.0, bed.x - world.z);
 			rise = max(rise, bed.z == 2.0 ? 1.0 : up * rsqrt(up * up + OPEN_RADII[r] * OPEN_RADII[r]));
 		}
@@ -1327,7 +1330,7 @@ bool InView(float3 world, float radius)
 				DrawAOut[texel] = float4(open ? drawFloor.x : floorFill, fill.xyz);
 				const float3 fillPoint = float3(centre, floorFill + 0.5 * fill.x);
 				const bool fillLit = fill.x > 0.5 && InView(fillPoint, viewReach);
-				DrawBOut[texel] = float4(fill.w, fillB.x, fillB.y, PackLight(fillLit ? LightAt(fillPoint) * float2(1.0, Openness(cell, level, fillPoint)) : 1.0));
+				DrawBOut[texel] = float4(fill.w, fillB.x, fillB.y, PackLight(fillLit ? LightAt(fillPoint) * float2(1.0, Openness(cell, fillPoint)) : 1.0));
 #		if defined(LIGHT_LIMIT_FIX) || defined(SCREEN_SPACE_GI)
 				if (LocalLights != 0)
 					CellLightOut[texel] = fillLit ? CellLightAt(fillPoint, floorFill) : 0.0;
@@ -1356,11 +1359,12 @@ bool InView(float3 world, float radius)
 			}
 		}
 		const float4 smoothedColumn = smoothWeights > 0.0 ? smoothed / smoothWeights : column;
-		const float depth = smoothedColumn.x;
+		// 5a5: drawn no deeper than its fog's highest reach stays under the level's ceiling (a table, a low overhang)
+		const float depth = min(smoothedColumn.x, max(bed.w - CEILING_MARGIN - drawFloor.x, 0.0) / FLUFF_REACH);
 		DrawAOut[texel] = float4(open ? drawFloor.x : -1.0e7, depth, smoothedColumn.yz);
 		const float3 lightPoint = float3(centre, bed.x + 0.5 * depth);
 		const bool lit = open && depth > 0.5 && InView(lightPoint, viewReach);
-		DrawBOut[texel] = float4(smoothedColumn.w, drawFloor.y, settled, PackLight(lit ? LightAt(lightPoint) * float2(1.0, Openness(cell, level, lightPoint)) : 1.0));
+		DrawBOut[texel] = float4(smoothedColumn.w, drawFloor.y, settled, PackLight(lit ? LightAt(lightPoint) * float2(1.0, Openness(cell, lightPoint)) : 1.0));
 #		if defined(LIGHT_LIMIT_FIX) || defined(SCREEN_SPACE_GI)
 		if (LocalLights != 0)
 			CellLightOut[texel] = lit ? CellLightAt(lightPoint, drawFloor.x) : 0.0;

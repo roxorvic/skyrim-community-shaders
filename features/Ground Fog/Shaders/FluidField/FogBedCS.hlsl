@@ -10,7 +10,7 @@
 
 Texture2D<float4> GroundTiles : register(t0);  // x top height, y flags, z lower height, w flags
 Texture2D<float2> LandMap : register(t1);
-RWTexture2DArray<float4> Bed : register(u0);        // Per level: x height, y fog source share, z kind
+RWTexture2DArray<float4> Bed : register(u0);        // Per level: x height, y fog source share, z kind, w ceiling (5a5)
 RWTexture2DArray<float2> DrawFloor : register(u1);  // Per level, for the draw: x the mean floor, y the share that carries fog
 
 /** DrawFloor where a level has no floor. */
@@ -23,12 +23,13 @@ bool TileValid(int2 texel)
 	return all(tile >= TileMin) && all(tile < TileMin + TILE_SLOTS) && slot.z != 0 && all(slot.xy == tile);
 }
 
-/** A level's bed from its floors' summary: the highest, its flags, how many fog may form on and how many are water. */
-float4 MakeBed(float height, uint flags, float count, float forming, float water)
+/** A level's bed from its floors' summary: the highest, its flags, how many fog may form on and how many are water; 5a5:
+ * the lowest ceiling over its floors (1e30 where nothing is over them). */
+float4 MakeBed(float height, uint flags, float count, float forming, float water, float ceiling)
 {
 	return float4(height, forming / count, (flags & TILE_ROCK) ? KIND_ROCK : water * 2.0 > count ? KIND_WATER :
 																								   KIND_GROUND,
-		0.0);
+		ceiling);
 }
 
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
@@ -84,6 +85,8 @@ float4 MakeBed(float height, uint flags, float count, float forming, float water
 	// hide the fog behind them, and the 8-unit map caught them in stripes), its highest member and that one's flags
 	float4 counts[2] = { float4(0.0, 0.0, 0.0, 0.0), float4(0.0, 0.0, 0.0, 0.0) };
 	float4 members[2] = { float4(0.0, 0.0, -1e30, 0.0), float4(0.0, 0.0, -1e30, 0.0) };
+	// 5a5: and its lowest ceiling: a texel level's gap over its floor is in its flags' higher bits (GroundTiles GAP_SCALE)
+	float ceilings[2] = { 1e30, 1e30 };
 	uint cluster = 0;
 	[loop] for (uint k = 0; k < count; k++)
 	{
@@ -96,25 +99,26 @@ float4 MakeBed(float height, uint flags, float count, float forming, float water
 		counts[cluster] += float4(1.0, (f & TILE_MAY_FORM) ? 1.0 : 0.0, (f & TILE_WATER) ? 1.0 : 0.0, (f & (TILE_ROCK | TILE_STEEP | TILE_WATER)) ? 0.0 : 1.0);
 		members[cluster].xy += rock ? 0.0 : float2(heights[k], 1.0);
 		members[cluster].zw = float2(heights[k], float(f));
+		ceilings[cluster] = (f >> 5) > 0 ? min(ceilings[cluster], heights[k] + float(f >> 5)) : ceilings[cluster];
 	}
 	const uint clusters = count == 0 ? 0 : min(cluster, 1) + 1;
 
 	float4 topBed;
 	float2 topFloor;
-	float4 lowerBed = float4(0.0, 0.0, KIND_CLOSED, 0.0);
+	float4 lowerBed = float4(0.0, 0.0, KIND_CLOSED, 1e30);
 	float2 lowerFloor = float2(NO_FLOOR, 0.0);
 	if (clusters > 0) {
 		const uint upper = clusters - 1;
-		topBed = MakeBed(members[upper].z, uint(members[upper].w), counts[upper].x, counts[upper].y, counts[upper].z);
+		topBed = MakeBed(members[upper].z, uint(members[upper].w), counts[upper].x, counts[upper].y, counts[upper].z, ceilings[upper]);
 		topFloor = members[upper].y > 0.0 ? float2(members[upper].x / members[upper].y, counts[upper].w / members[upper].y) : float2(NO_FLOOR, 0.0);
 		if (upper == 1) {
-			lowerBed = MakeBed(members[0].z, uint(members[0].w), counts[0].x, counts[0].y, counts[0].z);
+			lowerBed = MakeBed(members[0].z, uint(members[0].w), counts[0].x, counts[0].y, counts[0].z, ceilings[0]);
 			lowerFloor = members[0].y > 0.0 ? float2(members[0].x / members[0].y, counts[0].w / members[0].y) : float2(NO_FLOOR, 0.0);
 		}
 	} else {
 		float landForming, landWater;
 		const float land = HasLand != 0 ? LandHeight(LandMap, LandCell, (float2(cell) + 0.5) * CellSize, landForming, landWater) : LAND_NONE;
-		topBed = land > LAND_NONE ? float4(land, landForming, landWater > 0.5 ? KIND_WATER : KIND_GROUND, 0.0) : float4(0.0, 0.0, KIND_CLOSED, 0.0);
+		topBed = land > LAND_NONE ? float4(land, landForming, landWater > 0.5 ? KIND_WATER : KIND_GROUND, 1e30) : float4(0.0, 0.0, KIND_CLOSED, 1e30);
 		topFloor = float2(land > LAND_NONE ? land : NO_FLOOR, landForming);
 	}
 	Bed[uint3(id.xy, 0)] = topBed;
