@@ -154,6 +154,12 @@ static const float SELF_SHADING = 1.65;
 /** 4t: the share of that shade multiple scattering keeps however deep the fog: local lights, the ambient indoors (4w6:
  * lower, so the stream's fog keeps its contrast). */
 static const float2 SKY_SHADE_FLOOR = float2(0.45, 0.1);
+/** 4z2: local lights shade the fog Beer-Lambert from the column's top, in place of SKY_SHADE_FLOOR.x and the bottom/top
+ * light: twice the sun's self-shadow (a lit top, a dim depth), a multiple-scattering floor, and the level that keeps 4w's
+ * lit-fog mean (frame 133354: 1 / (0.1 x 1.901 + 0.9 x 0.541)). A look lever: Victor's pick in game. */
+static const float LOCAL_SELF_SHADING = 2.2;
+static const float LOCAL_SHADE_FLOOR = 0.1;
+static const float LOCAL_LEVEL = 1.48;
 /** The sun's self-shadow: the fog between a point and the sun, along the sun's slant (its height in the sky, at least this). */
 static const float SUN_SELF_SHADING = 1.1;
 static const float LOWEST_SUN = 0.35;
@@ -886,11 +892,11 @@ float4 MarchHalf(float3 camera, float3 direction, float from, float to, uint cou
 		const float above = Density * shading;
 		const float sunShade = exp(-SUN_SELF_SHADING * above / max(SharedData::DirLightDirection.z, LOWEST_SUN));
 		const float shade = exp(-SELF_SHADING * above);
-		const float localShade = lerp(SKY_SHADE_FLOOR.x, 1.0, shade);
+		const float localShade = LOCAL_LEVEL * lerp(LOCAL_SHADE_FLOOR, 1.0, exp(-LOCAL_SELF_SHADING * above));
 		// 4t: outdoors unlit fog already sits ~2.7x over the ground (frame 84688): its ambient gets no floor there
 		const float skyShade = SharedData::InInterior ? lerp(SKY_SHADE_FLOOR.y, 1.0, shade) : shade;
-		// 4l: Light Limit Fix's lights per cell and 4s's bounce, shaded as the sky (0 unless ReadsCellLight)
-		const float3 light = a_sun * visibility.x * sunShade + a_sky * visibility.y * skyShade * lerp(1.0 - SHADOW_SKY, 1.0, visibility.x) * lerp(BOTTOM_LIGHT, TOP_LIGHT, upInLayer) + Albedo * local * localShade * lerp(BOTTOM_LIGHT, TOP_LIGHT, upInLayer);
+		// 4l: Light Limit Fix's lights per cell and 4s's bounce, shaded from the column's top (4z2; 0 unless ReadsCellLight)
+		const float3 light = a_sun * visibility.x * sunShade + a_sky * visibility.y * skyShade * lerp(1.0 - SHADOW_SKY, 1.0, visibility.x) * lerp(BOTTOM_LIGHT, TOP_LIGHT, upInLayer) + Albedo * local * localShade;
 		const float3 scattered = (1.0 - stepTransmittance) * light;
 		const float4 here = float4(positionCR, 1.0) * (1.0 - stepTransmittance);
 		// Marching back to front, each step sits in front of everything marched so far
