@@ -58,7 +58,7 @@ namespace FluidFieldSim
 		constexpr float STEEP_RISE = 1.2f * GroundTiles::TEXEL;
 
 		/** @brief Bump when the build changes: older cached tiles are ignored. */
-		constexpr uint32_t CACHE_VERSION = 18;
+		constexpr uint32_t CACHE_VERSION = 19;
 		/** @brief Indoors, a mesh floor within this height of the navmesh's is ground (navmeshes float a little over the floor and
 		 * ramp over steps). */
 		constexpr float NAVMESH_REACH = 48.0f;
@@ -885,6 +885,8 @@ namespace FluidFieldSim
 				}
 			});
 		}
+		// TEMP hole log: the ground before rock takes its place
+		const std::vector<float> groundBefore(a_job.interior ? heights : std::vector<float>{});
 		// Rock standing over the ground is the level's top
 		for (std::size_t i = 0; i < heights.size(); i++) {
 			if (heights[i] > NO_GROUND && rock[i] > heights[i] + ROCK_RISE) {
@@ -993,6 +995,56 @@ namespace FluidFieldSim
 						nearest = std::abs(height - navFloor[i]);
 						plane[i] = height;
 					}
+			}
+			// TEMP hole log (the barrow hall's "tetris" holes): why navmeshed texels end with no floor, per settled tile, with
+			// three sample texels and every triangle over the first
+			if (a_job.settled) {
+				enum : int
+				{
+					NOTHING,    // no ground and no wall-class face drawn there
+					WALL_ONLY,  // only wall-class faces
+					ROCK_NEAR,  // rock took the place of a floor that was within the navmesh's reach
+					ROCK_FAR,   // rock on top, the floor under it out of reach
+					TOP_FAR,    // the top counts as ground, out of reach (an up-facing face overhead, or a step edge's rock)
+					KINDS
+				};
+				static constexpr const char* NAMES[KINDS] = { "nothing drawn", "wall faces only", "rock over a floor in reach", "rock over a floor out of reach", "top out of reach" };
+				int counts[KINDS]{}, withLower = 0, samples = 0;
+				std::string detail;
+				for (int32_t y = 1; y <= static_cast<int32_t>(TILE_TEXELS); y++)
+					for (int32_t x = 1; x <= static_cast<int32_t>(TILE_TEXELS); x++) {
+						const std::size_t i = static_cast<std::size_t>(y) * N + x;
+						if (navFloor[i] <= NO_GROUND || plane[i] > NO_GROUND)
+							continue;
+						const bool floorNear = groundBefore[i] > NO_GROUND && std::abs(groundBefore[i] - navFloor[i]) < NAVMESH_REACH;
+						const int kind = heights[i] <= NO_GROUND ? (rock[i] > NO_GROUND ? WALL_ONLY : NOTHING) : (flags[i] & ROCK) ? (floorNear ? ROCK_NEAR : ROCK_FAR) :
+						                                                                                                             TOP_FAR;
+						counts[kind]++;
+						withLower += lower[i] > NO_GROUND ? 1 : 0;
+						if (samples >= 3)
+							continue;
+						const float p[2] = { originX + (x + 0.5f) * TEXEL, originY + (y + 0.5f) * TEXEL };
+						detail += std::format("\n  texel ({:.0f}, {:.0f}): {}; navmesh {:.1f}, ground before rock {:.1f}, rock {:.1f}, top {:.1f} flags {}, underside {:.1f}, lower {:.1f} flags {}",
+							p[0], p[1], NAMES[kind], navFloor[i], groundBefore[i], rock[i], heights[i], flags[i], under[i], lower[i], lowerFlags[i]);
+						if (samples++ > 0)
+							continue;
+						int listed = 0;
+						for (const auto& triangle : a_job.triangles) {
+							const float area = Area2(triangle.a, triangle.b, triangle.c);
+							if (std::abs(area) < 1e-4f || listed >= 24)
+								continue;
+							const float wa = Area2(triangle.b, triangle.c, p) / area, wb = Area2(triangle.c, triangle.a, p) / area, wc = 1.0f - wa - wb;
+							if (wa < 0.0f || wb < 0.0f || wc < 0.0f)
+								continue;
+							listed++;
+							detail += std::format("\n    {} at {:.1f}{}{}{}", triangle.kind == GroundMeshes::Kind::Ground ? "ground" : triangle.kind == GroundMeshes::Kind::Wall ? "wall" :
+																																												   "underside",
+								wa * triangle.a[2] + wb * triangle.b[2] + wc * triangle.c[2], triangle.steep ? " steep" : "", triangle.flat ? " flat" : "", triangle.lean ? " lean" : "");
+						}
+					}
+				if (samples > 0)
+					logger::info("[Fluid Field] TEMP hole log, tile ({}, {}): {} {}, {} {}, {} {}, {} {}, {} {}; {} of them with a lower level{}", a_job.x, a_job.y, counts[NOTHING], NAMES[NOTHING],
+						counts[WALL_ONLY], NAMES[WALL_ONLY], counts[ROCK_NEAR], NAMES[ROCK_NEAR], counts[ROCK_FAR], NAMES[ROCK_FAR], counts[TOP_FAR], NAMES[TOP_FAR], withLower, detail);
 			}
 			for (int32_t y = 0; y < static_cast<int32_t>(TILE_TEXELS); y++)
 				for (int32_t x = 0; x < static_cast<int32_t>(TILE_TEXELS); x++) {
