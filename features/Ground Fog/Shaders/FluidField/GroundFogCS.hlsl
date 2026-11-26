@@ -1344,9 +1344,11 @@ bool InView(float3 world, float radius)
 				continue;
 			}
 		}
-		// 4h: the depth smoothed over the open cells round it on this floor, so the march's bilinear shows no cell steps;
-		// never across rock, closed cells or a ledge
-		float smoothed = 0.0, smoothWeights = 0.0;
+		// 4h: the column smoothed over the open cells round it on this floor, so the march's bilinear shows no cell steps
+		// (4x1: its velocity and churn too, or the noise's flow shears into needles by a mover); never across rock, closed
+		// cells or a ledge
+		float4 smoothed = 0.0;
+		float smoothWeights = 0.0;
 		[unroll] for (int sy = -1; sy <= 1; sy++)
 		{
 			[unroll] for (int sx = -1; sx <= 1; sx++)
@@ -1358,15 +1360,16 @@ bool InView(float3 world, float radius)
 				if (any(other < GridMin) || any(other >= GridMin + int(Resolution)) || otherKind == 1.0 || otherKind == 2.0 || otherFloor <= NO_FLOOR || abs(otherFloor - drawFloor.x) >= LEVEL_STEP)
 					continue;
 				const float w = (sx == 0 ? 2.0 : 1.0) * (sy == 0 ? 2.0 : 1.0);
-				smoothed += Column[otherTexel].x * w;
+				smoothed += Column[otherTexel] * w;
 				smoothWeights += w;
 			}
 		}
-		const float depth = smoothWeights > 0.0 ? smoothed / smoothWeights : column.x;
-		DrawAOut[texel] = float4(open ? drawFloor.x : -1.0e7, depth, column.yz);
+		const float4 smoothedColumn = smoothWeights > 0.0 ? smoothed / smoothWeights : column;
+		const float depth = smoothedColumn.x;
+		DrawAOut[texel] = float4(open ? drawFloor.x : -1.0e7, depth, smoothedColumn.yz);
 		const float3 lightPoint = float3(centre, bed.x + 0.5 * depth);
 		const bool lit = open && depth > 0.5 && InView(lightPoint, viewReach);
-		DrawBOut[texel] = float4(column.w, drawFloor.y, settled, PackLight(lit ? LightAt(lightPoint) * float2(1.0, Openness(cell, level, lightPoint)) : 1.0));
+		DrawBOut[texel] = float4(smoothedColumn.w, drawFloor.y, settled, PackLight(lit ? LightAt(lightPoint) * float2(1.0, Openness(cell, level, lightPoint)) : 1.0));
 #		if defined(LIGHT_LIMIT_FIX) || defined(SCREEN_SPACE_GI)
 		if (LocalLights != 0)
 			CellLightOut[texel] = lit ? CellLightAt(lightPoint, drawFloor.x) : 0.0;
