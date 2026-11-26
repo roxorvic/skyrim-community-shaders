@@ -126,7 +126,7 @@ private:
 	bool InDungeon() const { return currentPlace != nullptr; }
 	FluidFieldSim::FogLayerParams MakeLayer() const;
 
-	void DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11UnorderedAccessView* a_main, ID3D11ShaderResourceView* a_depth);
+	void DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11UnorderedAccessView* a_main, ID3D11ShaderResourceView* a_depth, bool a_afterHaze);
 	void DrawDebug(ID3D11UnorderedAccessView* a_main, ID3D11ShaderResourceView* a_depth);
 
 	/** @brief Matches GroundFogCB in GroundFogCS.hlsl. */

@@ -6,7 +6,8 @@
 // half-resolution pixel marches its view ray to the nearest of its four pixels' surfaces, lit by the sun and ambient
 // light, into FogHalf (in-scattered light, transmittance) and FogHalfDistance (its surface's distance and the fog's own, 4p);
 // the TEMPORAL entry blends that with last frame's and the COMPOSITE entry lays the result over the scene
-// at full resolution, after opaque lighting and before water and effects.
+// at full resolution, over the finished world; 4z3: where Atmosphere and Fog composites the haze, right after it and
+// before the effects, and 4z4 under its haze.
 
 #include "Common/FrameBuffer.hlsli"
 #include "Common/Math.hlsli"
@@ -54,6 +55,12 @@ cbuffer GroundFogCB : register(b0)
 	uint HasBlueNoise;    // 4x6: BlueNoiseTexture is bound (Screen Space GI is loaded)
 };
 
+// 4z4: in the composite t19 and t22 hold Exponential Height Fog's volumes (the haze); the cells' textures go unused there
+#if defined(COMPOSITE)
+#	define CELL_SLOT(r)
+#else
+#	define CELL_SLOT(r) : register(r)
+#endif
 Texture2D<float> DepthTexture : register(t0);
 Texture2D<float4> GroundTiles : register(t1);  // x top height, y flags, z lower height, w flags
 Texture2DArray<float4> Column : register(t2);  // Per level: x depth, yz velocity, w churn; toroidal
@@ -67,10 +74,10 @@ Texture2D<float> BankNoise : register(t11);          // 2D, 8 cells and 32: bank
 Texture2D<float2> LandMap : register(t12);           // The loaded landscape: x height, y flags (fog may form, water), 32 units a texel
 Texture2D<float> FogTop : register(t15);             // The fog's highest top per TOP_TEXEL round the player, toroidal, max mips (TOP passes)
 Texture2D<float> LandscapeDepth : register(t13);     // The depth of the landscape alone (LandscapeDepth), as DepthTexture
-Texture2DArray<float4> DrawA : register(t19);        // Per cell and level, toroidal as Column (TOP 3): x mean floor, y depth, zw velocity
+Texture2DArray<float4> DrawA CELL_SLOT(t19);         // Per cell and level, toroidal as Column (TOP 3): x mean floor, y depth, zw velocity
 Texture2DArray<float4> DrawB : register(t21);        // Likewise: x churn, y share that carries fog, z settled depth, w light (PackLight)
 Texture2D<float2> LightFar : register(t20);          // Sun and sky visibility per TOP_TEXEL past the grid, toroidal as FogTop
-Texture2DArray<float2> DrawFloor : register(t22);    // The solver's per-level mean floor and carrying share (FogBedCS), for TOP 3
+Texture2DArray<float2> DrawFloor CELL_SLOT(t22);     // The solver's per-level mean floor and carrying share (FogBedCS), for TOP 3
 Texture2D<float> CellTop : register(t30);            // 2b: the highest fog top a sample blending the cells from a texel on can find (TOP 4)
 Texture2DArray<float3> CellLight : register(t28);    // 4l: per cell and level, as DrawA: Light Limit Fix's lights and SSGI's bounce (4s) (TOP 3)
 Texture2D<float2> Carry : register(t26);             // How far the stir carried the fog (FogCarryCS, 9a), round the grid's middle
@@ -89,12 +96,26 @@ SamplerComparisonState ShadowSampler : register(s2);
 #include "Skylighting/Skylighting.hlsli"
 #define VOLUMETRIC_SHADOWS
 #include "Common/ShadowSampling.hlsli"
+#if defined(COMPOSITE)
+// 4z4: the haze (Exponential Height Fog, the shared volume, the clouds) read as Atmosphere and Fog's composite reads it
+#	define PS_SKY_SAMPLERS
+#	define MEDIUM_COMPOSITE
+#	define SampColorSampler LinearSampler
+#	if defined(PHYSICAL_SKY)
+#		include "PhysicalSky/Common.hlsli"
+#	endif
+#	if defined(EXP_HEIGHT_FOG)
+#		include "ExponentialHeightFog/ExponentialHeightFog.hlsli"
+#	endif
+#	include "Common/ViewMedium.hlsli"
+#endif
 #if !defined(COMPOSITE) && !defined(TOP) && !defined(TEMPORAL)
 RWTexture2D<float4> FogHalf : register(u0);
 RWTexture2D<float2> FogHalfDistance : register(u1);  // x the surface's distance, y the fog's own (the surface's where there is none)
 #elif defined(COMPOSITE)
 Texture2D<float4> FogHalfIn : register(t8);
 Texture2D<float> FogHalfDistanceIn : register(t9);
+Texture2D<float2> FogHalfDistanceNow : register(t39);  // 4z4: this frame's distances, y the fog's own; bound only after the haze composite
 RWTexture2D<float4> MainRW : register(u0);
 #endif
 
@@ -1591,7 +1612,18 @@ static const float BLUR_SPREAD = 1.2;
 	if (fog.a >= 0.999)
 		return;
 	const float4 scene = MainRW[dispatchID.xy];
+	// 4z4: right after the haze composite (t39 bound) the scene holds the haze to its surface: the fog's light dims through
+	// the haze in front of it, at the fog's own distance, and that haze stays in front
+	float3 light = fog.rgb;
+	uint2 hazeSize;
+	FogHalfDistanceNow.GetDimensions(hazeSize.x, hazeSize.y);
+	if (hazeSize.x > 0) {
+		const float4 farPoint = mul(FrameBuffer::CameraViewProjInverse, float4(2 * float2(uv.x, -uv.y + 1) - 1, 1.0, 1));
+		const float3 fogPoint = normalize(farPoint.xyz / farPoint.w) * FogHalfDistanceNow[clamp(centre, 0, halfMax)].y;
+		const ViewAtmosphere::Medium haze = ViewMedium::SampleViewMedium(fogPoint, uv, LinearSampler);
+		light = fog.rgb * haze.transmittance + (1.0 - fog.a) * ColorManagement::LinearToScene(haze.luminance);
+	}
 	// The scene is stored pre-exposed (Linear Lighting); the fog is lit in plain radiance
-	MainRW[dispatchID.xy] = float4(scene.rgb * fog.a + PreExposure::Encode(fog.rgb), scene.a);
+	MainRW[dispatchID.xy] = float4(scene.rgb * fog.a + PreExposure::Encode(light), scene.a);
 }
 #endif

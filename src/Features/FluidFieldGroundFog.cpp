@@ -3,8 +3,12 @@
 #include "../I18n/I18n.h"
 #include "Deferred.h"
 #include "Features/CloudShadows.h"
+#include "Features/DynamicCubemaps.h"
+#include "Features/ExponentialHeightFog.h"
+#include "Features/IBL.h"
 #include "Features/InteriorSun.h"
 #include "Features/LightLimitFix.h"
+#include "Features/PhysicalSky.h"
 #include "Features/ScreenSpaceGI.h"
 #include "Features/Skylighting.h"
 #include "Features/TerrainShadows.h"
@@ -604,7 +608,7 @@ void FluidFieldGroundFog::DrawAfterWorld(bool a_afterHaze)
 	if (showGround)
 		DrawDebug(main.UAV, depth.depthSRV);
 	else
-		DrawFog(main.texture, main.UAV, depth.depthSRV);
+		DrawFog(main.texture, main.UAV, depth.depthSRV, a_afterHaze);
 	globals::game::shadowState->GetRuntimeData().stateUpdateFlags.set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);
 }
 
@@ -783,7 +787,7 @@ bool FluidFieldGroundFog::EnsureNoise()
 	return SUCCEEDED(device->CreateSamplerState(&samplerDesc, shadowSampler.put()));
 }
 
-void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11UnorderedAccessView* a_main, ID3D11ShaderResourceView* a_depth)
+void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11UnorderedAccessView* a_main, ID3D11ShaderResourceView* a_depth, bool a_afterHaze)
 {
 	const auto active = ActiveSettings();
 	if (drawFailed || active.FogDensity <= 0.0f || !EnsureNoise()) {
@@ -794,7 +798,17 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 	auto* context = globals::d3d::context;
 	if (!groundFogCS) {
 		groundFogCS.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\FluidField\\GroundFogCS.hlsl", {}, "cs_5_0")));
-		groundFogCompositeCS.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\FluidField\\GroundFogCS.hlsl", { { "COMPOSITE", "" } }, "cs_5_0")));
+		// 4z4: with the haze's defines, as Atmosphere and Fog compiles its composite (ViewAtmosphere::CompositeEnabled)
+		std::vector<std::pair<const char*, const char*>> compositeDefines{ { "COMPOSITE", "" } };
+		if (globals::features::physicalSky.loaded)
+			compositeDefines.emplace_back("PHYSICAL_SKY", "");
+		if (globals::features::exponentialHeightFog.loaded)
+			compositeDefines.emplace_back("EXP_HEIGHT_FOG", "");
+		if (globals::features::ibl.loaded)
+			compositeDefines.emplace_back("IBL", "");
+		if (globals::features::dynamicCubemaps.loaded)
+			compositeDefines.emplace_back("DYNAMIC_CUBEMAPS", "");
+		groundFogCompositeCS.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\FluidField\\GroundFogCS.hlsl", compositeDefines, "cs_5_0")));
 		groundFogTemporalCS.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\FluidField\\GroundFogCS.hlsl", { { "TEMPORAL", "" } }, "cs_5_0")));
 		constexpr const char* TOP_PASSES[] = { "0", "1", "2", "3", "4" };
 		for (int i = 0; i < 5; i++) {
@@ -1045,9 +1059,33 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 	ID3D11ShaderResourceView* halfSRVs[] = { fogHistory[current]->srv.get(), fogHistoryDistance[current]->srv.get() };
 	context->CSSetShaderResources(8, 2, halfSRVs);
 	context->CSSetUnorderedAccessViews(0, 1, &a_main, nullptr);
+	if (a_afterHaze) {
+		// 4z4: the haze's inputs as Atmosphere and Fog's composite binds them (the pixel shaders still hold Exponential Height
+		// Fog's volumes), and this frame's fog distance at t39, which turns the haze on in the composite
+		// shortcut: copies ViewAtmosphere::CompositeAfterWater's slot list (item 18: their code untouched); update it if theirs changes
+		for (const uint32_t slot : { 19u, 22u, 31u, 76u, 77u, 78u, 79u }) {
+			winrt::com_ptr<ID3D11ShaderResourceView> inherited;
+			context->PSGetShaderResources(slot, 1, inherited.put());
+			ID3D11ShaderResourceView* srv = inherited.get();
+			context->CSSetShaderResources(slot, 1, &srv);
+		}
+		auto& sky = globals::features::physicalSky;
+		ID3D11ShaderResourceView* luts[] = { sky.texTrLut ? sky.texTrLut->srv.get() : nullptr, sky.texSvLut ? sky.texSvLut->srv.get() : nullptr, sky.texApLut ? sky.texApLut->srv.get() : nullptr, sky.texApShadow ? sky.texApShadow->srv.get() : nullptr };
+		context->CSSetShaderResources(61, 4, luts);
+		ID3D11ShaderResourceView* clouds[] = { sky.texVolFilteredTr ? sky.texVolFilteredTr->srv.get() : nullptr, sky.texVolFilteredLum ? sky.texVolFilteredLum->srv.get() : nullptr, sky.texShadowVolume ? sky.texShadowVolume->srv.get() : nullptr, sky.texLightningChannels ? sky.texLightningChannels->srv.get() : nullptr };
+		context->CSSetShaderResources(110, 4, clouds);
+		ID3D11ShaderResourceView* hazeDistances[] = { fogHalfDistance->srv.get(), nullptr, sky.texVolFilteredAux ? sky.texVolFilteredAux->srv.get() : nullptr };
+		context->CSSetShaderResources(39, 3, hazeDistances);
+		globals::features::viewAtmosphere.Bind(true);
+	}
 	context->CSSetShader(groundFogCompositeCS.get(), nullptr, 0);
 	context->Dispatch(dispatch.x, dispatch.y, 1);
 	UnbindAll(context);
+	if (a_afterHaze) {
+		ID3D11ShaderResourceView* none[4]{};
+		for (const auto& [start, count] : std::initializer_list<std::pair<uint32_t, uint32_t>>{ { 31, 1 }, { 39, 3 }, { 61, 4 }, { 76, 4 }, { 110, 4 }, { 125, 3 } })
+			context->CSSetShaderResources(start, count, none);
+	}
 	// Cloud Shadows keeps its map at t25 for every compute pass; the temporal pass borrowed the slot
 	context->CSSetShaderResources(25, 1, &cloudSRV);
 	globals::profiler->EndPass();
