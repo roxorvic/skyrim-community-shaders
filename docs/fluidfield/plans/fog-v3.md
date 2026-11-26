@@ -1190,6 +1190,36 @@ four captures with `C:/dev/cs-deploy/tools/rdc/fog-1126/`; no setting changes.
   outdoor 2 x 2 loop is unchanged. Expect the radial fan gone, about +0.005 ms.
 - **4y4 (TEMP).** The 11-24 hole log back in `GroundTiles.cpp` for one session (`ee39abd16`), to be removed again.
 
+### 4z. Haze, god rays, local light depth, movers (added 2026-11-26, Victor's requests)
+
+Diagnosis and options in `C:/dev/cs-deploy/tools/fog-issues/`: `vl-ehf-integration.md` (a, b, d), `local-light-depth.md`
+(option 1) and `mover-variety.md`, approved 2026-11-26 (`requests-1126.md`, "Decisions"). One item, one commit, one check
+each, in order 4z1 to 4z7. The exact edits are in `C:/dev/cs-deploy/tools/rdc/fog-look-4z/spec/spec.py`. No setting
+changes.
+
+- **4z1 (TEMP).** Once a second, a log line with what the player and their mount push (radius, heights over the feet,
+  speed) and the mount's leg bones: the horse's real radius, and whether the rider's feet push. For one riding session,
+  then removed.
+- **4z2 (local light, option 1).** Local lights shade the fog Beer-Lambert from the column's top, at twice the sun's
+  coefficient, with a 0.1 floor and a level (1.48) that keeps 4w's lit-fog mean (replay 133354: 1.00). The bottom/top
+  factor no longer applies to them. A look lever: Victor judges it in game.
+- **4z3 (item 21).** Where Atmosphere and Fog composites the haze (its post-water hook), the fog draws right after it,
+  before the effects, so flames and particles draw over the fog. Elsewhere it draws after the world, as before.
+- **4z4 (item 18, with a = b = d).** After the haze composite, our composite lays the haze over the fog at the fog's own
+  distance `d`: `T_f · scene + T_h(0..d) · L_f + (1 − T_f) · L_h(0..d)`, with `ViewMedium::SampleViewMedium` and the
+  haze composite's bindings. t19 and t22 are left to EHF in the composite. Without the haze, unchanged.
+- **4z5 (god rays, option d).** Volumetric Lighting's composite multiplies its rays by our fog's transmittance
+  (`P · T_f`: all the rays taken as behind the fog). Inert with VL off or no fog drawn. Its look waits on an exterior
+  capture.
+- **4z6 (shedding).** Every push sheds like a wake: lobes that alternate sides, random in strength and length, weaken
+  one side's shove, never strengthen it. Bodies from 96 u wide also get the shed vortex's sideways kick. Lab (4z): the
+  horse's wake stops repeating (carry correlation 1.00 -> -0.3 to 0.1 at 1-2 s, 0.87 at 3 s); sharpness p99 and lift at
+  or under today's for every kind of push; the single sharpest frame up to 9% over today's for whole-body pushes of
+  36-96 u.
+- **4z7 (bones).** Each creature leg's lowest bone pushes the fog too, at the narrowest push (18 u) and 0.1 of the
+  body's share, over the body's round push, which stays: legs alone at a visible strength came out 2-7x today's
+  sharpest. Humanoids already push by their feet, calves and hips.
+
 ### 4m. Wisps fade out within the fog's reach (added 2026-11-24, march review)
 
 **Why:** wisps fade out from the fog's top to twice its top, which with full billow and lift is 3.6 times the depth; the
