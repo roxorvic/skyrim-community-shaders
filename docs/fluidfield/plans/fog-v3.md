@@ -1071,6 +1071,111 @@ Shadows' map plus the terrain and cloud shadows), a few ALU per texel in the mar
 **Accept (if done):** fxc every variant; Fog Cells' and the march's time measured; a low-sun capture with fog by a rock
 past 12.5 m, replayed against per-sample sun as above, the error visibly lower.
 
+### 4x. Spikes, wisps, cuts from above, volume, jitter (added 2026-11-26, Victor's feedback on 860db66ff)
+
+Causes and options: `C:/dev/cs-deploy/tools/fog-issues/feedback-4w-analysis.md` (A1, A2, D, C1, E1 + E3, approved);
+4x6 and 4x7 added by Victor the same day. One item, one commit, one check each, in order 4x1 to 4x7. The exact edits
+are in `C:/dev/cs-deploy/tools/rdc/fog-look-4x/spec/spec.py`; `check.py` and `verify.py` as for 4w. No setting changes
+(no `.ini` bump). The game load is batched at the end; the replays wait for new captures (those of 102234 are gone, and
+they predate 4w1's constant buffer).
+
+#### 4x1. The whole column smoothed per cell
+
+**Why:** Victor: spiky movement of the top, spiky peaks round the actor. 4h smoothed only the depth. The velocity
+(DrawA.zw), which shifts the noise by up to `MAX_FLOW` x `FLOW_PERIOD` = 500 u, and the churn (DrawB.x), which lifts the
+top and raises wisps, stayed per cell, so next to a mover they jump from cell to cell: needles and pointed tents.
+
+**Do:** TOP 3's 3 x 3 loop sums the whole `Column` texel; DrawA.zw and DrawB.x take the smoothed values. The fill
+branch (cells under rocks and logs) is unchanged. No new loads.
+
+**Accept:** fxc: only TOP 3 changes (all 16); `verify.py 4x1`. In game: no needles in the wake, lift and wisps rounded.
+
+#### 4x2. Pushes at least 1.5 cells wide
+
+**Why:** `LEAST_RADIUS` 0.75 cells (9 u) is under the legs' 11-12 u: the shove peaks inside the first ring of cells, and
+the sim piles the fog in ridges one or two cells wide.
+
+**Do:** `LEAST_RADIUS` 1.5 (18 u). `spread` keeps each push's total. The cut is not scaled by `spread`, but every mover
+that cuts (spells, wakes, blasts, shouts) is 18 u or wider already, so cuts are unchanged.
+
+**Accept:** `FluidFieldSolverTest` passes with the same numbers (its movers are 24 u, 1.5 of its 16 u cells, so
+unchanged); with case 5's mover at 12 u (a temporary edit, not committed) the push conserves fog and piles ahead and
+thins behind, before and after. In game: wider, rounder parting; Victor judges whether the wakes are still crisp enough.
+
+#### 4x3. Wisps soft and short-lived
+
+**Why:** Victor: wisps not soft, should fade quicker. Their onset `saturate(noise * 4 - 2.6)` has a kink on a 40% Worley
+noise (crisp polygonal edges), and `1 - smoothstep` keeps nearly full density just over the top.
+
+**Do:** `WISP_REACH` 1.0 to 0.6 (`FLUFF_REACH` follows, 2.8 to 2.4: the rays' band and the cell tops tighten, nothing
+else shows); onset `w = saturate((noise - 0.62) * 3.3)`, used as `w * w`; height fade `(1 - saturate(x))^2`;
+`WISP_DENSITY` 0.35 to 0.75.
+
+**Offline** (real noise textures, still fog, 4w3's top, 27 u pools / 13 u flats): the squared onset halves the wisps'
+mean density where they leave the top (0.0134 to 0.0059 / 0.0191 to 0.0092); 0.75 brings it back (solves 0.80 / 0.73),
+its p99 too (0.12 to 0.11). The mass over the top is then 0.49x / 0.41x, and its mean height over the top 7.5 to
+3.7 u / 4.8 to 2.7 u: half as tall, gone twice as fast. The analysis' 0.45 would leave 0.6x the density at the top.
+
+**Accept:** fxc: the march and the passes that use `FLUFF_REACH`; `verify.py 4x3`. In game: wisps translucent at their
+edges, thinning at once over the top, gone within about half the old height.
+
+#### 4x4. The contact cut bilinear
+
+**Why:** Victor, from above: glitchy, see-through like water. `Uncut` reads one 6 u texel with no softness across xy,
+so each leg cuts a square hole, larger than the leg, that jumps texel by texel as it moves.
+
+**Do:** the cut worked out at the four nearest texels and blended bilinearly. Gather is no option: R32_UINT has no
+`SHADER_GATHER` support (`CheckFormatSupport` on this PC's GPU and on WARP; fxc compiles it, but its result is
+undefined). So four Loads of ContactHigh, and only next to a contact four of ContactLow: 4 loads per fog sample within
+the contact map (was 2), 8 by a contact. The texels are marked by their centres' distance, so the 0.5 contour stays on
+the capsule's edge: `LEG_RADIUS` unchanged.
+
+**Accept:** fxc: the march changes; `verify.py 4x4`. March time by replay once there are captures. In game, from above:
+round, soft leg holes that move smoothly.
+
+#### 4x5. Billows shade themselves; softer clump edges
+
+**Why:** a layer reads as volume when its light varies inside it, at clump scale. The self-shade is the column's depth
+over a point only, so billows standing over it are lit evenly, like flat fog at their height.
+
+**Do:** the billow's top without the lift (`billowTop`); `shading` gains `BILLOW_SHADE * max(min(billowTop, top) -
+max(height, depth), 0)`, `BILLOW_SHADE` 0.15: undersides darken, crowns stay lit, and the lift adds no shade (stirred
+fog stays as lit, 4c). The clumps' ramp `saturate(noise * 2.2 - 0.6)` becomes a smoothstep over the same range.
+
+**Offline** (Density 0.051): the billow's mean density is 0.06 / 0.02 of the column's (pools / flats; the top softens
+over 0.8 of the depth). Sky shade weighted by density, pools: 0.06 changes nothing visible; 0.15 the body -5.5% (flats
+-1.4%), billows 0.90 on average (p10 0.87); 0.25 -8.8%, billows 0.84; 0.5 (the analysis' figure) -16%, which would undo
+4w's level. The clumps' smoothstep keeps the body's mass (+0.01%).
+
+**Accept:** fxc: the march changes; `verify.py 4x5`. Replays of 35826 / 84688 term-split when there are captures: thick
+fog within 6% of 4w7's (1.48x / 2.72x the ground), the top over the floor not lower than 4w7's. In game, Riverwood at
+12:30 clear (Victor's "looking very good"): the same level, clumps with darker undersides.
+
+#### 4x6. Blue-noise jitter
+
+**Why:** speckle at the fog's opacity edges that the history does not resolve (later pass, 2026-11-25, 37425; 4b). The
+march jitters with IGN per half-resolution pixel, scrolled over 16 frames.
+
+**Do:** Screen Space GI's spatiotemporal blue noise (`fast_2uges.dds`, FAST: R8G8, 64 frames of 128 x 128 stacked
+down), loaded by `ScreenSpaceGI::SetupResources` whenever SSGI is loaded, on or off, bound at t35 for the march; texel
+`(pixel & 127, (FrameCount & 63) * 128 + (pixel.y & 127))`, x, as SSGI's `SpatioTemporalNoise`. `HasBlueNoise` takes the
+constant buffer's last slot (was `pad`). Without SSGI (or if its noise failed to load) IGN as before. Nothing copied.
+
+**Accept:** fxc: every variant (the constant buffer); DLL builds; `verify.py 4x6`. Not measurable offline (a capture
+holds neither t35 nor the history the noise resolves into, before this build). In game: less speckle at edges round the
+player and through shrubs, no visible tiling. A replay A/B once there are captures of this build.
+
+#### 4x7. The far half skipped behind an opaque near half (measured first)
+
+**Why:** `MarchHalf` never stops on transmittance, and the far half always runs.
+
+**Do (only if the replay shows a gain):** `OPAQUE_TRANSMITTANCE` 0.002: the far half is marched only where the near half
+lets more through; one branch outside the loops. The error is at most 0.2% of the far half's light.
+
+**Measure:** on captures of 4w1 or later, the share of the march's rays whose near half is opaque, and the march's time
+with and without (2c: its time follows the code's shape). Kept only if faster on every capture by more than the
+run-to-run spread; otherwise the result is recorded here and the item dropped.
+
 ### 4m. Wisps fade out within the fog's reach (added 2026-11-24, march review)
 
 **Why:** wisps fade out from the fog's top to twice its top, which with full billow and lift is 3.6 times the depth; the
