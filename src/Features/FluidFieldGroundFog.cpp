@@ -560,9 +560,10 @@ void FluidFieldGroundFog::Prepass()
 	fogReady = true;
 }
 
-void FluidFieldGroundFog::DrawAfterWorld()
+void FluidFieldGroundFog::DrawAfterWorld(bool a_afterHaze)
 {
-	if (!IsActive())
+	// 4z3: drawn after the haze composite this frame, so not again after the world
+	if (!IsActive() || (!a_afterHaze && hazeFrame == globals::state->frameCount))
 		return;
 	// Why nothing was drawn, for the settings UI
 	const auto skip = [&](const char* a_why) { drawSkipped = a_why; };
@@ -598,6 +599,8 @@ void FluidFieldGroundFog::DrawAfterWorld()
 	}
 	drawCount++;
 	skip(nullptr);
+	if (a_afterHaze)
+		hazeFrame = globals::state->frameCount;
 	if (showGround)
 		DrawDebug(main.UAV, depth.depthSRV);
 	else

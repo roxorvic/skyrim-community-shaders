@@ -95,8 +95,9 @@ struct FluidFieldGroundFog : Feature
 	/** @brief Loaded and enabled. */
 	bool IsActive() const { return loaded && settings.Enabled; }
 
-	/** @brief D21: draws the fog over the finished world, before first person, TAA and tonemapping. */
-	void DrawAfterWorld();
+	/** @brief D21: draws the fog over the finished world, before first person, TAA and tonemapping. 4z3: a_afterHaze right
+	 * after Atmosphere and Fog's haze composite, before the effects; then not again after the world that frame. */
+	void DrawAfterWorld(bool a_afterHaze = false);
 
 private:
 	void Release();
@@ -248,6 +249,7 @@ private:
 	/** @brief For the UI: why the last draw was skipped (null: drawn), the target it went to, and draws a frame. */
 	const char* drawSkipped = "not called yet";
 	uint32_t drawTarget = 0, drawFrame = 0, drawCount = 0, drawsAFrame = 0;
+	uint32_t hazeFrame = UINT32_MAX;  ///< 4z3: the frame it last drew right after the haze composite
 	/** @brief The rays' bounds (GroundFogCS's TOP passes): the fog's highest top per 64-unit texel round the player, then
 	 * dilated into fogTop's first mip, with max mips. */
 	static constexpr uint32_t TOP_TEXELS = 512, TOP_MIPS = 7;

@@ -668,6 +668,10 @@ void Deferred::Hooks::PostWater_SetCamera::thunk(void* graphicsState, RE::NiCame
 {
 	func(graphicsState, camera, flags);
 	globals::features::viewAtmosphere.CompositeAfterWater();
+	// 4z3 (fog v3 item 21): the ground fog over the hazed scene and before the effects, so flames draw over it
+	if (FluidFieldSim::Field::AnyActive() && globals::features::viewAtmosphere.CompositeEnabled() &&
+		(globals::state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections)) == 0)
+		FluidFieldSim::Field::Get().DrawAfterWorld(true);
 }
 
 void Deferred::Hooks::InstallPostWaterHook()

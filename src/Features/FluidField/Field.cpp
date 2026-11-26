@@ -139,11 +139,11 @@ namespace FluidFieldSim
 			SnapshotCamera();
 	}
 
-	void Field::DrawAfterWorld()
+	void Field::DrawAfterWorld(bool a_afterHaze)
 	{
 		if (!globals::state->inWorld || !globals::game::renderer)
 			return;
 		if (auto& groundFog = globals::features::fluidFieldGroundFog; groundFog.IsActive())
-			groundFog.DrawAfterWorld();
+			groundFog.DrawAfterWorld(a_afterHaze);
 	}
 }

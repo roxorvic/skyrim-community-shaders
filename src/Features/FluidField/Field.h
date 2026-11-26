@@ -54,8 +54,9 @@ namespace FluidFieldSim
 
 		/** @brief From the deferred passes, before the water: snapshots the main camera. */
 		void DrawBeforeWater();
-		/** @brief After the world (water included): the ground fog. */
-		void DrawAfterWorld();
+		/** @brief After the world (water included): the ground fog. 4z3: a_afterHaze from Deferred's post-water hook, right
+		 * after the haze composite; then not again after the world that frame. */
+		void DrawAfterWorld(bool a_afterHaze = false);
 
 		/** @brief Longest step simulated in one frame, so a hitch does not fling the simulation. */
 		static constexpr float MAX_STEP_SECONDS = 1.0f / 20.0f;
