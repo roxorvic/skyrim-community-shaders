@@ -1176,6 +1176,20 @@ lets more through; one branch outside the loops. The error is at most 0.2% of th
 with and without (2c: its time follows the code's shape). Kept only if faster on every capture by more than the
 run-to-run spread; otherwise the result is recorded here and the item dropped.
 
+### 4y. Dither and spikes from the 26 Nov captures (added 2026-11-26)
+
+Diagnosis and specs: `C:/dev/cs-deploy/tools/fog-issues/captures-1126-dither-spikes.md` (D1, D2, S1 approved; S1 indoor
+path only until Victor has tested it). One item, one commit, one check each, in order 4y1 to 4y4. Checks are replays of the
+four captures with `C:/dev/cs-deploy/tools/rdc/fog-1126/`; no setting changes.
+
+- **4y1 (D1).** The temporal pass clamps the history to the 3 x 3 mean +- 1 sigma, inside the min/max. Expect the lag error
+  down 15-25% on the moving captures, the still one no worse, temporal about +0.005 ms.
+- **4y2 (D2).** Twice the steps per half where last frame's history opacity is partial (0.05 to 0.9). Expect about 1.3-1.4x
+  less speckle there, at most +0.2 ms of march.
+- **4y3 (S1, indoor).** The flow offset shortened where the 2 x 2 DrawA velocity changes fast, so it never folds. The
+  outdoor 2 x 2 loop is unchanged. Expect the radial fan gone, about +0.005 ms.
+- **4y4 (TEMP).** The 11-24 hole log back in `GroundTiles.cpp` for one session (`ee39abd16`), to be removed again.
+
 ### 4m. Wisps fade out within the fog's reach (added 2026-11-24, march review)
 
 **Why:** wisps fade out from the fog's top to twice its top, which with full billow and lift is 3.6 times the depth; the
