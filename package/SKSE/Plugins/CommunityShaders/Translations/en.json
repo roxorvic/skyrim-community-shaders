@@ -1352,6 +1352,8 @@
     "feature.fluid_field_ground_fog.distant_reach_now": "Distant fog reaches %.0f m",
     "feature.fluid_field_ground_fog.distant_reach_tooltip": "How far the distant fog reaches, as a share of the distant terrain's reach. It lies on the distant terrain, not on water.",
     "feature.fluid_field_ground_fog.draw_status": "Fog draw: %s; %u a frame, into render target %u",
+    "feature.fluid_field_ground_fog.dump_ground_jobs": "Dump Ground Jobs (TEMP)",
+    "feature.fluid_field_ground_fog.dump_ground_jobs_tooltip": "TEMP: rebuilds the ground tile under you and its eight neighbours once and writes their inputs beside the ground cache (x.y.job), for the offline harness.",
     "feature.fluid_field_ground_fog.ease_in": "Ease In",
     "feature.fluid_field_ground_fog.ease_in_tooltip": "How long fog takes to form back where it was parted or drained away.",
     "feature.fluid_field_ground_fog.enabled": "Enabled",

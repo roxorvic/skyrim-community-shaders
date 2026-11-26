@@ -124,6 +124,9 @@ void FluidFieldGroundFog::DrawDebugSection()
 	Tooltip(T(TKEY("debug_navmesh_tooltip"), "Indoors, draws the cell's navmesh round you as lines (seen through walls): green level with your feet, blue below, yellow above. Fog lies on it."));
 	if (Util::Button(T(TKEY("reset_field"), "Reset Field")))
 		queuedReset = true;
+	if (Util::Button(T(TKEY("dump_ground_jobs"), "Dump Ground Jobs (TEMP)")))
+		queuedDump = true;
+	Tooltip(T(TKEY("dump_ground_jobs_tooltip"), "TEMP: rebuilds the ground tile under you and its eight neighbours once and writes their inputs beside the ground cache (x.y.job), for the offline harness."));
 
 	ImGui::SeparatorText(T(TKEY("tuning"), "Tuning (not saved)"));
 	ImGui::SliderFloat(T(TKEY("debug_noise_flow"), "Noise Scroll"), &noiseFlow, 0.0f, 8.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
@@ -542,6 +545,8 @@ void FluidFieldGroundFog::Prepass()
 	const auto playerPos = field.GetPlayerPosition();
 	const auto start = std::chrono::steady_clock::now();
 	globals::profiler->BeginPass("FluidField::Fog Ground");
+	if (queuedDump.exchange(false))
+		ground.DumpJobs(playerPos.x, playerPos.y);
 	ground.Update(globals::d3d::device, context, field.GetLandscape(), field.GetWater(), playerPos.x, playerPos.y, field.GetDeltaTime());
 	FluidFieldSim::LandscapeDepth::SetEnabled(!interior);
 	// The distant fog fades in from 80% of the near fog's reach (GroundFogCS DISTANCE_FADE): landscape wholly inside that,

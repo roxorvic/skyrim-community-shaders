@@ -37,37 +37,13 @@ namespace FluidFieldSim
 		constexpr float TRUNK_REACH = 200.0f;
 		/** @brief A tree's triangle facing up or down more than this is a branch, not its trunk. */
 		constexpr float TRUNK_FACING = 0.5f;
-		/** @brief Rock standing less than this over the ground is ground (a log's flat base plate, debris lying on the grass). */
-		constexpr float ROCK_RISE = 16.0f;
-		/** @brief A triangle facing down this much is an underside (an overhang's); facing down from LEAN_FACING, only under a
-		 * top less than LIP_THICKNESS over it: a curved lip's steeper faces count, a leaning cliff's face does not (fog drew up
-		 * it, SS 2508; without them a slab's lip had holes, SS 2509). */
+		/** @brief A triangle facing down this much is an underside (an overhang's); facing down from LEAN_FACING, a lean one
+		 * (GroundBuild takes it only under a thin top). */
 		constexpr float UNDERSIDE_FACING = -0.3f;
 		constexpr float LEAN_FACING = -0.1f;
-		constexpr float LIP_THICKNESS = 120.0f;
-		/** @brief Texels out to which an underside fills the holes in a curved one (faces too steep to count, texel centres
-		 * between its triangles), where the top stands well over the land. */
-		constexpr int UNDERSIDE_FILL = 3;
-		/** @brief An overhang's underside clears the floor under it by at least this much. */
-		constexpr float OVERHANG_CLEARANCE = 40.0f;
-		/** @brief A gap under an overhang lower than this is solid (roots, a lip resting on the ground): no level there. */
-		constexpr float LEAST_GAP = 24.0f;
-		/** @brief The lower level's flags carry the gap over its floor (to the underside) in their higher bits: flags + gap * GAP_SCALE. */
-		constexpr float GAP_SCALE = 32.0f;
-		/** @brief A slope rising this much per texel on both sides of one is steep (~50 deg); a single step is a ledge, not a slope. */
-		constexpr float STEEP_RISE = 1.2f * GroundTiles::TEXEL;
 
 		/** @brief Bump when the build changes: older cached tiles are ignored. */
 		constexpr uint32_t CACHE_VERSION = 19;
-		/** @brief Indoors, a mesh floor within this height of the navmesh's is ground (navmeshes float a little over the floor and
-		 * ramp over steps). */
-		constexpr float NAVMESH_REACH = 48.0f;
-		/** @brief Indoors, the navmesh's floor is widened this many texels into the gaps it leaves at walls and props (48 units),
-		 * so fog reaches the walls. */
-		constexpr int32_t NAVMESH_WIDEN = 6;
-		/** @brief Indoors, a rock top this close to a neighbouring ground top is a step's or ledge's edge (its riser's faces), not a
-		 * rock: ground (item 9; as rock the draw skipped it and took the floor below, and fog hung over the riser). */
-		constexpr float STEP_EDGE = 8.0f;
 		/** @brief Indoors, seconds after entering before a tile may settle (outdoors the landscape's loading gives the
 		 * statics' 3D that time: indoors, tiles settled empty before the room had loaded, and were cached so). */
 		constexpr double INTERIOR_SETTLE_SECONDS = 5.0;
@@ -129,12 +105,6 @@ namespace FluidFieldSim
 			// The model's own box (its 3D's bounds hold the flames and smoke too), a little past its edge
 			const auto size = a_ref.GetBoundMax() - a_ref.GetBoundMin();
 			return std::clamp(0.5f * std::max(size.x, size.y) * a_ref.GetScale() + HEAT_MARGIN, LEAST_HEAT, MOST_HEAT);
-		}
-
-		/** @brief The cross product's z of two edges: twice the triangle's signed area seen from above. */
-		float Area2(const float* a_a, const float* a_b, const float* a_c)
-		{
-			return (a_b[0] - a_a[0]) * (a_c[1] - a_a[1]) - (a_b[1] - a_a[1]) * (a_c[0] - a_a[0]);
 		}
 
 		/** @brief The worldspace whose land the current one uses. */
@@ -329,7 +299,7 @@ namespace FluidFieldSim
 				const uint16_t* index = renderer->rawIndexData + static_cast<std::size_t>(i) * 3;
 				if (index[0] >= counts.vertexCount || index[1] >= counts.vertexCount || index[2] >= counts.vertexCount)
 					continue;
-				Triangle triangle;
+				Triangle triangle{ .rock = modelClass == ModelClass::Walls || modelClass == ModelClass::Tree, .terrain = modelClass == ModelClass::Terrain };
 				const RE::NiPoint3* corners[3] = { &points[index[0]], &points[index[1]], &points[index[2]] };
 				float* out[3] = { triangle.a, triangle.b, triangle.c };
 				for (int k = 0; k < 3; k++) {
@@ -668,7 +638,7 @@ namespace FluidFieldSim
 		std::vector<std::unique_ptr<Job>> fresh;
 		std::vector<std::pair<float, Slot*>> builds;
 		for (auto& slot : state) {
-			if (slot.inFlight || slot.x == INT32_MIN || (slot.built && slot.final))
+			if (slot.inFlight || slot.x == INT32_MIN || (slot.built && slot.final && !slot.dump))
 				continue;
 			if (!slot.built && !slot.missed) {
 				fresh.push_back(std::make_unique<Job>(Job{ .x = slot.x, .y = slot.y, .loadOnly = true }));
@@ -699,20 +669,18 @@ namespace FluidFieldSim
 		std::ranges::sort(builds, {}, &std::pair<float, Slot*>::first);
 		for (std::size_t i = 0; i < builds.size() && i < BUILDS_PER_FRAME; i++) {
 			Slot& slot = *builds[i].second;
-			auto job = std::make_unique<Job>(Job{ .x = slot.x, .y = slot.y, .loadOnly = false, .settled = slot.settled, .interior = interior != nullptr });
-			const float min[2] = { slot.x * TILE_UNITS - TEXEL, slot.y * TILE_UNITS - TEXEL }, max[2] = { (slot.x + 1) * TILE_UNITS + TEXEL, (slot.y + 1) * TILE_UNITS + TEXEL };
+			auto job = std::make_unique<Job>(Job{ .x = slot.x, .y = slot.y, .loadOnly = false, .settled = slot.settled, .interior = interior != nullptr, .dump = slot.dump });
+			// 5a2: the job's whole margin (GroundBuild reads what it needs of it) and the cell's whole navmesh
+			constexpr float MARGIN = GroundBuild::JOB_MARGIN * TEXEL;
+			const float min[2] = { slot.x * TILE_UNITS - MARGIN, slot.y * TILE_UNITS - MARGIN }, max[2] = { (slot.x + 1) * TILE_UNITS + MARGIN, (slot.y + 1) * TILE_UNITS + MARGIN };
 			job->landscape = a_landscape.Subset(min[0], min[1], max[0], max[1]);
 			a_water.CollectPlanes(min[0], min[1], max[0], max[1], job->water);
 			meshes.Copy(min, max, job->triangles);
-			// As far out as Build spreads the navmesh floor (NAVMESH_WIDEN texels past its margin), so neighbouring tiles agree
-			constexpr float SPREAD = NAVMESH_WIDEN * TEXEL;
-			for (const auto& triangle : navmesh)
-				if (std::max({ triangle.a[0], triangle.b[0], triangle.c[0] }) >= min[0] - SPREAD && std::min({ triangle.a[0], triangle.b[0], triangle.c[0] }) <= max[0] + SPREAD &&
-					std::max({ triangle.a[1], triangle.b[1], triangle.c[1] }) >= min[1] - SPREAD && std::min({ triangle.a[1], triangle.b[1], triangle.c[1] }) <= max[1] + SPREAD)
-					job->navmesh.push_back(triangle);
+			job->navmesh = navmesh;
 			fresh.push_back(std::move(job));
 			slot.inFlight = true;
 			slot.dirty = false;
+			slot.dump = false;
 			slot.lastBuild = clock;
 		}
 		if (!fresh.empty()) {
@@ -755,7 +723,7 @@ namespace FluidFieldSim
 				result.miss = !file || !file.read(reinterpret_cast<char*>(header), sizeof(header)) || header[0] != CACHE_MAGIC || header[1] != CACHE_VERSION ||
 				              !file.read(reinterpret_cast<char*>(result.texels.data()), static_cast<std::streamsize>(result.texels.size() * sizeof(float)));
 			} else {
-				Build(*job, result.texels);
+				Build(*job, result.texels, job->dump ? std::filesystem::path(path).replace_extension(".job") : std::filesystem::path());
 				// A tile with no ground at all is never cached (an interior read before its room loaded)
 				const bool anyGround = std::ranges::any_of(std::views::iota(std::size_t{ 0 }, result.texels.size() / 4), [&](std::size_t i) { return result.texels[i * 4] > NO_GROUND; });
 				if (job->settled && anyGround) {
@@ -777,303 +745,49 @@ namespace FluidFieldSim
 		}
 	}
 
-	void GroundTiles::Build(const Job& a_job, std::vector<float>& o_texels)
+	void GroundTiles::DumpJobs(float a_x, float a_y)
 	{
-		// One texel of margin round the tile, so steepness at its edge sees its neighbours
-		constexpr int32_t N = TILE_TEXELS + 2;
-		const float originX = a_job.x * TILE_UNITS - TEXEL, originY = a_job.y * TILE_UNITS - TEXEL;
-		// Per texel: the top surface; the landscape (or water) under everything; the highest underside under the top, and the
-		// floor under that (D195)
-		std::vector<float> heights(N * N, NO_GROUND), rock(N * N, NO_GROUND), land(N * N, NO_GROUND), under(N * N, NO_GROUND), lower(N * N, NO_GROUND), lowerRock(N * N, NO_GROUND);
-		std::vector<uint8_t> flags(N * N, 0), steepTop(N * N, 0), lowerFlags(N * N, 0), steepLower(N * N, 0);
-		for (int32_t y = 0; y < N; y++) {
-			for (int32_t x = 0; x < N; x++) {
+		// TEMP (5a2): the tile under the player and its eight neighbours, rebuilt once with their jobs written beside the cache
+		const auto x = static_cast<int32_t>(std::floor(a_x / TILE_UNITS)), y = static_cast<int32_t>(std::floor(a_y / TILE_UNITS));
+		for (int32_t dy = -1; dy <= 1; dy++)
+			for (int32_t dx = -1; dx <= 1; dx++)
+				if (Slot& slot = SlotOf(state, x + dx, y + dy); slot.x == x + dx && slot.y == y + dy) {
+					slot.dump = true;
+					slot.dirty = true;
+					slot.nextCheck = 0.0;
+					slot.lastBuild = -1e9;
+				}
+		std::scoped_lock lock(mutex);
+		logger::info("[Fluid Field] TEMP ground job dump: tiles round ({}, {}) into {}", x, y, workerCacheDir.string());
+	}
+
+	void GroundTiles::Build(Job& a_job, std::vector<float>& o_texels, const std::filesystem::path& a_dump)
+	{
+		// 5a2: the landscape (or water over it) at every texel centre of the job's margin, then the core
+		GroundBuild::Input input{ .x = a_job.x, .y = a_job.y, .settled = a_job.settled, .interior = a_job.interior, .triangles = std::move(a_job.triangles), .navmesh = std::move(a_job.navmesh) };
+		constexpr int32_t L = GroundBuild::JOB_TEXELS;
+		const float originX = a_job.x * TILE_UNITS - GroundBuild::JOB_MARGIN * TEXEL, originY = a_job.y * TILE_UNITS - GroundBuild::JOB_MARGIN * TEXEL;
+		input.land.assign(static_cast<std::size_t>(L) * L * 2, 0.0f);
+		for (int32_t y = 0; y < L; y++) {
+			for (int32_t x = 0; x < L; x++) {
 				const float px = originX + (x + 0.5f) * TEXEL, py = originY + (y + 0.5f) * TEXEL;
 				float height = 0.0f;
+				uint32_t flags = 0;
 				if (!a_job.landscape.SampleHeight(px, py, height))
-					continue;
-				const std::size_t i = static_cast<std::size_t>(y) * N + x;
-				// Water over the land: its surface, no fog for now
-				for (const auto& plane : a_job.water) {
-					if (px >= plane.minX && px <= plane.maxX && py >= plane.minY && py <= plane.maxY && plane.height > height) {
-						height = plane.height;
-						flags[i] = WATER;
-					}
-				}
-				heights[i] = land[i] = height;
-				lowerFlags[i] = flags[i];
-			}
-		}
-		// Every texel centre inside a triangle, with the triangle's height there
-		const auto cover = [&](const GroundMeshes::Triangle& a_triangle, auto&& a_texel) {
-			const float area = Area2(a_triangle.a, a_triangle.b, a_triangle.c);
-			if (std::abs(area) < 1e-4f)
-				return;
-			const float minX = std::min({ a_triangle.a[0], a_triangle.b[0], a_triangle.c[0] }), maxX = std::max({ a_triangle.a[0], a_triangle.b[0], a_triangle.c[0] });
-			const float minY = std::min({ a_triangle.a[1], a_triangle.b[1], a_triangle.c[1] }), maxY = std::max({ a_triangle.a[1], a_triangle.b[1], a_triangle.c[1] });
-			const int32_t x0 = std::max(0, static_cast<int32_t>(std::ceil((minX - originX) / TEXEL - 0.5f))), x1 = std::min(N - 1, static_cast<int32_t>(std::floor((maxX - originX) / TEXEL - 0.5f)));
-			const int32_t y0 = std::max(0, static_cast<int32_t>(std::ceil((minY - originY) / TEXEL - 0.5f))), y1 = std::min(N - 1, static_cast<int32_t>(std::floor((maxY - originY) / TEXEL - 0.5f)));
-			for (int32_t y = y0; y <= y1; y++) {
-				for (int32_t x = x0; x <= x1; x++) {
-					const float p[2] = { originX + (x + 0.5f) * TEXEL, originY + (y + 0.5f) * TEXEL };
-					const float wa = Area2(a_triangle.b, a_triangle.c, p) / area;
-					const float wb = Area2(a_triangle.c, a_triangle.a, p) / area;
-					const float wc = 1.0f - wa - wb;
-					const std::size_t i = static_cast<std::size_t>(y) * N + x;
-					// Outdoors only over the landscape (what hangs past it is not ground); indoors there is none (item 9)
-					if (wa >= 0.0f && wb >= 0.0f && wc >= 0.0f && (land[i] > NO_GROUND || a_job.interior))
-						a_texel(i, wa * a_triangle.a[2] + wb * a_triangle.b[2] + wc * a_triangle.c[2]);
-				}
-			}
-		};
-		// The top: the highest ground, and the highest rock
-		for (const auto& triangle : a_job.triangles) {
-			if (triangle.kind == GroundMeshes::Kind::Underside)
-				continue;
-			cover(triangle, [&](std::size_t i, float z) {
-				if (triangle.kind == GroundMeshes::Kind::Wall)
-					rock[i] = std::max(rock[i], z);
-				else if (z > heights[i]) {
-					heights[i] = z;
-					steepTop[i] = triangle.steep;
-					flags[i] &= ~WATER;
-				}
-			});
-		}
-		// An overhang: the highest underside under the top, clear of the land; then the highest surface well under it
-		for (const auto& triangle : a_job.triangles) {
-			if (triangle.kind == GroundMeshes::Kind::Underside)
-				cover(triangle, [&](std::size_t i, float z) {
-					const float top = std::max(heights[i], rock[i]);
-					if (z < top - 1.0f && z > land[i] + OVERHANG_CLEARANCE && !(triangle.lean && top - z > LIP_THICKNESS))
-						under[i] = std::max(under[i], z);
-				});
-		}
-		for (int pass = 0; pass < UNDERSIDE_FILL; pass++) {
-			std::vector<float> filled(under);
-			for (int32_t y = 1; y < N - 1; y++) {
-				for (int32_t x = 1; x < N - 1; x++) {
-					const std::size_t i = static_cast<std::size_t>(y) * N + x;
-					const float top = std::max(heights[i], rock[i]);
-					if (under[i] > NO_GROUND || land[i] <= NO_GROUND || top < land[i] + 2.0f * OVERHANG_CLEARANCE)
-						continue;
-					for (int32_t dy = -1; dy <= 1; dy++)
-						for (int32_t dx = -1; dx <= 1; dx++) {
-							const float z = under[static_cast<std::size_t>(y + dy) * N + (x + dx)];
-							if (z > NO_GROUND && z < top - 1.0f && z > land[i] + OVERHANG_CLEARANCE)
-								filled[i] = std::max(filled[i], z);
-						}
-				}
-			}
-			under.swap(filled);
-		}
-		for (std::size_t i = 0; i < under.size(); i++)
-			if (under[i] > NO_GROUND)
-				lower[i] = land[i];
-		for (const auto& triangle : a_job.triangles) {
-			if (triangle.kind == GroundMeshes::Kind::Underside)
-				continue;
-			cover(triangle, [&](std::size_t i, float z) {
-				if (under[i] <= NO_GROUND || z > under[i] - OVERHANG_CLEARANCE)
-					return;
-				if (triangle.kind == GroundMeshes::Kind::Wall && !triangle.flat)
-					lowerRock[i] = std::max(lowerRock[i], z);
-				else if (z > lower[i]) {
-					lower[i] = z;
-					steepLower[i] = triangle.steep;
-					lowerFlags[i] &= ~WATER;
-				}
-			});
-		}
-		// TEMP hole log: the ground before rock takes its place
-		const std::vector<float> groundBefore(a_job.interior ? heights : std::vector<float>{});
-		// Rock standing over the ground is the level's top
-		for (std::size_t i = 0; i < heights.size(); i++) {
-			if (heights[i] > NO_GROUND && rock[i] > heights[i] + ROCK_RISE) {
-				heights[i] = rock[i];
-				flags[i] = ROCK;
-			}
-			if (lower[i] > NO_GROUND && lowerRock[i] > lower[i] + ROCK_RISE) {
-				lower[i] = lowerRock[i];
-				lowerFlags[i] = ROCK;
-			}
-		}
-		// Indoors with a navmesh (item 9, Victor's single plane): each column's lowest navmesh floor, widened into the gaps the
-		// navmesh leaves at walls and props (on a grid NAVMESH_WIDEN texels larger each side, so tiles agree at their seams)
-		const bool navmeshed = a_job.interior && !a_job.navmesh.empty();
-		std::vector<float> navFloor;
-		if (navmeshed) {
-			constexpr int32_t W = NAVMESH_WIDEN;
-			const int32_t M = N + 2 * W;
-			const float gridX = originX - W * TEXEL, gridY = originY - W * TEXEL;
-			constexpr float NONE = std::numeric_limits<float>::max();
-			std::vector<float> grid(static_cast<std::size_t>(M) * M, NONE);
-			for (const auto& triangle : a_job.navmesh) {
-				const float area = Area2(triangle.a, triangle.b, triangle.c);
-				if (std::abs(area) < 1e-4f)
-					continue;
-				const int32_t x0 = std::max(0, static_cast<int32_t>(std::ceil((std::min({ triangle.a[0], triangle.b[0], triangle.c[0] }) - gridX) / TEXEL - 0.5f)));
-				const int32_t x1 = std::min(M - 1, static_cast<int32_t>(std::floor((std::max({ triangle.a[0], triangle.b[0], triangle.c[0] }) - gridX) / TEXEL - 0.5f)));
-				const int32_t y0 = std::max(0, static_cast<int32_t>(std::ceil((std::min({ triangle.a[1], triangle.b[1], triangle.c[1] }) - gridY) / TEXEL - 0.5f)));
-				const int32_t y1 = std::min(M - 1, static_cast<int32_t>(std::floor((std::max({ triangle.a[1], triangle.b[1], triangle.c[1] }) - gridY) / TEXEL - 0.5f)));
-				for (int32_t y = y0; y <= y1; y++)
-					for (int32_t x = x0; x <= x1; x++) {
-						const float p[2] = { gridX + (x + 0.5f) * TEXEL, gridY + (y + 0.5f) * TEXEL };
-						const float wa = Area2(triangle.b, triangle.c, p) / area, wb = Area2(triangle.c, triangle.a, p) / area, wc = 1.0f - wa - wb;
-						if (wa < 0.0f || wb < 0.0f || wc < 0.0f)
-							continue;
-						float& cell = grid[static_cast<std::size_t>(y) * M + x];
-						cell = std::min(cell, wa * triangle.a[2] + wb * triangle.b[2] + wc * triangle.c[2]);
-					}
-			}
-			for (int pass = 0; pass < W; pass++) {
-				std::vector<float> widened(grid);
-				for (int32_t y = 1; y < M - 1; y++)
-					for (int32_t x = 1; x < M - 1; x++) {
-						float& cell = widened[static_cast<std::size_t>(y) * M + x];
-						if (cell != NONE)
-							continue;
-						for (int32_t dy = -1; dy <= 1; dy++)
-							for (int32_t dx = -1; dx <= 1; dx++)
-								cell = std::min(cell, grid[static_cast<std::size_t>(y + dy) * M + (x + dx)]);
-					}
-				grid.swap(widened);
-			}
-			navFloor.assign(heights.size(), NO_GROUND);
-			for (int32_t y = 0; y < N; y++)
-				for (int32_t x = 0; x < N; x++) {
-					const float z = grid[static_cast<std::size_t>(y + W) * M + (x + W)];
-					navFloor[static_cast<std::size_t>(y) * N + x] = z == NONE ? NO_GROUND : z;
-				}
-		}
-		// Indoors, a rock top level with ground beside it is a step's edge: ground. Outdoors left as tuned
-		// shortcut: indoors only; outdoor ledges may want it too, test them before widening it
-		if (a_job.interior) {
-			const std::vector<uint8_t> rockFlags(flags);
-			for (int32_t y = 1; y < N - 1; y++)
-				for (int32_t x = 1; x < N - 1; x++) {
-					const std::size_t i = static_cast<std::size_t>(y) * N + x;
-					if (!(rockFlags[i] & ROCK))
-						continue;
-					bool edge = false;
-					for (int32_t dy = -1; dy <= 1 && !edge; dy++)
-						for (int32_t dx = -1; dx <= 1 && !edge; dx++) {
-							const std::size_t j = static_cast<std::size_t>(y + dy) * N + (x + dx);
-							edge = !(rockFlags[j] & ROCK) && heights[j] > NO_GROUND && std::abs(heights[j] - heights[i]) <= STEP_EDGE;
-						}
-					if (edge) {
-						flags[i] = 0;
-						steepTop[i] = 0;
-					}
-				}
-		}
-		// Steep: rising on both sides along an axis (a slope, not a ledge's single step), or a steep landscape mesh face
-		const auto finish = [&](const std::vector<float>& a_heights, std::size_t i, uint32_t a_flag, bool a_steepFace) {
-			for (const std::size_t step : { std::size_t{ 1 }, static_cast<std::size_t>(N) }) {
-				const float before = a_heights[i] - a_heights[i - step], after = a_heights[i + step] - a_heights[i];
-				if (a_heights[i - step] > NO_GROUND && a_heights[i + step] > NO_GROUND && before * after > 0.0f && std::min(std::abs(before), std::abs(after)) > STEEP_RISE)
-					a_flag |= STEEP;
-			}
-			if (a_steepFace && !(a_flag & ROCK))
-				a_flag |= STEEP;
-			if (!(a_flag & (ROCK | STEEP | WATER)))
-				a_flag |= FOG_MAY_FORM;
-			if (!a_job.settled)
-				a_flag |= PROVISIONAL;
-			return static_cast<float>(a_flag);
-		};
-		if (navmeshed) {
-			// One level: the mesh floor nearest the navmesh's floor. The navmesh only says where (it is a plane over steps, the
-			// fog drawn on it floated over the treads); no mesh floor near it, no ground
-			std::vector<float> plane(navFloor.size(), NO_GROUND);
-			for (std::size_t i = 0; i < plane.size(); i++) {
-				if (navFloor[i] <= NO_GROUND)
-					continue;
-				float nearest = NAVMESH_REACH;
-				for (const auto& [height, flag] : { std::pair{ heights[i], flags[i] }, std::pair{ lower[i], lowerFlags[i] } })
-					if (height > NO_GROUND && !(flag & ROCK) && std::abs(height - navFloor[i]) < nearest) {
-						nearest = std::abs(height - navFloor[i]);
-						plane[i] = height;
-					}
-			}
-			// TEMP hole log (the barrow hall's "tetris" holes): why navmeshed texels end with no floor, per settled tile, with
-			// three sample texels and every triangle over the first
-			if (a_job.settled) {
-				enum : int
-				{
-					NOTHING,    // no ground and no wall-class face drawn there
-					WALL_ONLY,  // only wall-class faces
-					ROCK_NEAR,  // rock took the place of a floor that was within the navmesh's reach
-					ROCK_FAR,   // rock on top, the floor under it out of reach
-					TOP_FAR,    // the top counts as ground, out of reach (an up-facing face overhead, or a step edge's rock)
-					KINDS
-				};
-				static constexpr const char* NAMES[KINDS] = { "nothing drawn", "wall faces only", "rock over a floor in reach", "rock over a floor out of reach", "top out of reach" };
-				int counts[KINDS]{}, withLower = 0, samples = 0;
-				std::string detail;
-				for (int32_t y = 1; y <= static_cast<int32_t>(TILE_TEXELS); y++)
-					for (int32_t x = 1; x <= static_cast<int32_t>(TILE_TEXELS); x++) {
-						const std::size_t i = static_cast<std::size_t>(y) * N + x;
-						if (navFloor[i] <= NO_GROUND || plane[i] > NO_GROUND)
-							continue;
-						const bool floorNear = groundBefore[i] > NO_GROUND && std::abs(groundBefore[i] - navFloor[i]) < NAVMESH_REACH;
-						const int kind = heights[i] <= NO_GROUND ? (rock[i] > NO_GROUND ? WALL_ONLY : NOTHING) : (flags[i] & ROCK) ? (floorNear ? ROCK_NEAR : ROCK_FAR) :
-						                                                                                                             TOP_FAR;
-						counts[kind]++;
-						withLower += lower[i] > NO_GROUND ? 1 : 0;
-						if (samples >= 3)
-							continue;
-						const float p[2] = { originX + (x + 0.5f) * TEXEL, originY + (y + 0.5f) * TEXEL };
-						detail += std::format("\n  texel ({:.0f}, {:.0f}): {}; navmesh {:.1f}, ground before rock {:.1f}, rock {:.1f}, top {:.1f} flags {}, underside {:.1f}, lower {:.1f} flags {}",
-							p[0], p[1], NAMES[kind], navFloor[i], groundBefore[i], rock[i], heights[i], flags[i], under[i], lower[i], lowerFlags[i]);
-						if (samples++ > 0)
-							continue;
-						int listed = 0;
-						for (const auto& triangle : a_job.triangles) {
-							const float area = Area2(triangle.a, triangle.b, triangle.c);
-							if (std::abs(area) < 1e-4f || listed >= 24)
-								continue;
-							const float wa = Area2(triangle.b, triangle.c, p) / area, wb = Area2(triangle.c, triangle.a, p) / area, wc = 1.0f - wa - wb;
-							if (wa < 0.0f || wb < 0.0f || wc < 0.0f)
-								continue;
-							listed++;
-							detail += std::format("\n    {} at {:.1f}{}{}{}", triangle.kind == GroundMeshes::Kind::Ground ? "ground" : triangle.kind == GroundMeshes::Kind::Wall ? "wall" :
-																																												   "underside",
-								wa * triangle.a[2] + wb * triangle.b[2] + wc * triangle.c[2], triangle.steep ? " steep" : "", triangle.flat ? " flat" : "", triangle.lean ? " lean" : "");
+					height = NO_GROUND;
+				else
+					for (const auto& plane : a_job.water) {
+						if (px >= plane.minX && px <= plane.maxX && py >= plane.minY && py <= plane.maxY && plane.height > height) {
+							height = plane.height;
+							flags = WATER;
 						}
 					}
-				if (samples > 0)
-					logger::info("[Fluid Field] TEMP hole log, tile ({}, {}): {} {}, {} {}, {} {}, {} {}, {} {}; {} of them with a lower level{}", a_job.x, a_job.y, counts[NOTHING], NAMES[NOTHING],
-						counts[WALL_ONLY], NAMES[WALL_ONLY], counts[ROCK_NEAR], NAMES[ROCK_NEAR], counts[ROCK_FAR], NAMES[ROCK_FAR], counts[TOP_FAR], NAMES[TOP_FAR], withLower, detail);
-			}
-			for (int32_t y = 0; y < static_cast<int32_t>(TILE_TEXELS); y++)
-				for (int32_t x = 0; x < static_cast<int32_t>(TILE_TEXELS); x++) {
-					const std::size_t i = static_cast<std::size_t>(y + 1) * N + (x + 1);
-					float* out = &o_texels[(static_cast<std::size_t>(y) * TILE_TEXELS + x) * 4];
-					out[0] = plane[i];
-					out[1] = plane[i] > NO_GROUND ? finish(plane, i, 0, false) : 0.0f;
-					out[2] = NO_GROUND;
-					out[3] = 0.0f;
-				}
-			return;
-		}
-		// The floors' slopes against their neighbours' floors, or their tops where those have none
-		std::vector<float> floors(lower);
-		for (std::size_t i = 0; i < floors.size(); i++)
-			if (floors[i] <= NO_GROUND)
-				floors[i] = heights[i];
-		for (int32_t y = 0; y < static_cast<int32_t>(TILE_TEXELS); y++) {
-			for (int32_t x = 0; x < static_cast<int32_t>(TILE_TEXELS); x++) {
-				const std::size_t i = static_cast<std::size_t>(y + 1) * N + (x + 1);
-				float* out = &o_texels[(static_cast<std::size_t>(y) * TILE_TEXELS + x) * 4];
-				out[0] = heights[i];
-				out[1] = heights[i] > NO_GROUND ? finish(heights, i, flags[i], steepTop[i]) : 0.0f;
-				// The gap up to the underside, for the draw's ceiling; a gap too low to hold fog is solid
-				const float gap = under[i] - lower[i];
-				const bool open = lower[i] > NO_GROUND && gap >= LEAST_GAP;
-				out[2] = open ? lower[i] : NO_GROUND;
-				out[3] = open ? finish(floors, i, lowerFlags[i], steepLower[i]) + GAP_SCALE * std::floor(std::min(gap, 4000.0f)) : 0.0f;
+				input.land[(static_cast<std::size_t>(y) * L + x) * 2] = height;
+				input.land[(static_cast<std::size_t>(y) * L + x) * 2 + 1] = static_cast<float>(flags);
 			}
 		}
+		if (!a_dump.empty() && !GroundBuild::Save(a_dump, input))
+			logger::warn("[Fluid Field] TEMP ground job dump: could not write {}", a_dump.string());
+		GroundBuild::Build(input, o_texels);
 	}
 }

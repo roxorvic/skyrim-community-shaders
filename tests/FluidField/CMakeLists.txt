@@ -31,5 +31,17 @@ target_compile_definitions(
 )
 target_link_libraries(FluidFieldSolverTest PRIVATE d3d11 d3dcompiler windowsapp)
 
+# 5a2: the ground tile build offline (GroundBuild), on built-in cases or a job the game dumped
+add_executable(
+    GroundBuildTest
+    GroundBuildTest.cpp
+    ${REPO_ROOT}/src/Features/FluidField/GroundBuild.cpp
+)
+target_compile_features(GroundBuildTest PRIVATE cxx_std_23)
+target_compile_options(GroundBuildTest PRIVATE /W4 /permissive- /EHsc)
+target_include_directories(GroundBuildTest PRIVATE ${REPO_ROOT}/src/Features)
+target_compile_definitions(GroundBuildTest PRIVATE NOMINMAX)
+
 enable_testing()
 add_test(NAME FluidFieldSolverTest COMMAND FluidFieldSolverTest)
+add_test(NAME GroundBuildTest COMMAND GroundBuildTest)

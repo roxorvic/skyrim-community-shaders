@@ -1,0 +1,65 @@
+#pragma once
+
+// 5a2: the ground tile build's core, free of plugin headers (no PCH, globals or CommonLib), so tests/FluidField's
+// GroundBuildTest runs it on a job the game dumped.
+
+#include <cstdint>
+#include <filesystem>
+#include <vector>
+
+namespace FluidFieldSim::GroundBuild
+{
+	constexpr uint32_t TILE_TEXELS = 128;
+	constexpr float TEXEL = 8.0f;
+	constexpr float NO_GROUND = -1.0e7f;
+	/** @brief Texels of input round the tile a job carries; the build reads what it needs of them. */
+	constexpr int32_t JOB_MARGIN = 32;
+	constexpr int32_t JOB_TEXELS = TILE_TEXELS + 2 * JOB_MARGIN;
+
+	/** @brief Flags (texture channel y), as GroundDebugCS reads them. */
+	enum Flag : uint32_t
+	{
+		FOG_MAY_FORM = 1,
+		ROCK = 2,
+		STEEP = 4,
+		WATER = 8,
+		PROVISIONAL = 16  ///< Built before its area settled; rebuilt later
+	};
+
+	enum class Kind : uint8_t
+	{
+		Ground,
+		Wall,
+		Underside  ///< An overhang's: the floor under it is a second level (D195)
+	};
+
+	struct Triangle
+	{
+		float a[3], b[3], c[3];
+		Kind kind;
+		bool steep = false;    ///< Ground too steep to carry fog: it sets the height only
+		bool flat = false;     ///< A rock's face turned up: ground when it lies under an overhang (a mine entrance's floor)
+		bool lean = false;     ///< An underside facing down only a little: one only under a thin top (a lip)
+		bool rock = false;     ///< From a solid body's model (rocks, trees, logs, mountains, hollows), whatever its facing
+		bool terrain = false;  ///< From a `landscape\` model (dirt cliffs): ground at any height
+	};
+
+	/** @brief One tile's inputs, copied on the main thread (GroundTiles::Update). */
+	struct Input
+	{
+		int32_t x = 0, y = 0;
+		bool settled = false;   ///< Its area is settled (else every texel is flagged PROVISIONAL)
+		bool interior = false;  ///< Indoors: no landscape under the ground
+		/** @brief Per texel of the JOB_TEXELS² square round the tile (row by row from its south-west corner): the landscape's
+		 * height (NO_GROUND where there is none), or water's over it, and its flags (WATER there). */
+		std::vector<float> land;
+		std::vector<Triangle> triangles;
+		std::vector<Triangle> navmesh;  ///< Indoors, the cell's whole navmesh
+	};
+
+	/** @brief Rasterizes one tile: TILE_TEXELS² texels of top height, flags, lower height, flags + gap (GroundTiles). */
+	void Build(const Input& a_input, std::vector<float>& o_texels);
+	/** @brief A job as a file (TEMP dumps, the offline harness). */
+	bool Save(const std::filesystem::path& a_path, const Input& a_input);
+	bool Load(const std::filesystem::path& a_path, Input& o_input);
+}

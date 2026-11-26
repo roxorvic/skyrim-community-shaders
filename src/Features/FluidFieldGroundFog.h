@@ -285,4 +285,6 @@ private:
 	void BuildFogTop(ID3D11DeviceContext* a_context);
 	/** @brief Set by the Reset button on the UI thread, consumed on the render thread. */
 	std::atomic<bool> queuedReset = true;
+	/** @brief TEMP (5a2): set by the Dump Ground Jobs button, consumed on the render thread. */
+	std::atomic<bool> queuedDump = false;
 };

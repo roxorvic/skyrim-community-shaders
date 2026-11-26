@@ -1,5 +1,6 @@
 #pragma once
 
+#include "GroundBuild.h"
 #include "LandscapeCache.h"
 #include "SolverCommon.h"
 #include "WaterSurfaces.h"
@@ -35,21 +36,8 @@ namespace FluidFieldSim
 	class GroundMeshes
 	{
 	public:
-		enum class Kind : uint8_t
-		{
-			Ground,
-			Wall,
-			Underside  ///< An overhang's: the floor under it is a second level (D195)
-		};
-
-		struct Triangle
-		{
-			float a[3], b[3], c[3];
-			Kind kind;
-			bool steep = false;  ///< Ground too steep to carry fog: it sets the height only
-			bool flat = false;   ///< A rock's face turned up: ground when it lies under an overhang (a mine entrance's floor)
-			bool lean = false;   ///< An underside facing down only a little: one only under a thin top (a lip)
-		};
+		using Kind = GroundBuild::Kind;
+		using Triangle = GroundBuild::Triangle;
 
 		/** @brief A world rectangle whose triangles changed (references read in). */
 		struct Rect
@@ -119,23 +107,14 @@ namespace FluidFieldSim
 	class GroundTiles
 	{
 	public:
-		static constexpr uint32_t TILE_TEXELS = 128;
-		static constexpr float TEXEL = 8.0f;
+		static constexpr uint32_t TILE_TEXELS = GroundBuild::TILE_TEXELS;
+		static constexpr float TEXEL = GroundBuild::TEXEL;
 		static constexpr float TILE_UNITS = TILE_TEXELS * TEXEL;
 		/** @brief Resident tiles per side (the texture is SLOTS * TILE_TEXELS texels across). */
 		static constexpr int32_t SLOTS = 16;
 		static constexpr uint32_t RESIDENT_TEXELS = SLOTS * TILE_TEXELS;
-		static constexpr float NO_GROUND = -1.0e7f;
-
-		/** @brief Flags (texture channel y), as GroundDebugCS reads them. */
-		enum Flag : uint32_t
-		{
-			FOG_MAY_FORM = 1,
-			ROCK = 2,
-			STEEP = 4,
-			WATER = 8,
-			PROVISIONAL = 16  ///< Built before its area settled; rebuilt later
-		};
+		static constexpr float NO_GROUND = GroundBuild::NO_GROUND;
+		using enum GroundBuild::Flag;
 
 		/** @brief A resident slot's tile as uploaded (consumers treat a slot whose tile is not the wanted one as unknown). */
 		struct SlotTile
@@ -174,6 +153,10 @@ namespace FluidFieldSim
 		static constexpr uint32_t LAND_TEXELS = 1024;
 		static constexpr int32_t LAND_REACH = 2;
 
+		/** @brief TEMP (5a2): rebuilds the tile at a world position and its neighbours once, writing their jobs beside the
+		 * cache (x.y.job) for tests/FluidField's GroundBuildTest. */
+		void DumpJobs(float a_x, float a_y);
+
 		/** @brief Tiles waiting for the worker, and the tiles kept provisional (for the UI). */
 		std::size_t GetQueued() const;
 		uint32_t GetProvisional() const;
@@ -186,10 +169,11 @@ namespace FluidFieldSim
 			bool loadOnly;          ///< Read it from the disk cache; reply with a miss if it is not there
 			bool settled;           ///< Its area is settled: cache what is built
 			bool interior = false;  ///< Indoors: no landscape under the ground
+			bool dump = false;      ///< TEMP (5a2): write the job beside the cache
 			LandscapeCache landscape;
 			std::vector<WaterSurfaces::Plane> water;
 			std::vector<GroundMeshes::Triangle> triangles;
-			std::vector<GroundMeshes::Triangle> navmesh;  ///< Indoors, the cell's navmesh over the tile: the floor fog may form on
+			std::vector<GroundMeshes::Triangle> navmesh;  ///< Indoors, the cell's whole navmesh
 		};
 		struct Result
 		{
@@ -208,6 +192,7 @@ namespace FluidFieldSim
 			bool final = false;              ///< Uploaded settled (from the cache or built settled)
 			bool dirty = false;              ///< Its inputs changed since its last build
 			bool settled = false;            ///< Its area is settled (GroundMeshes::Settled, landscape all there)
+			bool dump = false;               ///< TEMP (5a2): its next build writes its job (DumpJobs)
 			uint32_t landScan = UINT32_MAX;  ///< GroundMeshes' scan count when its landscape was first all there
 			double lastBuild = -1e9;
 			double nextCheck = 0.0;
@@ -218,8 +203,8 @@ namespace FluidFieldSim
 
 		/** @brief Worker: runs jobs nearest the player first until stopped. */
 		void Run(std::stop_token a_stop);
-		/** @brief Worker: rasterizes one tile's height and flags from its inputs. */
-		static void Build(const Job& a_job, std::vector<float>& o_texels);
+		/** @brief Worker: rasterizes one tile's height and flags from its inputs (GroundBuild), and writes them to a_dump if given. */
+		static void Build(Job& a_job, std::vector<float>& o_texels, const std::filesystem::path& a_dump);
 		/** @brief Starts the cache folder for a worldspace. */
 		void EnterWorldspace(const std::string& a_name);
 
