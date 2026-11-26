@@ -1,8 +1,9 @@
-// Ground fog v3 (D194): each cell's two beds from the ground tiles' 8-unit texels under it. The top: their highest surface
-// (a step crossing the cell stays sharp), rock if that is a rock's top. D195, the lower level: the highest of their floors
-// under overhangs and of their tops a level below the cell's top (a ledge's foot), closed where there is none. Each with
-// the share of it fog may form on. Where no tile is resident, the loaded landscape (top only). 6a: only cells whose ground
-// changed (BedChanged).
+// Ground fog v3 (D194): each cell's two beds from the ground tiles' 8-unit texels under it. 5a1: every floor of its texels
+// (both levels), sorted from the lowest and split into clusters where two neighbours in the sort lie more than a level
+// apart. The lowest cluster is the base, the next one the upper floor; higher ones are left out. Level 0 is the upper (or
+// the only) floor, level 1 the base under it (D195), closed where there is none. A bed is its cluster's highest member,
+// rock if that is a rock's top; a draw floor the mean of one cluster, never of two. Each with the share of it fog may form
+// on. Where no tile is resident, the loaded landscape (top only). 6a: only cells whose ground changed (BedChanged).
 
 #include "FluidField/FogCommon.hlsli"
 #include "FluidField/LandMap.hlsli"
@@ -40,13 +41,10 @@ float4 MakeBed(float height, uint flags, float count, float forming, float water
 	int2 t0, t1;
 	BedTexels(cell, t0, t1);
 
-	// The top first; then the floors a level under it
-	float top = -1e30;
-	uint topFlags = 0;
-	float known = 0.0, forming = 0.0, water = 0.0;
-	// The draw's top floor: the mean of its texels that are not rock or log tops (the draw ignores those: their own
-	// surfaces hide the fog behind them, and the 8-unit map caught them in stripes), and their share that carries fog
-	float groundSum = 0.0, groundCount = 0.0, groundCarries = 0.0;
+	// A cell is at most 2 x 2 texels (CellSize up to 16), two floors each
+	float heights[8];
+	uint flags[8];
+	uint count = 0;
 	[loop] for (int y = t0.y; y <= t1.y; y++)
 	{
 		[loop] for (int x = t0.x; x <= t1.x; x++)
@@ -56,57 +54,63 @@ float4 MakeBed(float height, uint flags, float count, float forming, float water
 			const float4 g = GroundTiles.Load(int3(int2(x, y) & (TILE_SLOTS * 128 - 1), 0));
 			if (g.x < -1e6)
 				continue;
-			known += 1.0;
-			if (!(uint(g.y) & TILE_ROCK)) {
-				groundSum += g.x;
-				groundCount += 1.0;
-				groundCarries += (uint(g.y) & (TILE_STEEP | TILE_WATER)) ? 0.0 : 1.0;
-			}
-			forming += (uint(g.y) & TILE_MAY_FORM) ? 1.0 : 0.0;
-			water += (uint(g.y) & TILE_WATER) ? 1.0 : 0.0;
-			if (g.x > top) {
-				top = g.x;
-				topFlags = uint(g.y);
+			heights[count] = g.x;
+			flags[count] = uint(g.y);
+			count++;
+			if (g.z > -1e6) {
+				heights[count] = g.z;
+				flags[count] = uint(g.w);
+				count++;
 			}
 		}
 	}
-	float lower = -1e30;
-	uint lowerFlags = 0;
-	float lowerCount = 0.0, lowerForming = 0.0, lowerWater = 0.0;
-	// The draw's lower floor: the mean over its texels, and their share that carries fog (not rock, steep or water)
-	float lowerSum = 0.0, lowerCarries = 0.0;
-	[loop] for (int y2 = t0.y; y2 <= t1.y; y2++)
+	[loop] for (uint i = 1; i < count; i++)
 	{
-		[loop] for (int x2 = t0.x; x2 <= t1.x; x2++)
+		const float h = heights[i];
+		const uint fl = flags[i];
+		uint j = i;
+		[loop] for (; j > 0; j--)
 		{
-			if (!TileValid(int2(x2, y2)))
-				continue;
-			const float4 g = GroundTiles.Load(int3(int2(x2, y2) & (TILE_SLOTS * 128 - 1), 0));
-			if (g.x < -1e6)
-				continue;
-			// This texel's floor under the cell's top: its own lower level, or its top a level down
-			const bool own = g.z > -1e6;
-			const float floorHeight = own ? g.z : g.x;
-			const uint floorFlags = own ? uint(g.w) : uint(g.y);
-			if (floorHeight > top - LEVEL_STEP)
-				continue;
-			lowerCount += 1.0;
-			lowerSum += floorHeight;
-			lowerCarries += (floorFlags & (TILE_ROCK | TILE_STEEP | TILE_WATER)) ? 0.0 : 1.0;
-			lowerForming += (floorFlags & TILE_MAY_FORM) ? 1.0 : 0.0;
-			lowerWater += (floorFlags & TILE_WATER) ? 1.0 : 0.0;
-			if (floorHeight > lower) {
-				lower = floorHeight;
-				lowerFlags = floorFlags;
-			}
+			if (heights[j - 1] <= h)
+				break;
+			heights[j] = heights[j - 1];
+			flags[j] = flags[j - 1];
 		}
+		heights[j] = h;
+		flags[j] = fl;
 	}
+	// Per cluster: x its floors, y how many fog may form on, z how many are water, w how many carry fog (not rock, steep or
+	// water); and the sum and count of its floors that are not rock (the draw ignores rock and log tops: their own surfaces
+	// hide the fog behind them, and the 8-unit map caught them in stripes), its highest member and that one's flags
+	float4 counts[2] = { float4(0.0, 0.0, 0.0, 0.0), float4(0.0, 0.0, 0.0, 0.0) };
+	float4 members[2] = { float4(0.0, 0.0, -1e30, 0.0), float4(0.0, 0.0, -1e30, 0.0) };
+	uint cluster = 0;
+	[loop] for (uint k = 0; k < count; k++)
+	{
+		if (heights[k] - heights[max(k, 1) - 1] > LEVEL_STEP)
+			cluster++;
+		if (cluster > 1)
+			break;
+		const uint f = flags[k];
+		const bool rock = (f & TILE_ROCK) != 0;
+		counts[cluster] += float4(1.0, (f & TILE_MAY_FORM) ? 1.0 : 0.0, (f & TILE_WATER) ? 1.0 : 0.0, (f & (TILE_ROCK | TILE_STEEP | TILE_WATER)) ? 0.0 : 1.0);
+		members[cluster].xy += rock ? 0.0 : float2(heights[k], 1.0);
+		members[cluster].zw = float2(heights[k], float(f));
+	}
+	const uint clusters = count == 0 ? 0 : min(cluster, 1) + 1;
 
 	float4 topBed;
 	float2 topFloor;
-	if (known > 0.0) {
-		topBed = MakeBed(top, topFlags, known, forming, water);
-		topFloor = groundCount > 0.0 ? float2(groundSum / groundCount, groundCarries / groundCount) : float2(NO_FLOOR, 0.0);
+	float4 lowerBed = float4(0.0, 0.0, KIND_CLOSED, 0.0);
+	float2 lowerFloor = float2(NO_FLOOR, 0.0);
+	if (clusters > 0) {
+		const uint upper = clusters - 1;
+		topBed = MakeBed(members[upper].z, uint(members[upper].w), counts[upper].x, counts[upper].y, counts[upper].z);
+		topFloor = members[upper].y > 0.0 ? float2(members[upper].x / members[upper].y, counts[upper].w / members[upper].y) : float2(NO_FLOOR, 0.0);
+		if (upper == 1) {
+			lowerBed = MakeBed(members[0].z, uint(members[0].w), counts[0].x, counts[0].y, counts[0].z);
+			lowerFloor = members[0].y > 0.0 ? float2(members[0].x / members[0].y, counts[0].w / members[0].y) : float2(NO_FLOOR, 0.0);
+		}
 	} else {
 		float landForming, landWater;
 		const float land = HasLand != 0 ? LandHeight(LandMap, LandCell, (float2(cell) + 0.5) * CellSize, landForming, landWater) : LAND_NONE;
@@ -114,7 +118,7 @@ float4 MakeBed(float height, uint flags, float count, float forming, float water
 		topFloor = float2(land > LAND_NONE ? land : NO_FLOOR, landForming);
 	}
 	Bed[uint3(id.xy, 0)] = topBed;
-	Bed[uint3(id.xy, 1)] = lowerCount > 0.0 ? MakeBed(lower, lowerFlags, lowerCount, lowerForming, lowerWater) : float4(0.0, 0.0, KIND_CLOSED, 0.0);
+	Bed[uint3(id.xy, 1)] = lowerBed;
 	DrawFloor[uint3(id.xy, 0)] = topFloor;
-	DrawFloor[uint3(id.xy, 1)] = lowerCount > 0.0 ? float2(lowerSum / lowerCount, lowerCarries / lowerCount) : float2(NO_FLOOR, 0.0);
+	DrawFloor[uint3(id.xy, 1)] = lowerFloor;
 }

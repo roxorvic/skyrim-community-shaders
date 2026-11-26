@@ -1359,8 +1359,20 @@ bool InView(float3 world, float radius)
 		const float settled = bed.z == 0.0 ? FarDepth * bed.y : 0.0;
 		// A top-level cell under a rock or log (the sim keeps fog out of it whole; floorless where wholly covered): filled
 		// from the ground cells round it, radially weighted, so the march's 2 x 2 blend never steps at a log's foot (its
-		// edge traced the cell grid); the log's own surface draws the edge
+		// edge traced the cell grid); the log's own surface draws the edge. 5a1: only from the neighbours within a level of the
+		// lowest of them (a cell by a bridge's foot took the mean of the road and the deck)
 		if (level == 0 && bed.z != 2.0 && (bed.z == 1.0 || drawFloor.x <= NO_FLOOR)) {
+			float lowest = 1e30;
+			[unroll] for (int ly = -1; ly <= 1; ly++)
+			{
+				[unroll] for (int lx = -1; lx <= 1; lx++)
+				{
+					const uint3 other = uint3(uint2(cell + int2(lx, ly)) & (Resolution - 1), 0);
+					const float otherFloor = DrawFloor[other].x;
+					if ((lx != 0 || ly != 0) && Bed[other].z == 0.0 && otherFloor > NO_FLOOR)
+						lowest = min(lowest, otherFloor);
+				}
+			}
 			float4 fill = 0.0, fillB = 0.0;
 			float floorFill = 0.0, weights = 0.0;
 			[unroll] for (int ky = -1; ky <= 1; ky++)
@@ -1372,7 +1384,7 @@ bool InView(float3 world, float radius)
 					const uint3 other = uint3(uint2(cell + int2(kx, ky)) & (Resolution - 1), 0);
 					const float4 otherBed = Bed[other];
 					const float2 otherFloor = DrawFloor[other];
-					if (otherBed.z != 0.0 || otherFloor.x <= NO_FLOOR)
+					if (otherBed.z != 0.0 || otherFloor.x <= NO_FLOOR || otherFloor.x > lowest + LEVEL_STEP)
 						continue;
 					const float w = kx != 0 && ky != 0 ? 0.5 : 1.0;
 					const float4 otherColumn = Column[other];
