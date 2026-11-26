@@ -1,10 +1,11 @@
 // 5a2: the ground tile build (GroundBuild) offline. With a job the game dumped (Debug: Dump Ground Jobs, x.y.job beside the
 // ground cache): builds it, writes the tile as the cache does, and with the game's cached tile says whether the texels are
-// the same byte for byte. With no arguments: built-in checks.
+// the same byte for byte. With no arguments: built-in checks (5a3: placement-overhaul's stacks).
 // usage: GroundBuildTest [<x.y.job> <out.bin> [<the cache's x.y.bin>]]
 
 #include "FluidField/GroundBuild.h"
 
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -40,6 +41,41 @@ namespace
 		return &a_texels[(static_cast<std::size_t>(a_y) * TILE_TEXELS + a_x) * 4];
 	}
 
+	/** @brief 5a3: a surface of a stack, as placement-overhaul's stackwalk.py writes it. */
+	struct Layer
+	{
+		float z;
+		char face;  ///< 'u' up, 'd' down, 's' side
+		bool rock;
+	};
+
+	/** @brief A stack over the whole tile (outdoors its first surface is the landscape); navmesh squares on it at onIt, and
+	 * beside it (900 u east of the probed texel) at beside. Returns the probed texel's levels. */
+	std::array<float, 4> Stack(const std::vector<Layer>& a_stack, bool a_interior, const std::vector<float>& a_onIt, const std::vector<float>& a_beside)
+	{
+		Input input{ .x = 0, .y = 0, .settled = true, .interior = a_interior };
+		input.land.assign(static_cast<std::size_t>(JOB_TEXELS) * JOB_TEXELS * 2, 0.0f);
+		for (std::size_t i = 0; i < input.land.size(); i += 2)
+			input.land[i] = a_interior ? NO_GROUND : a_stack[0].z;
+		for (std::size_t k = a_interior ? 0 : 1; k < a_stack.size(); k++) {
+			const Layer& l = a_stack[k];
+			const Kind kind = l.face == 'd' ? Kind::Underside : l.face == 'u' && !l.rock ? Kind::Ground :
+			                                                                               Kind::Wall;
+			const std::size_t first = input.triangles.size();
+			Square(input.triangles, 0.0f, 0.0f, 1024.0f, 1024.0f, l.z, kind, l.rock);
+			for (std::size_t t = first; t < input.triangles.size(); t++)
+				input.triangles[t].flat = l.face == 'u' && l.rock;
+		}
+		for (const float z : a_onIt)
+			Square(input.navmesh, 0.0f, 0.0f, 1024.0f, 1024.0f, z, Kind::Ground);
+		for (const float z : a_beside)
+			Square(input.navmesh, 1416.0f, 0.0f, 1900.0f, 1024.0f, z, Kind::Ground);
+		std::vector<float> texels(static_cast<std::size_t>(TILE_TEXELS) * TILE_TEXELS * 4);
+		Build(input, texels);
+		const float* t = TexelAt(texels, 64, 64);
+		return { t[0], t[1], t[2], t[3] };
+	}
+
 	int SelfTest()
 	{
 		bool pass = true;
@@ -63,6 +99,73 @@ namespace
 			Build(loaded, again);
 		std::filesystem::remove(path);
 		pass &= Check("1. a saved job builds the same tile", saved && std::memcmp(again.data(), texels.data(), texels.size() * sizeof(float)) == 0, saved ? "loaded" : "could not save or load");
+
+		// 5a3: placement-overhaul's stacks (stackwalk.py, Victor's 30 u): the floors kept, from the lowest; and the lower
+		// level's gap where the walk gives one
+		struct Case
+		{
+			const char* name;
+			std::vector<Layer> stack;
+			bool interior;
+			std::vector<float> onIt, beside, want;
+			float lowerGap;
+		};
+		const std::vector<Case> cases = {
+			{ "bridge: road, deck, rafters", { { 0, 'u', false }, { 200, 'd', false }, { 226, 'u', false }, { 390, 'd', true }, { 404, 'u', true } }, false, {}, {}, { 0, 226 }, 200 },
+			{ "bridge: road, deck, rail on it", { { 0, 'u', false }, { 200, 'd', false }, { 226, 'u', false }, { 260, 'u', true } }, false, {}, {}, { 0 }, 0 },
+			{ "hall block: floor, ceiling, cap, vault", { { 532, 'u', false }, { 1485, 'd', false }, { 1577, 'u', false }, { 2345, 'd', false }, { 2800, 's', false } }, true, { 535 }, {}, { 532 }, 0 },
+			{ "hall control: floor, ceiling, cap", { { 545, 'u', false }, { 1250, 'd', false }, { 1577, 'u', false } }, true, { 548 }, {}, { 545 }, 0 },
+			{ "the blob's ledge, navigable floor at 520 beside", { { 638, 'u', false }, { 1221, 'd', false }, { 1283, 'u', false } }, true, {}, { 520 }, {}, 0 },
+			{ "floor level with the navmesh beside it", { { 540, 'u', false }, { 1221, 'd', false } }, true, {}, { 520 }, { 540 }, 0 },
+			{ "floor between two navmeshed levels", { { 200, 'u', false } }, true, {}, { 260, 0 }, {}, 0 },
+			{ "sunken floor 60 u under the navmesh", { { 200, 'u', false } }, true, {}, { 260 }, { 200 }, 0 },
+			{ "ceiling piece alone, navmesh beside at 520", { { 1283, 'u', false } }, true, {}, { 520 }, {}, 0 },
+			{ "pit 300 u under the navmeshed floor", { { 220, 'u', false } }, true, {}, { 520 }, { 220 }, 0 },
+			{ "cell with no navmesh at all", { { 0, 'u', false }, { 280, 'd', false }, { 300, 'u', false } }, true, {}, {}, { 0 }, 0 },
+			{ "gallery over a hall, both navmeshed", { { 0, 'u', false }, { 280, 'd', false }, { 300, 'u', false }, { 900, 'd', false } }, true, { 2, 303 }, {}, { 0, 300 }, 280 },
+			{ "three navmeshed floors", { { 0, 'u', false }, { 280, 'd', false }, { 300, 'u', false }, { 580, 'd', false }, { 600, 'u', false } }, true, { 2, 303, 602 }, {}, { 0, 300 }, 280 },
+			{ "low platform 57 u over the navmesh", { { 0, 'u', false }, { 1, 'd', false }, { 60, 'u', false } }, true, { 3 }, {}, {}, 0 },
+			{ "a step 27 u over the navmesh", { { 0, 'u', false }, { 1, 'd', false }, { 30, 'u', false } }, true, { 3 }, {}, { 30 }, 0 },
+			{ "a floor 28 u over the navmesh beside it", { { 548, 'u', false } }, true, {}, { 520 }, { 548 }, 0 },
+			{ "a floor 32 u over the navmesh beside it", { { 552, 'u', false } }, true, {}, { 520 }, {}, 0 },
+			{ "boulder on the land", { { 0, 'u', false }, { -20, 'd', true }, { 80, 'u', true } }, false, {}, {}, {}, 0 },
+			{ "rock overhang over the land", { { 0, 'u', false }, { 120, 'd', true }, { 180, 'u', true } }, false, {}, {}, { 0 }, 0 },
+			{ "terrain ledge over the land", { { 0, 'u', false }, { 150, 'd', false }, { 200, 'u', false } }, false, {}, {}, { 0, 200 }, 150 },
+			{ "road mesh on the land", { { 0, 'u', false }, { 6, 'u', false } }, false, {}, {}, { 6 }, 0 },
+			{ "a mesh floor under the land", { { 0, 'u', false }, { -100, 'u', false } }, false, {}, {}, { 0 }, 0 },
+			{ "table (furniture) on a floor", { { 0, 'u', false }, { 34, 'd', true }, { 40, 'u', true } }, true, { 3 }, {}, { 0 }, 0 },
+			{ "pillar with a bottom, navmesh round it", { { 0, 'u', false }, { 1, 'd', false }, { 300, 'u', false } }, true, { 3 }, {}, {}, 0 },
+			{ "canopy with no underside faces", { { 0, 'u', false }, { 150, 'u', false } }, false, {}, {}, { 0, 150 }, 150 },
+			{ "deck over deck over floor", { { 0, 'u', false }, { 180, 'd', false }, { 200, 'u', false }, { 380, 'd', false }, { 400, 'u', false } }, false, {}, {}, { 0, 200 }, 180 },
+			// The 11-26 17:03 hole log's sample texels, as built "top out of reach": a hall block under the vault (-6396, 1028)
+			// and a floor under a wall face and a ceiling piece (-6204, 316)
+			{ "hole log (-6396, 1028), navmesh 547", { { 542.1f, 'u', false }, { 1485.2f, 'd', false }, { 1576.6f, 'u', false }, { 2418.9f, 'd', false }, { 2768.2f, 'u', false } }, true, { 547.2f }, {}, { 542.1f }, 0 },
+			{ "hole log (-6204, 316), navmesh 522", { { 503.1f, 'u', false }, { 512, 'u', false }, { 564.2f, 's', false }, { 570.4f, 'u', false }, { 1409.9f, 'd', false }, { 1501.4f, 'u', false } }, true, { 521.9f }, {}, { 512 }, 0 },
+		};
+		int good = 0;
+		for (const auto& c : cases) {
+			const auto t = Stack(c.stack, c.interior, c.onIt, c.beside);
+			std::vector<float> got;
+			if (t[2] > NO_GROUND)
+				got.push_back(t[2]);
+			if (t[0] > NO_GROUND && !(static_cast<uint32_t>(t[1]) & ROCK))
+				got.push_back(t[0]);
+			const float gap = t[2] > NO_GROUND ? std::floor(t[3] / 32.0f) : 0.0f;
+			const bool ok = got == c.want && gap == c.lowerGap;
+			good += ok;
+			if (!ok)
+				Check(c.name, false, std::format("floors {} {}, gap {:.0f}; want {} {}, gap {:.0f}", got.size() > 0 ? got[0] : 0.0f, got.size() > 1 ? got[1] : 0.0f, gap, c.want.size() > 0 ? c.want[0] : 0.0f, c.want.size() > 1 ? c.want[1] : 0.0f, c.lowerGap));
+		}
+		pass &= Check("2. stacks give the wanted floors", good == static_cast<int>(cases.size()), std::format("{} of {}", good, cases.size()));
+
+		// The fallback: a floor over the tile's west half at 0, nothing over its east half, the navmesh at 2 over all of it
+		Input hole{ .x = 0, .y = 0, .settled = true, .interior = true };
+		hole.land.assign(static_cast<std::size_t>(JOB_TEXELS) * JOB_TEXELS * 2, NO_GROUND);
+		Square(hole.triangles, -256.0f, -256.0f, 512.0f, 1280.0f, 0.0f, Kind::Ground);
+		Square(hole.navmesh, -256.0f, -256.0f, 1280.0f, 1280.0f, 2.0f, Kind::Ground);
+		Build(hole, texels);
+		const float near = TexelAt(texels, 64 + 31, 64)[0], far = TexelAt(texels, 64 + 33, 64)[0];
+		pass &= Check("3. holes under the navmesh grow in from floors", near == 2.0f && far <= NO_GROUND, std::format("32 texels in {:.1f}, 34 in {:.0f}", near, far));
 		std::printf("%s\n", pass ? "All cases passed" : "Some cases FAILED");
 		return pass ? 0 : 1;
 	}

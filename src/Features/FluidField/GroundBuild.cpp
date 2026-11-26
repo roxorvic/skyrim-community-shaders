@@ -1,6 +1,7 @@
 #include "GroundBuild.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <fstream>
 #include <limits>
@@ -10,32 +11,39 @@ namespace FluidFieldSim::GroundBuild
 	namespace
 	{
 		constexpr float TILE_UNITS = TILE_TEXELS * TEXEL;
-		/** @brief Rock standing less than this over the ground is ground (a log's flat base plate, debris lying on the grass). */
+		/** @brief 5a3: a floor is an up-facing ground surface with nothing over it for this much headroom; with something
+		 * closer it is buried (a higher floor takes over, or the column is an obstacle there). */
+		constexpr float HEADROOM = 24.0f;
+		/** @brief Rock or a wall face standing less than this over a floor does not bury it (a log's flat base plate, debris). */
 		constexpr float ROCK_RISE = 16.0f;
-		/** @brief An underside facing down only a little counts only under a top less than LIP_THICKNESS over it: a curved
-		 * lip's steeper faces count, a leaning cliff's face does not (fog drew up it, SS 2508; without them a slab's lip had
-		 * holes, SS 2509). */
-		constexpr float LIP_THICKNESS = 120.0f;
-		/** @brief Texels out to which an underside fills the holes in a curved one (faces too steep to count, texel centres
-		 * between its triangles), where the top stands well over the land. */
-		constexpr int UNDERSIDE_FILL = 3;
-		/** @brief An overhang's underside clears the floor under it by at least this much. */
-		constexpr float OVERHANG_CLEARANCE = 40.0f;
-		/** @brief A gap under an overhang lower than this is solid (roots, a lip resting on the ground): no level there. */
-		constexpr float LEAST_GAP = 24.0f;
-		/** @brief The lower level's flags carry the gap over its floor (to the underside) in their higher bits: flags + gap * GAP_SCALE. */
+		/** @brief Each level's flags carry the gap over its floor (to its ceiling) in their higher bits: flags + gap * GAP_SCALE
+		 * (5a3: the upper level's too, 0 where nothing is over it). */
 		constexpr float GAP_SCALE = 32.0f;
 		/** @brief A slope rising this much per texel on both sides of one is steep (~50 deg); a single step is a ledge, not a slope. */
 		constexpr float STEEP_RISE = 1.2f * TEXEL;
-		/** @brief Indoors, a mesh floor within this height of the navmesh's is ground (navmeshes float a little over the floor and
-		 * ramp over steps). */
+		/** @brief Indoors, a mesh floor within this height of a navmesh layer is ground (navmeshes float a little over the floor
+		 * and ramp over steps). */
 		constexpr float NAVMESH_REACH = 48.0f;
-		/** @brief Indoors, the navmesh's floor is widened this many texels into the gaps it leaves at walls and props (48 units),
-		 * so fog reaches the walls. */
+		/** @brief Indoors, the navmesh's layers are widened this many texels into the gaps it leaves at walls and props (48
+		 * units), so fog reaches the walls. */
 		constexpr int32_t NAVMESH_WIDEN = 6;
+		/** @brief Navmesh layers kept a texel (a fourth storey's is dropped). */
+		constexpr int NAVMESH_LAYERS = 4;
+		/** @brief 5a3 (Victor, 2026-11-26): indoors, a floor with no navmesh on it counts only up to this over the navigable
+		 * floor beside it (the nearest point of the navmesh's surface), however far away that is. */
+		constexpr float RAISED = 30.0f;
+		/** @brief A floor more than RAISED under its nearest navmesh point is judged against the nearest navmesh surface not
+		 * over it, if that is no more than this many times as far (where two bracket a floor, the lower decides); with none,
+		 * it is a sunken floor and counts. Placeholder. */
+		constexpr float BRACKET = 2.0f;
+		/** @brief Under a navmesh triangle where no floor counts, the navmesh's own height is the floor, grown in from a floor
+		 * beside it within this (a level) each texel, in at most GROW_PASSES passes (the job's margin). */
+		constexpr float GROW_STEP = 24.0f;
+		constexpr int GROW_PASSES = JOB_MARGIN;
 		/** @brief Indoors, a rock top this close to a neighbouring ground top is a step's or ledge's edge (its riser's faces), not a
 		 * rock: ground (item 9; as rock the draw skipped it and took the floor below, and fog hung over the riser). */
 		constexpr float STEP_EDGE = 8.0f;
+		constexpr float NONE = std::numeric_limits<float>::max();
 		constexpr uint32_t JOB_MAGIC = 0x314A4746;  // "FGJ1"
 
 		/** @brief The cross product's z of two edges: twice the triangle's signed area seen from above. */
@@ -43,32 +51,71 @@ namespace FluidFieldSim::GroundBuild
 		{
 			return (a_b[0] - a_a[0]) * (a_c[1] - a_a[1]) - (a_b[1] - a_a[1]) * (a_c[0] - a_a[0]);
 		}
+
+		float Dot(const float* a_u, const float* a_v)
+		{
+			return a_u[0] * a_v[0] + a_u[1] * a_v[1] + a_u[2] * a_v[2];
+		}
+
+		/** @brief The point of a (non-degenerate) triangle nearest a point (Ericson, Real-Time Collision Detection, 5.1.5). */
+		std::array<float, 3> Closest(const float* a_p, const Triangle& a_t)
+		{
+			const float* a = a_t.a;
+			const float* b = a_t.b;
+			const float* c = a_t.c;
+			const float ab[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] }, ac[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
+			const auto at = [&](float a_v, float a_w) { return std::array{ a[0] + ab[0] * a_v + ac[0] * a_w, a[1] + ab[1] * a_v + ac[1] * a_w, a[2] + ab[2] * a_v + ac[2] * a_w }; };
+			const float ap[3] = { a_p[0] - a[0], a_p[1] - a[1], a_p[2] - a[2] };
+			const float d1 = Dot(ab, ap), d2 = Dot(ac, ap);
+			if (d1 <= 0.0f && d2 <= 0.0f)
+				return at(0.0f, 0.0f);
+			const float bp[3] = { a_p[0] - b[0], a_p[1] - b[1], a_p[2] - b[2] };
+			const float d3 = Dot(ab, bp), d4 = Dot(ac, bp);
+			if (d3 >= 0.0f && d4 <= d3)
+				return at(1.0f, 0.0f);
+			const float vc = d1 * d4 - d3 * d2;
+			if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f)
+				return at(d1 / (d1 - d3), 0.0f);
+			const float cp[3] = { a_p[0] - c[0], a_p[1] - c[1], a_p[2] - c[2] };
+			const float d5 = Dot(ab, cp), d6 = Dot(ac, cp);
+			if (d6 >= 0.0f && d5 <= d6)
+				return at(0.0f, 1.0f);
+			const float vb = d5 * d2 - d1 * d6;
+			if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f)
+				return at(0.0f, d2 / (d2 - d6));
+			const float va = d3 * d6 - d5 * d4;
+			if (va <= 0.0f && d4 - d3 >= 0.0f && d5 - d6 >= 0.0f) {
+				const float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+				return at(1.0f - w, w);
+			}
+			const float denominator = 1.0f / (va + vb + vc);
+			return at(vb * denominator, vc * denominator);
+		}
 	}
 
 	void Build(const Input& a_input, std::vector<float>& o_texels)
 	{
-		// One texel of margin round the tile, so steepness at its edge sees its neighbours
-		constexpr int32_t N = TILE_TEXELS + 2;
-		const float originX = a_input.x * TILE_UNITS - TEXEL, originY = a_input.y * TILE_UNITS - TEXEL;
-		// Per texel: the top surface; the landscape (or water) under everything; the highest underside under the top, and the
-		// floor under that (D195)
-		std::vector<float> heights(N * N, NO_GROUND), rock(N * N, NO_GROUND), land(N * N, NO_GROUND), under(N * N, NO_GROUND), lower(N * N, NO_GROUND), lowerRock(N * N, NO_GROUND);
-		std::vector<uint8_t> flags(N * N, 0), steepTop(N * N, 0), lowerFlags(N * N, 0), steepLower(N * N, 0);
-		// The landscape (or water) under everything, from the job's margin
-		constexpr int32_t OFFSET = JOB_MARGIN - 1;
-		for (int32_t y = 0; y < N; y++) {
-			for (int32_t x = 0; x < N; x++) {
-				const std::size_t j = (static_cast<std::size_t>(y + OFFSET) * JOB_TEXELS + (x + OFFSET)) * 2;
-				const float height = a_input.land[j];
-				if (height <= NO_GROUND)
-					continue;
-				const std::size_t i = static_cast<std::size_t>(y) * N + x;
-				flags[i] = static_cast<uint8_t>(a_input.land[j + 1]);
-				heights[i] = land[i] = height;
-				lowerFlags[i] = flags[i];
-			}
-		}
-		// Every texel centre inside a triangle, with the triangle's height there
+		// 5a3: bottom-up over the job's whole square (its margin feeds the navmesh fallback's growth)
+		constexpr int32_t N = JOB_TEXELS;
+		constexpr std::size_t COUNT = static_cast<std::size_t>(N) * N;
+		const float originX = a_input.x * TILE_UNITS - JOB_MARGIN * TEXEL, originY = a_input.y * TILE_UNITS - JOB_MARGIN * TEXEL;
+		// Every surface over each texel's centre: the landscape (or water), and each triangle facing up, down or to the side
+		enum : uint8_t
+		{
+			UP,
+			DOWN,
+			SIDE
+		};
+		struct Surface
+		{
+			float z;
+			uint8_t face;
+			bool rock, steep, water;
+		};
+		std::vector<std::vector<Surface>> stacks(COUNT);
+		for (std::size_t i = 0; i < COUNT; i++)
+			if (a_input.land[i * 2] > NO_GROUND)
+				stacks[i].push_back({ a_input.land[i * 2], UP, false, false, (static_cast<uint32_t>(a_input.land[i * 2 + 1]) & WATER) != 0 });
 		const auto cover = [&](const Triangle& a_triangle, auto&& a_texel) {
 			const float area = Area2(a_triangle.a, a_triangle.b, a_triangle.c);
 			if (std::abs(area) < 1e-4f)
@@ -83,103 +130,56 @@ namespace FluidFieldSim::GroundBuild
 					const float wa = Area2(a_triangle.b, a_triangle.c, p) / area;
 					const float wb = Area2(a_triangle.c, a_triangle.a, p) / area;
 					const float wc = 1.0f - wa - wb;
-					const std::size_t i = static_cast<std::size_t>(y) * N + x;
-					// Outdoors only over the landscape (what hangs past it is not ground); indoors there is none (item 9)
-					if (wa >= 0.0f && wb >= 0.0f && wc >= 0.0f && (land[i] > NO_GROUND || a_input.interior))
-						a_texel(i, wa * a_triangle.a[2] + wb * a_triangle.b[2] + wc * a_triangle.c[2]);
+					if (wa >= 0.0f && wb >= 0.0f && wc >= 0.0f)
+						a_texel(static_cast<std::size_t>(y) * N + x, wa * a_triangle.a[2] + wb * a_triangle.b[2] + wc * a_triangle.c[2]);
 				}
 			}
 		};
-		// The top: the highest ground, and the highest rock
 		for (const auto& triangle : a_input.triangles) {
-			if (triangle.kind == Kind::Underside)
-				continue;
+			const uint8_t face = triangle.kind == Kind::Underside ? DOWN : triangle.kind == Kind::Ground || triangle.flat ? UP :
+			                                                                                                                SIDE;
+			// Outdoors only over the landscape (what hangs past it is not ground); indoors there is none (item 9)
 			cover(triangle, [&](std::size_t i, float z) {
-				if (triangle.kind == Kind::Wall)
-					rock[i] = std::max(rock[i], z);
-				else if (z > heights[i]) {
-					heights[i] = z;
-					steepTop[i] = triangle.steep;
-					flags[i] &= ~WATER;
-				}
+				if (a_input.interior || a_input.land[i * 2] > NO_GROUND)
+					stacks[i].push_back({ z, face, triangle.rock, triangle.steep, false });
 			});
 		}
-		// An overhang: the highest underside under the top, clear of the land; then the highest surface well under it
-		for (const auto& triangle : a_input.triangles) {
-			if (triangle.kind == Kind::Underside)
-				cover(triangle, [&](std::size_t i, float z) {
-					const float top = std::max(heights[i], rock[i]);
-					if (z < top - 1.0f && z > land[i] + OVERHANG_CLEARANCE && !(triangle.lean && top - z > LIP_THICKNESS))
-						under[i] = std::max(under[i], z);
-				});
-		}
-		for (int pass = 0; pass < UNDERSIDE_FILL; pass++) {
-			std::vector<float> filled(under);
-			for (int32_t y = 1; y < N - 1; y++) {
-				for (int32_t x = 1; x < N - 1; x++) {
-					const std::size_t i = static_cast<std::size_t>(y) * N + x;
-					const float top = std::max(heights[i], rock[i]);
-					if (under[i] > NO_GROUND || land[i] <= NO_GROUND || top < land[i] + 2.0f * OVERHANG_CLEARANCE)
-						continue;
-					for (int32_t dy = -1; dy <= 1; dy++)
-						for (int32_t dx = -1; dx <= 1; dx++) {
-							const float z = under[static_cast<std::size_t>(y + dy) * N + (x + dx)];
-							if (z > NO_GROUND && z < top - 1.0f && z > land[i] + OVERHANG_CLEARANCE)
-								filled[i] = std::max(filled[i], z);
-						}
-				}
-			}
-			under.swap(filled);
-		}
-		for (std::size_t i = 0; i < under.size(); i++)
-			if (under[i] > NO_GROUND)
-				lower[i] = land[i];
-		for (const auto& triangle : a_input.triangles) {
-			if (triangle.kind == Kind::Underside)
-				continue;
-			cover(triangle, [&](std::size_t i, float z) {
-				if (under[i] <= NO_GROUND || z > under[i] - OVERHANG_CLEARANCE)
+
+		// Indoors the navmesh's layers per texel, on a grid NAVMESH_WIDEN texels larger each side, widened into the gaps it
+		// leaves at walls and props (so tiles agree at their seams); and the lowest layer of the triangles over each texel
+		// itself, for the fallback
+		constexpr int32_t W = NAVMESH_WIDEN;
+		constexpr int32_t M = N + 2 * W;
+		std::vector<float> layers(static_cast<std::size_t>(M) * M * NAVMESH_LAYERS, NONE);
+		std::vector<uint8_t> layerCount(static_cast<std::size_t>(M) * M, 0);
+		const auto addLayer = [&](std::vector<float>& a_layers, std::vector<uint8_t>& a_count, std::size_t a_cell, float a_z) {
+			float* layer = &a_layers[a_cell * NAVMESH_LAYERS];
+			uint8_t& n = a_count[a_cell];
+			for (int k = 0; k < n; k++)
+				if (std::abs(layer[k] - a_z) < 1.0f) {
+					layer[k] = std::min(layer[k], a_z);
 					return;
-				if (triangle.kind == Kind::Wall && !triangle.flat)
-					lowerRock[i] = std::max(lowerRock[i], z);
-				else if (z > lower[i]) {
-					lower[i] = z;
-					steepLower[i] = triangle.steep;
-					lowerFlags[i] &= ~WATER;
 				}
-			});
-		}
-		// Rock standing over the ground is the level's top
-		for (std::size_t i = 0; i < heights.size(); i++) {
-			if (heights[i] > NO_GROUND && rock[i] > heights[i] + ROCK_RISE) {
-				heights[i] = rock[i];
-				flags[i] = ROCK;
-			}
-			if (lower[i] > NO_GROUND && lowerRock[i] > lower[i] + ROCK_RISE) {
-				lower[i] = lowerRock[i];
-				lowerFlags[i] = ROCK;
-			}
-		}
-		// Indoors with a navmesh (item 9, Victor's single plane): each column's lowest navmesh floor, widened into the gaps the
-		// navmesh leaves at walls and props (on a grid NAVMESH_WIDEN texels larger each side, so tiles agree at their seams)
-		// The navmesh out to where it spreads (NAVMESH_WIDEN texels past the margin), so neighbouring tiles agree
-		constexpr float SPREAD = NAVMESH_WIDEN * TEXEL;
-		const float min[2] = { originX - SPREAD, originY - SPREAD }, max[2] = { originX + N * TEXEL + SPREAD, originY + N * TEXEL + SPREAD };
-		std::vector<Triangle> navmesh;
-		for (const auto& triangle : a_input.navmesh)
-			if (std::max({ triangle.a[0], triangle.b[0], triangle.c[0] }) >= min[0] && std::min({ triangle.a[0], triangle.b[0], triangle.c[0] }) <= max[0] &&
-				std::max({ triangle.a[1], triangle.b[1], triangle.c[1] }) >= min[1] && std::min({ triangle.a[1], triangle.b[1], triangle.c[1] }) <= max[1])
-				navmesh.push_back(triangle);
-		const bool navmeshed = a_input.interior && !navmesh.empty();
-		std::vector<float> navFloor;
-		if (navmeshed) {
-			constexpr int32_t W = NAVMESH_WIDEN;
-			const int32_t M = N + 2 * W;
+			if (n < NAVMESH_LAYERS)
+				layer[n++] = a_z;
+			else if (float* highest = std::max_element(layer, layer + n); a_z < *highest)
+				*highest = a_z;
+		};
+		struct NavTriangle
+		{
+			const Triangle* triangle;
+			float min[3], max[3];
+		};
+		std::vector<NavTriangle> nav;
+		if (a_input.interior) {
 			const float gridX = originX - W * TEXEL, gridY = originY - W * TEXEL;
-			constexpr float NONE = std::numeric_limits<float>::max();
-			std::vector<float> grid(static_cast<std::size_t>(M) * M, NONE);
-			for (const auto& triangle : navmesh) {
+			for (const auto& triangle : a_input.navmesh) {
 				const float area = Area2(triangle.a, triangle.b, triangle.c);
+				const float e1[3] = { triangle.b[0] - triangle.a[0], triangle.b[1] - triangle.a[1], triangle.b[2] - triangle.a[2] }, e2[3] = { triangle.c[0] - triangle.a[0], triangle.c[1] - triangle.a[1], triangle.c[2] - triangle.a[2] };
+				const float cross[3] = { e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };
+				if (Dot(cross, cross) > 1e-6f)
+					nav.push_back({ &triangle, { std::min({ triangle.a[0], triangle.b[0], triangle.c[0] }), std::min({ triangle.a[1], triangle.b[1], triangle.c[1] }), std::min({ triangle.a[2], triangle.b[2], triangle.c[2] }) },
+						{ std::max({ triangle.a[0], triangle.b[0], triangle.c[0] }), std::max({ triangle.a[1], triangle.b[1], triangle.c[1] }), std::max({ triangle.a[2], triangle.b[2], triangle.c[2] }) } });
 				if (std::abs(area) < 1e-4f)
 					continue;
 				const int32_t x0 = std::max(0, static_cast<int32_t>(std::ceil((std::min({ triangle.a[0], triangle.b[0], triangle.c[0] }) - gridX) / TEXEL - 0.5f)));
@@ -190,36 +190,197 @@ namespace FluidFieldSim::GroundBuild
 					for (int32_t x = x0; x <= x1; x++) {
 						const float p[2] = { gridX + (x + 0.5f) * TEXEL, gridY + (y + 0.5f) * TEXEL };
 						const float wa = Area2(triangle.b, triangle.c, p) / area, wb = Area2(triangle.c, triangle.a, p) / area, wc = 1.0f - wa - wb;
-						if (wa < 0.0f || wb < 0.0f || wc < 0.0f)
-							continue;
-						float& cell = grid[static_cast<std::size_t>(y) * M + x];
-						cell = std::min(cell, wa * triangle.a[2] + wb * triangle.b[2] + wc * triangle.c[2]);
+						if (wa >= 0.0f && wb >= 0.0f && wc >= 0.0f)
+							addLayer(layers, layerCount, static_cast<std::size_t>(y) * M + x, wa * triangle.a[2] + wb * triangle.b[2] + wc * triangle.c[2]);
 					}
 			}
-			for (int pass = 0; pass < W; pass++) {
-				std::vector<float> widened(grid);
-				for (int32_t y = 1; y < M - 1; y++)
-					for (int32_t x = 1; x < M - 1; x++) {
-						float& cell = widened[static_cast<std::size_t>(y) * M + x];
-						if (cell != NONE)
-							continue;
-						for (int32_t dy = -1; dy <= 1; dy++)
-							for (int32_t dx = -1; dx <= 1; dx++)
-								cell = std::min(cell, grid[static_cast<std::size_t>(y + dy) * M + (x + dx)]);
-					}
-				grid.swap(widened);
-			}
-			navFloor.assign(heights.size(), NO_GROUND);
-			for (int32_t y = 0; y < N; y++)
-				for (int32_t x = 0; x < N; x++) {
-					const float z = grid[static_cast<std::size_t>(y + W) * M + (x + W)];
-					navFloor[static_cast<std::size_t>(y) * N + x] = z == NONE ? NO_GROUND : z;
-				}
 		}
-		// Indoors, a rock top level with ground beside it is a step's edge: ground. Outdoors left as tuned
+		std::vector<float> navUnder(COUNT, NONE);
+		for (int32_t y = 0; y < N; y++)
+			for (int32_t x = 0; x < N; x++) {
+				const std::size_t cell = static_cast<std::size_t>(y + W) * M + (x + W);
+				if (layerCount[cell] > 0)
+					navUnder[static_cast<std::size_t>(y) * N + x] = *std::min_element(&layers[cell * NAVMESH_LAYERS], &layers[cell * NAVMESH_LAYERS] + layerCount[cell]);
+			}
+		for (int pass = 0; pass < W && !nav.empty(); pass++) {
+			std::vector<float> widened(layers);
+			std::vector<uint8_t> widenedCount(layerCount);
+			for (int32_t y = 1; y < M - 1; y++)
+				for (int32_t x = 1; x < M - 1; x++) {
+					const std::size_t cell = static_cast<std::size_t>(y) * M + x;
+					if (layerCount[cell] > 0)
+						continue;
+					for (int32_t dy = -1; dy <= 1; dy++)
+						for (int32_t dx = -1; dx <= 1; dx++) {
+							const std::size_t other = static_cast<std::size_t>(y + dy) * M + (x + dx);
+							for (int k = 0; k < layerCount[other]; k++)
+								addLayer(widened, widenedCount, cell, layers[other * NAVMESH_LAYERS + k]);
+						}
+				}
+			layers.swap(widened);
+			layerCount.swap(widenedCount);
+		}
+		const auto onNavmesh = [&](int32_t a_x, int32_t a_y, float a_z) {
+			const std::size_t cell = static_cast<std::size_t>(a_y + W) * M + (a_x + W);
+			for (int k = 0; k < layerCount[cell]; k++)
+				if (std::abs(layers[cell * NAVMESH_LAYERS + k] - a_z) < NAVMESH_REACH)
+					return true;
+			return false;
+		};
+		// A floor with no navmesh on it against the navigable floor beside it: the nearest point of the navmesh's surface (a
+		// box test skips most triangles); under that by more than RAISED, the nearest surface not over the floor decides
+		std::size_t lastNearest = 0;
+		const auto raised = [&](const float a_p[3]) {
+			const auto nearest = [&](bool a_under, std::size_t& io_hint) {
+				float best = NONE, bestZ = 0.0f;
+				for (std::size_t n = 0; n <= nav.size(); n++) {
+					const std::size_t k = n == 0 ? io_hint : n - 1;
+					if (k >= nav.size() || (n > 0 && k == io_hint))
+						continue;
+					const NavTriangle& t = nav[k];
+					if (a_under && t.min[2] > a_p[2] + RAISED)
+						continue;
+					float bound = 0.0f;
+					for (int axis = 0; axis < 3; axis++) {
+						const float out = std::max({ t.min[axis] - a_p[axis], a_p[axis] - t.max[axis], 0.0f });
+						bound += out * out;
+					}
+					if (bound >= best)
+						continue;
+					const auto q = Closest(a_p, *t.triangle);
+					const float d2 = (q[0] - a_p[0]) * (q[0] - a_p[0]) + (q[1] - a_p[1]) * (q[1] - a_p[1]) + (q[2] - a_p[2]) * (q[2] - a_p[2]);
+					if (d2 < best && (!a_under || q[2] <= a_p[2] + RAISED)) {
+						best = d2;
+						bestZ = q[2];
+						io_hint = k;
+					}
+				}
+				return std::pair{ best, bestZ };
+			};
+			const auto [distance2, height] = nearest(false, lastNearest);
+			if (a_p[2] - height > RAISED)
+				return true;
+			if (height - a_p[2] <= RAISED)
+				return false;
+			std::size_t hint = lastNearest;
+			const auto [under2, underHeight] = nearest(true, hint);
+			return under2 <= BRACKET * BRACKET * distance2 && a_p[2] - underHeight > RAISED;
+		};
+
+		// Per texel: walk its surfaces up once. A floor faces up, is not a solid body's, and nothing lies within HEADROOM over
+		// it (rock or a wall face under ROCK_RISE excepted); its ceiling is the first thing over it. A floor under a solid
+		// body's top or side is buried at any height; under anything else that is not a higher floor, the column is an
+		// obstacle there (its top, rock for the fog). Then the floors that count: outdoors the lowest two at or over the
+		// landscape; indoors the lowest two the navmesh lies on, else the lowest one unless it stands over the navigable floor
+		// beside it (or, with no navmesh in the cell, the lowest one)
+		struct Floor
+		{
+			float z, ceiling;
+			bool steep, water;
+		};
+		std::vector<float> upper(COUNT, NO_GROUND), upperCeiling(COUNT, NONE), lower(COUNT, NO_GROUND), lowerCeiling(COUNT, NONE);
+		std::vector<uint8_t> upperFlags(COUNT, 0), lowerFlags(COUNT, 0), steepUpper(COUNT, 0), steepLower(COUNT, 0);
+		std::vector<Floor> floors;
+		for (int32_t y = 0; y < N; y++) {
+			for (int32_t x = 0; x < N; x++) {
+				const std::size_t i = static_cast<std::size_t>(y) * N + x;
+				auto& stack = stacks[i];
+				std::ranges::sort(stack, {}, &Surface::z);
+				floors.clear();
+				float obstacle = NO_GROUND;
+				for (std::size_t k = 0; k < stack.size(); k++) {
+					const Surface& surface = stack[k];
+					// (the same surface twice, a texel centre on two triangles' shared edge, is one floor)
+					if (surface.face != UP || surface.rock || (!a_input.interior && surface.z < a_input.land[i * 2] - HEADROOM) || (!floors.empty() && surface.z - floors.back().z <= 0.01f))
+						continue;
+					float ceiling = NONE;
+					bool buried = false;
+					for (std::size_t m = k + 1; m < stack.size(); m++) {
+						const Surface& above = stack[m];
+						const float rise = above.z - surface.z;
+						if (rise <= 0.01f)
+							continue;
+						const bool body = above.rock && above.face != DOWN;
+						if ((body || above.face == SIDE) && rise < ROCK_RISE)
+							continue;
+						if (body || rise < HEADROOM) {
+							buried = true;
+							if (above.face != UP || above.rock)
+								for (std::size_t q = m; q < stack.size(); q++)
+									if (stack[q].rock == above.rock)
+										obstacle = std::max(obstacle, stack[q].z);
+						} else
+							ceiling = above.z;
+						break;
+					}
+					if (!buried)
+						floors.push_back({ surface.z, ceiling, surface.steep, surface.water });
+				}
+				std::size_t kept[2];
+				int keptCount = 0;
+				if (!a_input.interior) {
+					for (std::size_t f = 0; f < floors.size() && keptCount < 2; f++)
+						kept[keptCount++] = f;
+				} else {
+					for (std::size_t f = 0; f < floors.size() && keptCount < 2; f++)
+						if (onNavmesh(x, y, floors[f].z))
+							kept[keptCount++] = f;
+					if (keptCount == 0 && !floors.empty()) {
+						const float p[3] = { originX + (x + 0.5f) * TEXEL, originY + (y + 0.5f) * TEXEL, floors[0].z };
+						if (nav.empty() || !raised(p))
+							kept[keptCount++] = 0;
+					}
+				}
+				if (keptCount > 0) {
+					const Floor& top = floors[kept[keptCount - 1]];
+					upper[i] = top.z;
+					upperCeiling[i] = top.ceiling;
+					upperFlags[i] = top.water ? WATER : 0;
+					steepUpper[i] = top.steep;
+				} else if (obstacle > NO_GROUND) {
+					upper[i] = obstacle;
+					upperFlags[i] = ROCK;
+				}
+				if (keptCount == 2) {
+					const Floor& base = floors[kept[0]];
+					lower[i] = base.z;
+					lowerCeiling[i] = base.ceiling;
+					lowerFlags[i] = base.water ? WATER : 0;
+					steepLower[i] = base.steep;
+				}
+			}
+		}
+		// Under a navmesh triangle where no floor counts, its own height, grown in from the floors beside it
+		for (int pass = 0; pass < GROW_PASSES && !nav.empty(); pass++) {
+			std::vector<std::size_t> grown;
+			for (int32_t y = 1; y < N - 1; y++)
+				for (int32_t x = 1; x < N - 1; x++) {
+					const std::size_t i = static_cast<std::size_t>(y) * N + x;
+					if (upper[i] > NO_GROUND || navUnder[i] == NONE)
+						continue;
+					float best = NONE;
+					for (int32_t dy = -1; dy <= 1; dy++)
+						for (int32_t dx = -1; dx <= 1; dx++) {
+							const std::size_t j = static_cast<std::size_t>(y + dy) * N + (x + dx);
+							for (const float z : { upper[j], lower[j] })
+								if (z > NO_GROUND && !((upperFlags[j] & ROCK) && z == upper[j]) && std::abs(z - navUnder[i]) < std::abs(best - navUnder[i]))
+									best = z;
+						}
+					if (std::abs(best - navUnder[i]) <= GROW_STEP)
+						grown.push_back(i);
+				}
+			if (grown.empty())
+				break;
+			for (const std::size_t i : grown) {
+				upper[i] = navUnder[i];
+				const auto over = std::ranges::find_if(stacks[i], [&](const Surface& a_surface) { return a_surface.z > navUnder[i] + 0.01f; });
+				upperCeiling[i] = over != stacks[i].end() ? over->z : NONE;
+			}
+		}
+		// Indoors, an obstacle level with ground beside it is a step's edge: ground. Outdoors left as tuned
 		// shortcut: indoors only; outdoor ledges may want it too, test them before widening it
 		if (a_input.interior) {
-			const std::vector<uint8_t> rockFlags(flags);
+			const std::vector<uint8_t> rockFlags(upperFlags);
 			for (int32_t y = 1; y < N - 1; y++)
 				for (int32_t x = 1; x < N - 1; x++) {
 					const std::size_t i = static_cast<std::size_t>(y) * N + x;
@@ -229,16 +390,14 @@ namespace FluidFieldSim::GroundBuild
 					for (int32_t dy = -1; dy <= 1 && !edge; dy++)
 						for (int32_t dx = -1; dx <= 1 && !edge; dx++) {
 							const std::size_t j = static_cast<std::size_t>(y + dy) * N + (x + dx);
-							edge = !(rockFlags[j] & ROCK) && heights[j] > NO_GROUND && std::abs(heights[j] - heights[i]) <= STEP_EDGE;
+							edge = !(rockFlags[j] & ROCK) && upper[j] > NO_GROUND && std::abs(upper[j] - upper[i]) <= STEP_EDGE;
 						}
-					if (edge) {
-						flags[i] = 0;
-						steepTop[i] = 0;
-					}
+					if (edge)
+						upperFlags[i] = 0;
 				}
 		}
 		// Steep: rising on both sides along an axis (a slope, not a ledge's single step), or a steep landscape mesh face
-		const auto finish = [&](const std::vector<float>& a_heights, std::size_t i, uint32_t a_flag, bool a_steepFace) {
+		const auto finish = [&](const std::vector<float>& a_heights, std::size_t i, uint32_t a_flag, bool a_steepFace, float a_gap) {
 			for (const std::size_t step : { std::size_t{ 1 }, static_cast<std::size_t>(N) }) {
 				const float before = a_heights[i] - a_heights[i - step], after = a_heights[i + step] - a_heights[i];
 				if (a_heights[i - step] > NO_GROUND && a_heights[i + step] > NO_GROUND && before * after > 0.0f && std::min(std::abs(before), std::abs(after)) > STEEP_RISE)
@@ -250,49 +409,21 @@ namespace FluidFieldSim::GroundBuild
 				a_flag |= FOG_MAY_FORM;
 			if (!a_input.settled)
 				a_flag |= PROVISIONAL;
-			return static_cast<float>(a_flag);
+			return static_cast<float>(a_flag) + (a_gap < NONE ? GAP_SCALE * std::floor(std::min(a_gap, 4000.0f)) : 0.0f);
 		};
-		if (navmeshed) {
-			// One level: the mesh floor nearest the navmesh's floor. The navmesh only says where (it is a plane over steps, the
-			// fog drawn on it floated over the treads); no mesh floor near it, no ground
-			std::vector<float> plane(navFloor.size(), NO_GROUND);
-			for (std::size_t i = 0; i < plane.size(); i++) {
-				if (navFloor[i] <= NO_GROUND)
-					continue;
-				float nearest = NAVMESH_REACH;
-				for (const auto& [height, flag] : { std::pair{ heights[i], flags[i] }, std::pair{ lower[i], lowerFlags[i] } })
-					if (height > NO_GROUND && !(flag & ROCK) && std::abs(height - navFloor[i]) < nearest) {
-						nearest = std::abs(height - navFloor[i]);
-						plane[i] = height;
-					}
-			}
-			for (int32_t y = 0; y < static_cast<int32_t>(TILE_TEXELS); y++)
-				for (int32_t x = 0; x < static_cast<int32_t>(TILE_TEXELS); x++) {
-					const std::size_t i = static_cast<std::size_t>(y + 1) * N + (x + 1);
-					float* out = &o_texels[(static_cast<std::size_t>(y) * TILE_TEXELS + x) * 4];
-					out[0] = plane[i];
-					out[1] = plane[i] > NO_GROUND ? finish(plane, i, 0, false) : 0.0f;
-					out[2] = NO_GROUND;
-					out[3] = 0.0f;
-				}
-			return;
-		}
-		// The floors' slopes against their neighbours' floors, or their tops where those have none
-		std::vector<float> floors(lower);
-		for (std::size_t i = 0; i < floors.size(); i++)
-			if (floors[i] <= NO_GROUND)
-				floors[i] = heights[i];
+		// The lower floors' slopes against their neighbours' lower floors, or their tops where those have none
+		std::vector<float> floorsUnder(lower);
+		for (std::size_t i = 0; i < COUNT; i++)
+			if (floorsUnder[i] <= NO_GROUND)
+				floorsUnder[i] = upper[i];
 		for (int32_t y = 0; y < static_cast<int32_t>(TILE_TEXELS); y++) {
 			for (int32_t x = 0; x < static_cast<int32_t>(TILE_TEXELS); x++) {
-				const std::size_t i = static_cast<std::size_t>(y + 1) * N + (x + 1);
+				const std::size_t i = static_cast<std::size_t>(y + JOB_MARGIN) * N + (x + JOB_MARGIN);
 				float* out = &o_texels[(static_cast<std::size_t>(y) * TILE_TEXELS + x) * 4];
-				out[0] = heights[i];
-				out[1] = heights[i] > NO_GROUND ? finish(heights, i, flags[i], steepTop[i]) : 0.0f;
-				// The gap up to the underside, for the draw's ceiling; a gap too low to hold fog is solid
-				const float gap = under[i] - lower[i];
-				const bool open = lower[i] > NO_GROUND && gap >= LEAST_GAP;
-				out[2] = open ? lower[i] : NO_GROUND;
-				out[3] = open ? finish(floors, i, lowerFlags[i], steepLower[i]) + GAP_SCALE * std::floor(std::min(gap, 4000.0f)) : 0.0f;
+				out[0] = upper[i];
+				out[1] = upper[i] > NO_GROUND ? finish(upper, i, upperFlags[i], steepUpper[i], upperCeiling[i] < NONE ? upperCeiling[i] - upper[i] : NONE) : 0.0f;
+				out[2] = lower[i];
+				out[3] = lower[i] > NO_GROUND ? finish(floorsUnder, i, lowerFlags[i], steepLower[i], lowerCeiling[i] < NONE ? lowerCeiling[i] - lower[i] : NONE) : 0.0f;
 			}
 		}
 	}
