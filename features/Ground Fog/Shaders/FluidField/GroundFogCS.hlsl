@@ -183,9 +183,10 @@ static const float LIFT = 0.35;  // A little: stirred fog rises to about waist h
 static const float LIFT_SPEED = 60.0;
 /** Share of the fog's height over which it breaks into clumps, and how deep the clumps' gaps go. */
 static const float CLUMPING = 0.7;
-/** Wisps: how far over the top they stray (times the depth), and their density relative to the fog's. */
-static const float WISP_REACH = 1.0;
-static const float WISP_DENSITY = 0.35;
+/** Wisps: how far over the top they stray (times the depth), and their density relative to the fog's (4x3: 0.75 keeps
+ * their mean density where they leave the top under the softer onset; offline, real noise). */
+static const float WISP_REACH = 0.6;
+static const float WISP_DENSITY = 0.75;
 /** World units one bank noise tile spans; how much the banks thin and thicken the fog; their drift, world units a second. */
 static const float BANK_SPAN = 8000.0;
 static const float2 BANK_RANGE = float2(0.45, 1.3);
@@ -763,7 +764,10 @@ float FogAt(float3 position, out float shading, out float upInLayer, out float2 
 	// 4m: the wisps fade out over the top's own height again, but are gone by the height the fog is cut at (FLUFF_REACH).
 	// Written as a span, not as smoothstep's upper edge: that form made the whole march 7% slower (measured)
 	const float wispSpan = min(top * WISP_REACH, depth * FLUFF_REACH - top);
-	const float wisps = WISP_DENSITY * (puff + saturate(column.w / LIFT_SPEED)) * saturate(noise * 4.0 - 2.6) * (1.0 - smoothstep(0.0, 1.0, (height - top) / wispSpan));
+	// 4x3: a squared onset (no kink at their edges) and a fade that thins at once over the top
+	const float onset = saturate((noise - 0.62) * 3.3);
+	const float fade = 1.0 - saturate((height - top) / wispSpan);
+	const float wisps = WISP_DENSITY * (puff + saturate(column.w / LIFT_SPEED)) * onset * onset * fade * fade;
 	// The fog's own depth over it, not the lifted top (lifted wisps and clumps are thin: counted whole, wakes went dark);
 	// 4c: at least the undisturbed fog's (the settled depth), so a wake or stir is shaded as the fog round it, not lit up
 	shading = max(max(min(depth, top), settled) - height, 0.0);
