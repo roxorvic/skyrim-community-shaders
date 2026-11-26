@@ -54,6 +54,7 @@ namespace FluidFieldSim
 		{
 			RE::NiPoint3 position;
 			uint32_t lastSeen = 0;  ///< Update counter when last seen
+			float shed = 0.0f;      ///< 4z6: an actor's shedding, in lobes (its key's low byte 0xFE)
 		};
 
 		/** @brief An actor's bones the fog reads, found by name once per 3D root and held (NiPointer: they can't dangle);
@@ -92,5 +93,6 @@ namespace FluidFieldSim
 		/** @brief Shouts still pushing: the shouter and seconds left. */
 		std::vector<std::pair<RE::ObjectRefHandle, float>> shouts;
 		uint32_t updateCounter = 0;
+		float clock = 0.0f;  ///< 4z6: seconds updated, for the shedding of sources without a history
 	};
 }

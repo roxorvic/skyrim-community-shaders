@@ -90,6 +90,15 @@ namespace FluidFieldSim
 		/** @brief Fires: how fast the fog shoved from them flows, and the share of it cleared each step. */
 		constexpr float HEAT_SHOVE = 150.0f;
 		constexpr float HEAT_CUT = 0.12f;
+		/** @brief 4z6: shedding (Shed): lobes a second per unit of speed over the width (Strouhal 0.2, two lobes a cycle); a
+		 * still source (a fire, a beam, a blast) sheds this many lobes a second. */
+		constexpr float SHED_RATE = 0.4f;
+		constexpr float STILL_SHED = 0.5f;
+		/** @brief A shedding seed for a source without a form, from where it is. */
+		uint32_t SeedAt(float a_x, float a_y)
+		{
+			return static_cast<uint32_t>(static_cast<int32_t>(std::floor(a_x))) * 73856093u ^ static_cast<uint32_t>(static_cast<int32_t>(std::floor(a_y))) * 19349663u;
+		}
 		/** @brief A dead body's torso and limb capsule radii at scale 1, and the most bones a body counts. */
 		constexpr float TORSO_RADIUS = 16.0f;
 		constexpr float LIMB_RADIUS = 7.0f;
@@ -220,6 +229,7 @@ namespace FluidFieldSim
 		updateCounter++;
 		if (!(a_deltaTime > 0.0f))
 			return;
+		clock += a_deltaTime;
 		// The hooks listen while the fog steps; after a gap (no fog here, a pause) what they and the shouts held is stale
 		const auto now = std::chrono::steady_clock::now();
 		if (now.time_since_epoch().count() >= listenUntil.exchange((now + LISTEN_FOR).time_since_epoch().count())) {
@@ -246,6 +256,7 @@ namespace FluidFieldSim
 		std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) { return a.distanceSquared < b.distanceSquared; });
 
 		// One pusher per moving body part (or body), with history per actor and part
+		float actorShed = 0.0f;  // 4z6: the actor's shedding, shared by its pushers
 		const auto push = [&](uint64_t a_key, const RE::NiPoint3& a_position, float a_radius, float a_top) {
 			auto& seen = history[a_key];
 			const bool hasPrevious = seen.lastSeen == updateCounter - 1;
@@ -269,7 +280,7 @@ namespace FluidFieldSim
 				.cut = 0.0f,
 				.bottom = std::min(a_position.z, previous.z) - a_radius,
 				.top = a_top,
-				.pad = 0.0f });
+				.pad = actorShed });
 		};
 		const auto contact = [&](const RE::NiPoint3& a_from, const RE::NiPoint3& a_to, float a_radius, float a_bottom, float a_top) {
 			contacts.push_back({ .from = { a_from.x, a_from.y }, .to = { a_to.x, a_to.y }, .radius = a_radius, .shove = 0.0f, .velocity = {}, .cut = 1.0f, .bottom = a_bottom, .top = a_top, .pad = 0.0f });
@@ -293,6 +304,19 @@ namespace FluidFieldSim
 			auto* root = actor->Get3D(false);
 			const auto actorPosition = actor->GetPosition();
 			const bool close = candidate.distanceSquared < a_contactReach * a_contactReach;
+			const auto boundMin = actor->GetBoundMin();
+			const auto boundMax = actor->GetBoundMax();
+			const float radius = std::max(0.5f * std::max(boundMax.x - boundMin.x, boundMax.y - boundMin.y) * scale, MIN_BODY_RADIUS);
+			// 4z6: the actor's shedding, which all its pushers share: a phase that runs with its speed over its width
+			auto& wake = history[actorKey | 0xFE];
+			if (wake.lastSeen == updateCounter - 1) {
+				const float speed = std::hypot(actorPosition.x - wake.position.x, actorPosition.y - wake.position.y) / a_deltaTime;
+				if (speed < MAX_SPEED)
+					wake.shed += SHED_RATE * speed / (2.0f * radius) * a_deltaTime;
+			}
+			wake.position = actorPosition;
+			wake.lastSeen = updateCounter;
+			actorShed = Shed(wake.shed, actor->GetFormID());
 			bool skeleton = false;
 			Bones* cached = root && close ? &BonesOf(*actor, *root) : nullptr;
 			// A dead body's legs and parts come with its ragdoll's bones below
@@ -341,7 +365,7 @@ namespace FluidFieldSim
 					contact(previousTip, tip, BLADE_RADIUS * scale, std::min(previousTip.z, tip.z) - BLADE_RADIUS, std::max(previousTip.z, tip.z) + BLADE_RADIUS);
 					const RE::NiPoint3 swing = (tip - previousTip) / a_deltaTime;
 					if (hasPrevious && swing.Length() > MIN_SPEED)
-						pushers.push_back({ .from = { previousTip.x, previousTip.y }, .to = { tip.x, tip.y }, .radius = 20.0f * scale, .shove = 0.0f, .velocity = { swing.x * SWING_PUSH * a_strength, swing.y * SWING_PUSH * a_strength }, .cut = 0.0f, .bottom = std::min(previousTip.z, tip.z) - BLADE_RADIUS, .top = std::max(previousTip.z, tip.z) + BLADE_RADIUS, .pad = 0.0f });
+						pushers.push_back({ .from = { previousTip.x, previousTip.y }, .to = { tip.x, tip.y }, .radius = 20.0f * scale, .shove = 0.0f, .velocity = { swing.x * SWING_PUSH * a_strength, swing.y * SWING_PUSH * a_strength }, .cut = 0.0f, .bottom = std::min(previousTip.z, tip.z) - BLADE_RADIUS, .top = std::max(previousTip.z, tip.z) + BLADE_RADIUS, .pad = actorShed });
 				}
 			}
 			// A dead body (a ragdoll): its skeleton's bones cut the fog, and push it while they move. Found once per body
@@ -368,9 +392,6 @@ namespace FluidFieldSim
 			}
 			// Creatures without a humanoid skeleton, and everyone farther out, by their whole body
 			if (!skeleton) {
-				const auto boundMin = actor->GetBoundMin();
-				const auto boundMax = actor->GetBoundMax();
-				const float radius = std::max(0.5f * std::max(boundMax.x - boundMin.x, boundMax.y - boundMin.y) * scale, MIN_BODY_RADIUS);
 				const float top = feet + std::max(boundMax.z - boundMin.z, 40.0f) * scale;
 				push(actorKey | 0xFF, actorPosition, radius, top);
 				if (cached && !cached->creatureLegsFound) {
@@ -431,7 +452,7 @@ namespace FluidFieldSim
 							continue;
 						const RE::NiPoint3 reach = root->worldBound.center * 2.0f - position;
 						const float r = std::max(root->worldBound.radius * 0.25f, SPELL_RADIUS);
-						pushers.push_back({ .from = { position.x, position.y }, .to = { reach.x, reach.y }, .radius = r, .shove = SPELL_SHOVE * a_strength, .velocity = {}, .cut = SPELL_CUT, .bottom = std::min(position.z, reach.z) - r - PROJECTILE_WAKE, .top = std::max(position.z, reach.z) + r, .pad = 0.0f });
+						pushers.push_back({ .from = { position.x, position.y }, .to = { reach.x, reach.y }, .radius = r, .shove = SPELL_SHOVE * a_strength, .velocity = {}, .cut = SPELL_CUT, .bottom = std::min(position.z, reach.z) - r - PROJECTILE_WAKE, .top = std::max(position.z, reach.z) + r, .pad = Shed(clock * STILL_SHED, projectile->GetFormID()) });
 						continue;
 					}
 					// Its motion since the last update: a landed one (an arrow stuck in the ground) no longer touches the fog
@@ -448,7 +469,7 @@ namespace FluidFieldSim
 					const float r = arrow ? ARROW_RADIUS : SPELL_RADIUS;
 					const float share = speed > 0.0f ? std::min(speed * PROJECTILE_PUSH, MAX_PROJECTILE_PUSH) / speed * a_strength : 0.0f;
 					// Its wake parts the fog under its path too, and a spell's heat or chill thins it
-					pushers.push_back({ .from = { from.x, from.y }, .to = { position.x, position.y }, .radius = arrow ? r * 2.0f : WAKE_RADIUS, .shove = arrow ? 0.0f : SPELL_SHOVE * a_strength, .velocity = { velocity.x * share, velocity.y * share }, .cut = arrow ? 0.0f : SPELL_CUT, .bottom = std::min(from.z, position.z) - r - PROJECTILE_WAKE, .top = std::max(from.z, position.z) + r, .pad = 0.0f });
+					pushers.push_back({ .from = { from.x, from.y }, .to = { position.x, position.y }, .radius = arrow ? r * 2.0f : WAKE_RADIUS, .shove = arrow ? 0.0f : SPELL_SHOVE * a_strength, .velocity = { velocity.x * share, velocity.y * share }, .cut = arrow ? 0.0f : SPELL_CUT, .bottom = std::min(from.z, position.z) - r - PROJECTILE_WAKE, .top = std::max(from.z, position.z) + r, .pad = Shed(clock * SHED_RATE * speed / (2.0f * (arrow ? r * 2.0f : WAKE_RADIUS)), projectile->GetFormID()) });
 					if (a_playerPos.GetSquaredDistance(position) < a_contactReach * a_contactReach)
 						contact(from, position, r, std::min(from.z, position.z) - r, std::max(from.z, position.z) + r);
 				}
@@ -466,7 +487,7 @@ namespace FluidFieldSim
 		for (const auto& blast : newBlasts) {
 			const float r = std::max(blast.radius * 0.5f, 60.0f);
 			const float fade = 1.0f - blast.age / BLAST_SECONDS;
-			pushers.push_back({ .from = { blast.position.x, blast.position.y }, .to = { blast.position.x, blast.position.y }, .radius = r, .shove = BLAST_SHOVE * fade * a_strength, .velocity = {}, .cut = BLAST_CUT * fade, .bottom = blast.position.z - blast.radius, .top = blast.position.z + blast.radius, .pad = 0.0f });
+			pushers.push_back({ .from = { blast.position.x, blast.position.y }, .to = { blast.position.x, blast.position.y }, .radius = r, .shove = BLAST_SHOVE * fade * a_strength, .velocity = {}, .cut = BLAST_CUT * fade, .bottom = blast.position.z - blast.radius, .top = blast.position.z + blast.radius, .pad = Shed(clock * STILL_SHED, SeedAt(blast.position.x, blast.position.y)) });
 		}
 		for (auto& [shouter, left] : shouts) {
 			const auto ref = shouter.get();
@@ -479,7 +500,7 @@ namespace FluidFieldSim
 			const auto origin = ref->GetPosition();
 			for (int k = 1; k <= 4; k++) {
 				const float along = SHOUT_REACH * k / 4.0f, r = 40.0f + along * 0.3f;
-				pushers.push_back({ .from = { origin.x + dx * along * 0.75f, origin.y + dy * along * 0.75f }, .to = { origin.x + dx * along, origin.y + dy * along }, .radius = r, .shove = 200.0f * a_strength, .velocity = { dx * SHOUT_PUSH * a_strength, dy * SHOUT_PUSH * a_strength }, .cut = 0.1f, .bottom = origin.z - 50.0f, .top = origin.z + 200.0f, .pad = 0.0f });
+				pushers.push_back({ .from = { origin.x + dx * along * 0.75f, origin.y + dy * along * 0.75f }, .to = { origin.x + dx * along, origin.y + dy * along }, .radius = r, .shove = 200.0f * a_strength, .velocity = { dx * SHOUT_PUSH * a_strength, dy * SHOUT_PUSH * a_strength }, .cut = 0.1f, .bottom = origin.z - 50.0f, .top = origin.z + 200.0f, .pad = Shed(clock * SHED_RATE * SHOUT_PUSH / (2.0f * r), ref->GetFormID() + static_cast<uint32_t>(k)) });
 			}
 		}
 		std::erase_if(shouts, [](const auto& a_shout) { return a_shout.second <= 0.0f; });
@@ -489,7 +510,7 @@ namespace FluidFieldSim
 		for (const auto& fire : a_heat) {
 			if (std::abs(fire.x - a_playerPos.x) > a_outerReach || std::abs(fire.y - a_playerPos.y) > a_outerReach)
 				continue;
-			pushers.push_back({ .from = { fire.x, fire.y }, .to = { fire.x, fire.y }, .radius = fire.radius, .shove = HEAT_SHOVE, .velocity = {}, .cut = HEAT_CUT, .bottom = fire.z - 200.0f, .top = fire.z + 200.0f, .pad = 0.0f });
+			pushers.push_back({ .from = { fire.x, fire.y }, .to = { fire.x, fire.y }, .radius = fire.radius, .shove = HEAT_SHOVE, .velocity = {}, .cut = HEAT_CUT, .bottom = fire.z - 200.0f, .top = fire.z + 200.0f, .pad = Shed(clock * STILL_SHED, SeedAt(fire.x, fire.y)) });
 		}
 
 		// Over the cap, the nearest to the player stay, whatever they are (a fire at hand before an actor far off)

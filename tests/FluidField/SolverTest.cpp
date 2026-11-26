@@ -520,6 +520,51 @@ int main(int argc, char** argv)
 		pass &= Check("9. incremental beds equal a full rebuild", scrolled && uploaded && !stale, std::format("after a scroll {}, after an upload {}", scrolled ? "equal" : "DIFFER", uploaded ? "equal" : "DIFFER"));
 	}
 
+	// 10. 4z6: shedding. Shed stays within -1..1, changes smoothly and alternates; a wide push with it parts the fog to one
+	//     side, then the other, and is no sharper than without it
+	{
+		float most = 0.0f, jump = 0.0f;
+		int flips = 0;
+		for (int i = 1; i <= 10000; i++) {
+			const float a = FluidFieldSim::Shed((i - 1) * 0.01f, 7u), b = FluidFieldSim::Shed(i * 0.01f, 7u);
+			most = std::max(most, std::abs(b));
+			jump = std::max(jump, std::abs(b - a));
+			flips += (a < 0.0f) != (b < 0.0f) ? 1 : 0;
+		}
+		pass &= Check("10. shedding alternates smoothly", most <= 1.0f && jump < 0.1f && flips >= 80 && flips <= 120, std::format("most {:.2f}, largest step {:.3f}, {} sign changes in 100 lobes", most, jump, flips));
+		// A horse-wide body at a run across the middle, 2 s, in the game's ambient drift: its sharpest curvature and how
+		// lopsided its wake is
+		FogLayerParams drifting = Closed();
+		drifting.drift = 25.0f;
+		const auto ride = [&](bool a_shed) {
+			Run run(gpu, solver, [&](float, float) { return std::pair{ 0.0f, std::uint32_t{ MAY_FORM } }; });
+			run.Step(drifting, 1);
+			float sharpest = 0.0f, lobes = 0.0f, x = 200.0f;
+			std::vector<float> depth;
+			for (int i = 0; i < 60; i++) {
+				lobes += 0.4f * 360.0f / 220.0f * DT;
+				const Mover body{ .from = { x, centre }, .to = { x + 360.0f * DT, centre }, .radius = 110.0f, .shove = 150.0f, .velocity = { 28.8f, 0.0f }, .cut = 0.0f, .bottom = 0.0f, .top = 200.0f, .pad = a_shed ? FluidFieldSim::Shed(lobes, 3u) : 0.0f };
+				x += 360.0f * DT;
+				run.Step(drifting, 1, std::span(&body, 1));
+				depth = run.Depth();
+				for (int cy = 1; cy < static_cast<int>(N) - 1; cy++)
+					for (int cx = 1; cx < static_cast<int>(N) - 1; cx++)
+						sharpest = std::max(sharpest, std::abs(4.0f * depth[At(cx, cy)] - depth[At(cx + 1, cy)] - depth[At(cx - 1, cy)] - depth[At(cx, cy + 1)] - depth[At(cx, cy - 1)]));
+			}
+			float lopsided = 0.0f, moved = 0.0f;
+			for (int cy = 0; cy < static_cast<int>(N); cy++)
+				for (int cx = 0; cx < static_cast<int>(N); cx++) {
+					lopsided += std::abs(depth[At(cx, cy)] - depth[At(cx, static_cast<int>(N) - 1 - cy)]);
+					moved += std::abs(depth[At(cx, cy)] - 20.0f);
+				}
+			return std::pair{ sharpest, lopsided / std::max(moved, 1e-3f) };
+		};
+		const auto [steadySharpest, steadyLopsided] = ride(false);
+		const auto [shedSharpest, shedLopsided] = ride(true);
+		pass &= Check("10. a shedding wake is lopsided", shedLopsided > 1.5f * steadyLopsided, std::format("lopsided {:.3f} steady, {:.3f} shedding", steadyLopsided, shedLopsided));
+		pass &= Check("10. shedding sharpens nothing", shedSharpest <= steadySharpest, std::format("sharpest {:.3f} steady, {:.3f} shedding", steadySharpest, shedSharpest));
+	}
+
 	std::printf("%s\n", pass ? "All cases passed" : "Some cases FAILED");
 	return pass ? 0 : 1;
 }

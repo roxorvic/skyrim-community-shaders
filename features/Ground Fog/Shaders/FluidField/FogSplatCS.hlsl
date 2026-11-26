@@ -18,6 +18,15 @@ static const int MAX_FOOTPRINT = 64;
 static const float LEAST_RADIUS = 1.5;
 /** A mover this far over a level's floor is above its fog. */
 static const float ABOVE_FOG = 80.0;
+/** 4z6: shedding (Mover.Pad, the CPU's Shed): the side it picks loses up to SHED_SIDE of its shove, never gains (the peak
+ * stays); a mover from SHED_KICK_FROM to SHED_KICK_FULL wide (world units) on also gets the shed vortex's sideways kick,
+ * SHED_KICK of its shove (narrower, the kick sharpened the fog: lab 4z). A still mover sheds along an axis turning
+ * SHED_TURN radians a second. */
+static const float SHED_SIDE = 1.0;
+static const float SHED_KICK = 1.0;
+static const float SHED_KICK_FROM = 96.0;
+static const float SHED_KICK_FULL = 110.0;
+static const float SHED_TURN = 0.7;
 
 [numthreads(8, 8, 1)] void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
 	if (group.x >= MoverCount)
@@ -37,6 +46,9 @@ static const float ABOVE_FOG = 80.0;
 	const float2 heading = speed > 0.0 ? m.Velocity / speed : 0.0;
 	const float2 segment = m.To - m.From;
 	const float segmentLength2 = max(dot(segment, segment), 1e-6);
+	const float turn = Time * SHED_TURN + m.From.x * 0.01;
+	const float2 left = speed > 0.0 ? float2(-heading.y, heading.x) : float2(cos(turn), sin(turn));
+	const float kick = SHED_KICK * saturate((r - SHED_KICK_FROM) / (SHED_KICK_FULL - SHED_KICK_FROM)) * max(m.Shove, speed) * m.Pad;
 
 	for (int y = cellLo.y + int(thread.y); y <= cellHi.y; y += 8) {
 		for (int x = cellLo.x + int(thread.x); x <= cellHi.x; x += 8) {
@@ -60,7 +72,9 @@ static const float ABOVE_FOG = 80.0;
 			const float distance = sqrt(distance2);
 			const float2 outward = d / max(distance, 1e-3);
 			const float2 side = speed > 0.0 ? outward - heading * dot(outward, heading) : outward;
-			const float2 push = (m.Velocity * g + side * m.Shove * 2.33 * (distance / r) * g) * spread;
+			// 4z6: shedding: one side's shove weakened, the kick across the path
+			const float sideGain = 1.0 - 0.5 * SHED_SIDE * abs(m.Pad) + 0.5 * SHED_SIDE * m.Pad * dot(side, left);
+			const float2 push = (m.Velocity * g + side * sideGain * m.Shove * 2.33 * (distance / r) * g + left * kick * g) * spread;
 			InterlockedAdd(Force[uint3(s, level * 3 + 0)], int(round(push.x * FORCE_SCALE)));
 			InterlockedAdd(Force[uint3(s, level * 3 + 1)], int(round(push.y * FORCE_SCALE)));
 			if (m.Cut > 0.0)

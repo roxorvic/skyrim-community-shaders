@@ -4,6 +4,8 @@
 
 #include <d3d11.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 
@@ -23,9 +25,36 @@ namespace FluidFieldSim
 		float velocity[2];  ///< Push, world units per second
 		float cut;          ///< Share of the fog it clears outright where it passes (0 to 1)
 		float bottom, top;  ///< The heights it spans, world units
-		float pad;
+		float pad;          ///< 4z6: its shedding, -1 to 1 (Shed): the side whose shove weakens (FogSplatCS)
 	};
 	static_assert(sizeof(Mover) == 48);
+
+	/**
+	 * @brief 4z6: a wake's shedding, -1 to 1: lobes that alternate sides, each of a random strength (0.5 to 1) and length
+	 * (its ends wander by up to 0.4 of a lobe), blended smoothly. Stateless.
+	 * @param a_lobes How far along, in lobes (two a shedding cycle).
+	 * @param a_seed Per source, so no two shed alike.
+	 */
+	inline float Shed(float a_lobes, uint32_t a_seed)
+	{
+		constexpr float JITTER = 0.8f;
+		const auto hash = [&](int32_t a_k) {
+			uint32_t h = (static_cast<uint32_t>(a_k) ^ (a_seed * 0x9E3779B9u)) * 2654435761u;
+			h ^= h >> 15;
+			h *= 2246822519u;
+			h ^= h >> 13;
+			return static_cast<float>(h & 0xFFFF) / 65535.0f;
+		};
+		const auto start = [&](int32_t a_k) { return static_cast<float>(a_k) + JITTER * (hash(2 * a_k + 1) - 0.5f); };
+		const auto lobe = [&](int32_t a_k) { return ((a_k & 1) ? -1.0f : 1.0f) * (0.5f + 0.5f * hash(2 * a_k)); };
+		int32_t k = static_cast<int32_t>(std::floor(a_lobes));
+		if (a_lobes < start(k))
+			k--;
+		else if (a_lobes >= start(k + 1))
+			k++;
+		const float u = std::clamp((a_lobes - start(k)) / (start(k + 1) - start(k)), 0.0f, 1.0f);
+		return lobe(k) + (lobe(k + 1) - lobe(k)) * u * u * (3.0f - 2.0f * u);
+	}
 
 	/** @brief A fire the fog clears round (its heat dries the air): where, and how far round. */
 	struct HeatSource
