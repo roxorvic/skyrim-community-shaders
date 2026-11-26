@@ -228,9 +228,33 @@ void FluidFieldGroundFog::RestoreDefaultSettings()
 	settings = {};
 }
 
+namespace
+{
+	/** @brief 4z5: the ground fog at t2 for Volumetric Lighting's composite (ISCompositeLensFlareVolumetricLighting.hlsl),
+	 * the slot restored after. */
+	template <int ID>
+	struct VolumetricLightingComposite
+	{
+		static void thunk(void* a_shader, RE::BSTriShape* a_shape, RE::ImageSpaceEffectParam* a_param)
+		{
+			auto* context = globals::d3d::context;
+			winrt::com_ptr<ID3D11ShaderResourceView> previous;
+			context->PSGetShaderResources(2, 1, previous.put());
+			ID3D11ShaderResourceView* fog = globals::features::fluidFieldGroundFog.GetRaysFog();
+			context->PSSetShaderResources(2, 1, &fog);
+			func(a_shader, a_shape, a_param);
+			ID3D11ShaderResourceView* restored = previous.get();
+			context->PSSetShaderResources(2, 1, &restored);
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+}
+
 void FluidFieldGroundFog::PostPostLoad()
 {
 	FluidFieldSim::Field::Get().RegisterListeners();
+	stl::write_vfunc<0x1, VolumetricLightingComposite<0>>(RE::VTABLE_BSImagespaceShaderISCompositeVolumetricLighting[3]);
+	stl::write_vfunc<0x1, VolumetricLightingComposite<1>>(RE::VTABLE_BSImagespaceShaderISCompositeLensFlareVolumetricLighting[3]);
 }
 
 void FluidFieldGroundFog::DataLoaded()
@@ -610,6 +634,11 @@ void FluidFieldGroundFog::DrawAfterWorld(bool a_afterHaze)
 	else
 		DrawFog(main.texture, main.UAV, depth.depthSRV, a_afterHaze);
 	globals::game::shadowState->GetRuntimeData().stateUpdateFlags.set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);
+}
+
+ID3D11ShaderResourceView* FluidFieldGroundFog::GetRaysFog() const
+{
+	return IsActive() && globals::state->frameCount - fogDrawFrame <= 1 && fogHistory[historyIndex] ? fogHistory[historyIndex]->srv.get() : nullptr;
 }
 
 namespace
@@ -1088,6 +1117,7 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 	}
 	// Cloud Shadows keeps its map at t25 for every compute pass; the temporal pass borrowed the slot
 	context->CSSetShaderResources(25, 1, &cloudSRV);
+	fogDrawFrame = globals::state->frameCount;
 	globals::profiler->EndPass();
 }
 

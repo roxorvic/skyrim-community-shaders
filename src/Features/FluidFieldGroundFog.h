@@ -99,6 +99,10 @@ struct FluidFieldGroundFog : Feature
 	 * after Atmosphere and Fog's haze composite, before the effects; then not again after the world that frame. */
 	void DrawAfterWorld(bool a_afterHaze = false);
 
+	/** @brief 4z5: the fog last drawn (half resolution, transmittance in a), for Volumetric Lighting's composite; null when
+	 * none was drawn this frame or the last. */
+	ID3D11ShaderResourceView* GetRaysFog() const;
+
 private:
 	void Release();
 	bool released = true;
@@ -250,6 +254,7 @@ private:
 	const char* drawSkipped = "not called yet";
 	uint32_t drawTarget = 0, drawFrame = 0, drawCount = 0, drawsAFrame = 0;
 	uint32_t hazeFrame = UINT32_MAX;  ///< 4z3: the frame it last drew right after the haze composite
+	uint32_t fogDrawFrame = 0;        ///< 4z5: the frame DrawFog last laid the fog over the scene
 	/** @brief The rays' bounds (GroundFogCS's TOP passes): the fog's highest top per 64-unit texel round the player, then
 	 * dilated into fogTop's first mip, with max mips. */
 	static constexpr uint32_t TOP_TEXELS = 512, TOP_MIPS = 7;

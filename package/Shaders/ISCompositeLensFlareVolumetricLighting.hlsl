@@ -17,6 +17,8 @@ SamplerState LFSourceSampler : register(s1);
 
 Texture2D<float4> VLSourceTex : register(t0);
 Texture2D<float4> LFSourceTex : register(t1);
+// Fluid Field ground fog (fog v3 4z5): the fog last drawn, half resolution, its transmittance in a; unbound without it
+Texture2D<float4> GroundFogTex : register(t2);
 
 cbuffer PerGeometry : register(b2)
 {
@@ -32,6 +34,11 @@ PS_OUTPUT main(PS_INPUT input)
 #	if defined(VOLUMETRIC_LIGHTING)
 	float2 screenPosition = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(input.TexCoord);
 	float volumetricLightingPower = VLSourceTex.Sample(VLSourceSampler, screenPosition).x;
+	// The rays dimmed by the ground fog in front of what they light (fog v3 4z5: all taken as behind it)
+	uint2 groundFogSize;
+	GroundFogTex.GetDimensions(groundFogSize.x, groundFogSize.y);
+	if (groundFogSize.x > 0)
+		volumetricLightingPower *= GroundFogTex.SampleLevel(VLSourceSampler, screenPosition, 0).a;
 	float3 volumetricLightingColor = VolumetricLightingColor.xyz;
 #		if defined(EFFECTS11)
 	if (SharedData::enbSettings.Enable) {
