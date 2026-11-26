@@ -13,8 +13,9 @@ RWTexture2DArray<int> Force : register(u0);  // Per level, three slices: push x,
 static const float REACH = 2.5;
 /** Most cells a mover's footprint spans per side (a blast wider than this is clipped). */
 static const int MAX_FOOTPRINT = 64;
-/** Smallest radius drawn, in cells: finer would alias; widened, its peak drops so its total stays the same. */
-static const float LEAST_RADIUS = 0.75;
+/** Smallest radius drawn, in cells: finer would alias; widened, its peak drops so its total stays the same (4x2: at
+ * 0.75 the legs' pushes piled the fog in ridges a cell or two wide). */
+static const float LEAST_RADIUS = 1.5;
 /** A mover this far over a level's floor is above its fog. */
 static const float ABOVE_FOG = 80.0;
 
