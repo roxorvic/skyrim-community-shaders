@@ -17,6 +17,7 @@
 #include "Profiler.h"
 #include "State.h"
 #include "Utils/D3D.h"
+#include "Utils/DebugSection.h"
 #include "Utils/Game.h"
 
 #include <numbers>
@@ -34,83 +35,97 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	Movers,
 	DistantReach,
 	Samples,
-	DebugView,
 	InteriorFogDensity,
 	InteriorGroundThickness,
 	InteriorPoolDepth,
 	InteriorEaseIn)
 
-void FluidFieldGroundFog::DrawSettings()
+namespace
 {
-	const auto tooltip = [](const char* a_text) {
+	void Tooltip(const char* a_text)
+	{
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::Text("%s", a_text);
-	};
+	}
+}
 
+void FluidFieldGroundFog::DrawSettings()
+{
 	ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &settings.Enabled);
-	tooltip(T(TKEY("enabled_tooltip"), "Fog lying on the ground around you. It drains downhill, pools in hollows and spills off ledges."));
+	Tooltip(T(TKEY("enabled_tooltip"), "Fog lying on the ground around you. It drains downhill, pools in hollows and spills off ledges."));
 	if (solverFailed || drawFailed)
 		ImGui::TextColored(Menu::GetSingleton()->GetTheme().StatusPalette.Error, "%s", T(TKEY("shader_compile_failed"), "Ground Fog shaders failed to compile, so the fog is off. Check CommunityShaders.log."));
 
+	ImGui::SeparatorText(T(TKEY("outdoors"), "Outdoors"));
 	ImGui::SliderFloat(T(TKEY("fog_density"), "Density"), &settings.FogDensity, 0.0f, 0.2f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-	tooltip(T(TKEY("fog_density_tooltip"), "How thick the fog is inside its layer."));
+	Tooltip(T(TKEY("fog_density_tooltip"), "How thick the fog is inside its layer."));
 	ImGui::SliderFloat(T(TKEY("ground_thickness"), "Ground Thickness"), &settings.GroundThickness, 5.0f, 60.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
-	tooltip(T(TKEY("ground_thickness_tooltip"), "How deep fog lies on open ground where it forms, in world units."));
+	Tooltip(T(TKEY("ground_thickness_tooltip"), "How deep fog lies on open ground where it forms, in world units."));
 	ImGui::SliderFloat(T(TKEY("pool_depth"), "Pool Depth"), &settings.PoolDepth, 10.0f, 120.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
-	tooltip(T(TKEY("pool_depth_tooltip"), "How deep fog gathers in hollows, in world units."));
+	Tooltip(T(TKEY("pool_depth_tooltip"), "How deep fog gathers in hollows, in world units."));
 	ImGui::SliderFloat(T(TKEY("ease_in"), "Ease In"), &settings.EaseIn, 2.0f, 120.0f, "%.0f s", ImGuiSliderFlags_AlwaysClamp);
-	tooltip(T(TKEY("ease_in_tooltip"), "How long fog takes to form back where it was parted or drained away."));
-	ImGui::SliderFloat(T(TKEY("fog_stir"), "Stirring"), &settings.Stir, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-	tooltip(T(TKEY("fog_stir_tooltip"), "How hard moving actors push the fog aside, piling it in front and leaving a wake."));
+	Tooltip(T(TKEY("ease_in_tooltip"), "How long fog takes to form back where it was parted or drained away."));
 
 	if (ImGui::CollapsingHeader(T(TKEY("interiors"), "Interiors"))) {
 		ImGui::PushID("InteriorsSection");
 		ImGui::TextWrapped("%s", T(TKEY("interiors_hint"), "Dungeons, caves, mines and ruins use these instead of the values above. Each kind's own strength in GroundFogPlaces.json applies on top."));
 		ImGui::SliderFloat(T(TKEY("interior_fog_density"), "Density"), &settings.InteriorFogDensity, 0.0f, 0.2f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+		Tooltip(T(TKEY("fog_density_tooltip"), "How thick the fog is inside its layer."));
 		ImGui::SliderFloat(T(TKEY("interior_ground_thickness"), "Ground Thickness"), &settings.InteriorGroundThickness, 5.0f, 60.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+		Tooltip(T(TKEY("ground_thickness_tooltip"), "How deep fog lies on open ground where it forms, in world units."));
 		ImGui::SliderFloat(T(TKEY("interior_pool_depth"), "Pool Depth"), &settings.InteriorPoolDepth, 10.0f, 120.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+		Tooltip(T(TKEY("pool_depth_tooltip"), "How deep fog gathers in hollows, in world units."));
 		ImGui::SliderFloat(T(TKEY("interior_ease_in"), "Ease In"), &settings.InteriorEaseIn, 2.0f, 120.0f, "%.0f s", ImGuiSliderFlags_AlwaysClamp);
+		Tooltip(T(TKEY("ease_in_tooltip"), "How long fog takes to form back where it was parted or drained away."));
 		ImGui::PopID();
 	}
 
-	if (ImGui::CollapsingHeader(T(TKEY("quality"), "Quality"))) {
-		ImGui::PushID("QualitySection");
-		float reach = settings.DistantReach * 100.0f;
-		if (ImGui::SliderFloat(T(TKEY("distant_reach"), "Distant Fog Reach"), &reach, 30.0f, 100.0f, "%.0f%%", ImGuiSliderFlags_AlwaysClamp))
-			settings.DistantReach = reach / 100.0f;
-		tooltip(T(TKEY("distant_reach_tooltip"), "How far the distant fog reaches, as a share of the distant terrain's reach. It lies on the distant terrain, not on water."));
-		static constexpr uint MOVER_CAPS[] = { 64, 128, 256 };
-		static constexpr const char* MOVER_LABELS[] = { "64", "128", "256" };
-		int movers = settings.Movers <= MOVER_CAPS[0] ? 0 : settings.Movers <= MOVER_CAPS[1] ? 1 :
-		                                                                                       2;
-		if (ImGui::Combo(T(TKEY("movers"), "Movers"), &movers, MOVER_LABELS, IM_ARRAYSIZE(MOVER_LABELS)))
-			settings.Movers = MOVER_CAPS[movers];
-		tooltip(T(TKEY("movers_tooltip"), "The most things moving the fog at once: actors' legs and bodies, weapons, projectiles, explosions, shouts and fires. Over it, the nearest to you count."));
-		static constexpr uint MIN_SAMPLES = 12, MAX_SAMPLES = 64;
-		ImGui::SliderScalar(T(TKEY("samples"), "Samples"), ImGuiDataType_U32, &settings.Samples, &MIN_SAMPLES, &MAX_SAMPLES, "%u", ImGuiSliderFlags_AlwaysClamp);
-		tooltip(T(TKEY("samples_tooltip"), "Samples along each view ray through the fog. More: finer shadow edges and wakes, but the fog costs more, roughly in proportion."));
-		if (FluidFieldSim::LandscapeDepth::GetReach() > 0.0f)
-			ImGui::Text(T(TKEY("distant_reach_now"), "Distant fog reaches %.0f m"), DistantDistance() / 70.0f);
-		ImGui::SliderFloat(T(TKEY("debug_noise_flow"), "Noise Scroll"), &noiseFlow, 0.0f, 8.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
-		tooltip(T(TKEY("debug_noise_flow_tooltip"), "Tuning, not saved. How many times the fog's own speed its clump pattern scrolls at. 0: the pattern moves only with the curls a mover leaves. It was fixed at 6."));
-		ImGui::SliderFloat(T(TKEY("debug_noise_contrast"), "Clump Contrast"), &noiseContrast, 0.5f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-		tooltip(T(TKEY("debug_noise_contrast_tooltip"), "Tuning, not saved. Stretches the clump pattern round its middle. Higher: the layer breaks into clearer clumps and gaps."));
-		ImGui::Checkbox(T(TKEY("debug_navmesh"), "Show Navmesh"), &showNavmesh);
-		tooltip(T(TKEY("debug_navmesh_tooltip"), "Indoors, draws the cell's navmesh round you as lines (seen through walls): green level with your feet, blue below, yellow above. Fog lies on it."));
-		bool debugView = settings.DebugView == 1;
-		if (ImGui::Checkbox(T(TKEY("debug_ground"), "Show Ground Map"), &debugView))
-			settings.DebugView = debugView ? 1 : 0;
-		tooltip(T(TKEY("debug_ground_tooltip"), "Colours every surface by what the fog takes it for: green ground fog may form on, red rock, yellow too steep, cyan water, grey not ground, blue not built yet (the loaded landscape). Striped: still being built. Brighter: fog lying there."));
-		if (ImGui::Button(T(TKEY("reset_field"), "Reset Field")))
-			queuedReset = true;
-		ImGui::PopID();
-	}
-	if (IsActive())
+	ImGui::SeparatorText(T(TKEY("actors"), "Actors"));
+	ImGui::SliderFloat(T(TKEY("fog_stir"), "Stirring"), &settings.Stir, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	Tooltip(T(TKEY("fog_stir_tooltip"), "How hard moving actors push the fog aside, piling it in front and leaving a wake."));
+	static constexpr uint MOVER_CAPS[] = { 64, 128, 256 };
+	static constexpr const char* MOVER_LABELS[] = { "64", "128", "256" };
+	int movers = settings.Movers <= MOVER_CAPS[0] ? 0 : settings.Movers <= MOVER_CAPS[1] ? 1 :
+	                                                                                       2;
+	if (ImGui::Combo(T(TKEY("movers"), "Movers"), &movers, MOVER_LABELS, IM_ARRAYSIZE(MOVER_LABELS)))
+		settings.Movers = MOVER_CAPS[movers];
+	Tooltip(T(TKEY("movers_tooltip"), "The most things moving the fog at once: actors' legs and bodies, weapons, projectiles, explosions, shouts and fires. Over it, the nearest to you count."));
+
+	ImGui::SeparatorText(T(TKEY("quality"), "Quality"));
+	float reach = settings.DistantReach * 100.0f;
+	if (ImGui::SliderFloat(T(TKEY("distant_reach"), "Distant Fog Reach"), &reach, 30.0f, 100.0f, "%.0f%%", ImGuiSliderFlags_AlwaysClamp))
+		settings.DistantReach = reach / 100.0f;
+	Tooltip(T(TKEY("distant_reach_tooltip"), "How far the distant fog reaches, as a share of the distant terrain's reach. It lies on the distant terrain, not on water."));
+	if (FluidFieldSim::LandscapeDepth::GetReach() > 0.0f)
+		ImGui::Text(T(TKEY("distant_reach_now"), "Distant fog reaches %.0f m"), DistantDistance() / 70.0f);
+	static constexpr uint MIN_SAMPLES = 12, MAX_SAMPLES = 64;
+	ImGui::SliderScalar(T(TKEY("samples"), "Samples"), ImGuiDataType_U32, &settings.Samples, &MIN_SAMPLES, &MAX_SAMPLES, "%u", ImGuiSliderFlags_AlwaysClamp);
+	Tooltip(T(TKEY("samples_tooltip"), "Samples along each view ray through the fog. More: finer shadow edges and wakes, but the fog costs more, roughly in proportion."));
+}
+
+void FluidFieldGroundFog::DrawDebugSection()
+{
+	Util::DebugSection section;
+	if (!section)
+		return;
+
+	if (IsActive()) {
 		ImGui::Text(T(TKEY("ground_status"), "Ground: %zu tiles queued, %u provisional, %.3f ms a frame"), ground.GetQueued(), ground.GetProvisional(), groundMs);
-	if (IsActive())
 		ImGui::Text(T(TKEY("draw_status"), "Fog draw: %s; %u a frame, into render target %u"), drawSkipped ? drawSkipped : "drawn", drawsAFrame, drawTarget);
-	if (IsActive())
 		ImGui::Text(T(TKEY("movers_status"), "Movers: %zu pushing and %zu cutting found, %zu and %zu kept, %.3f ms a frame"), airSources.GetGathered()[0], airSources.GetGathered()[1], airSources.GetPushers().size(), airSources.GetContacts().size(), moversMs);
+	}
+	ImGui::Checkbox(T(TKEY("debug_ground"), "Show Ground Map"), &showGround);
+	Tooltip(T(TKEY("debug_ground_tooltip"), "Colours every surface by what the fog takes it for: green ground fog may form on, red rock, yellow too steep, cyan water, grey not ground, blue not built yet (the loaded landscape). Striped: still being built. Brighter: fog lying there."));
+	ImGui::Checkbox(T(TKEY("debug_navmesh"), "Show Navmesh"), &showNavmesh);
+	Tooltip(T(TKEY("debug_navmesh_tooltip"), "Indoors, draws the cell's navmesh round you as lines (seen through walls): green level with your feet, blue below, yellow above. Fog lies on it."));
+	if (Util::Button(T(TKEY("reset_field"), "Reset Field")))
+		queuedReset = true;
+
+	ImGui::SeparatorText(T(TKEY("tuning"), "Tuning (not saved)"));
+	ImGui::SliderFloat(T(TKEY("debug_noise_flow"), "Noise Scroll"), &noiseFlow, 0.0f, 8.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+	Tooltip(T(TKEY("debug_noise_flow_tooltip"), "Tuning, not saved. How many times the fog's own speed its clump pattern scrolls at. 0: the pattern moves only with the curls a mover leaves. It was fixed at 6."));
+	ImGui::SliderFloat(T(TKEY("debug_noise_contrast"), "Clump Contrast"), &noiseContrast, 0.5f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	Tooltip(T(TKEY("debug_noise_contrast_tooltip"), "Tuning, not saved. Stretches the clump pattern round its middle. Higher: the layer breaks into clearer clumps and gaps."));
 }
 
 #undef I18N_KEY_PREFIX
@@ -138,7 +153,6 @@ void FluidFieldGroundFog::LoadSettings(json& o_json)
 	                                                                        256;
 	settings.DistantReach = clamp(settings.DistantReach, 0.3f, 1.0f, defaults.DistantReach);
 	settings.Samples = std::clamp(settings.Samples, 12u, 64u);
-	settings.DebugView = std::min(settings.DebugView, 1u);
 }
 
 void FluidFieldGroundFog::DrawNavmeshOverlay()
@@ -584,7 +598,7 @@ void FluidFieldGroundFog::DrawAfterWorld()
 	}
 	drawCount++;
 	skip(nullptr);
-	if (settings.DebugView == 1)
+	if (showGround)
 		DrawDebug(main.UAV, depth.depthSRV);
 	else
 		DrawFog(main.texture, main.UAV, depth.depthSRV);

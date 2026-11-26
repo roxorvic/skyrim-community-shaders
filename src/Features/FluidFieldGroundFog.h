@@ -47,7 +47,6 @@ struct FluidFieldGroundFog : Feature
 		uint Movers = 256;              ///< Most movers at once (64, 128 or 256); over it, the nearest to the player
 		float DistantReach = 0.9f;      ///< How far the distant fog reaches, as a share of the LOD terrain's reach
 		uint Samples = 24;              ///< Samples along each view ray (more: finer shadow edges, more cost)
-		uint DebugView = 0;             ///< 1 colours every surface by what the fog's ground takes it for, brighter where fog lies
 		// Indoors (dungeons), their own tuning; GroundFogPlaces.json's per-kind multipliers apply on top
 		float InteriorFogDensity = 0.04f;
 		float InteriorGroundThickness = 13.0f;
@@ -60,6 +59,8 @@ struct FluidFieldGroundFog : Feature
 	/** @brief Debug: draws the interior's navmesh round the player as a wireframe (no depth test). Not saved. */
 	void DrawNavmeshOverlay();
 	bool showNavmesh = false;
+	/** @brief Debug: colours every surface by what the fog's ground takes it for. Not saved. */
+	bool showGround = false;
 	/** @brief Tuning sliders for the clump noise (GroundFogCS NoiseFlow, NoiseContrast). Not saved. */
 	float noiseFlow = 1.0f, noiseContrast = 1.0f;
 
@@ -68,6 +69,10 @@ struct FluidFieldGroundFog : Feature
 
 	/** @brief Draws the ImGui settings UI. */
 	virtual void DrawSettings() override;
+
+	virtual bool HasDebugSection() const override { return true; }
+	/** @brief Status lines, debug views and tuning sliders. */
+	virtual void DrawDebugSection() override;
 
 	/** @brief Loads and sanitizes the settings. */
 	virtual void LoadSettings(json& o_json) override;
