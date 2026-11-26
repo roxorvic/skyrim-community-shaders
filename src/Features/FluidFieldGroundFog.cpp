@@ -1015,6 +1015,9 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 	context->CSSetShaderResources(35, 1, &blueNoiseSRV);
 	ID3D11UnorderedAccessView* halfUAVs[] = { fogHalf->uav.get(), fogHalfDistance->uav.get() };
 	context->CSSetUnorderedAccessViews(0, 2, halfUAVs, nullptr);
+	// 4y2: last frame's fog tells the march where to take more steps
+	ID3D11ShaderResourceView* lastFogSRV = fogHistory[historyIndex]->srv.get();
+	context->CSSetShaderResources(24, 1, &lastFogSRV);
 	context->CSSetShader(groundFogCS.get(), nullptr, 0);
 	const auto dispatch = Util::GetScreenDispatchCount(true);
 	context->Dispatch((dispatch.x + 1) / 2, (dispatch.y + 1) / 2, 1);

@@ -75,6 +75,7 @@ Texture2D<float> CellTop : register(t30);            // 2b: the highest fog top 
 Texture2DArray<float3> CellLight : register(t28);    // 4l: per cell and level, as DrawA: Light Limit Fix's lights and SSGI's bounce (4s) (TOP 3)
 Texture2D<float2> Carry : register(t26);             // How far the stir carried the fog (FogCarryCS, 9a), round the grid's middle
 Texture2D<float2> BlueNoiseTexture : register(t35);  // 4x6: SSGI's spatiotemporal blue noise: 128 x 128, 64 frames stacked down
+Texture2D<float4> FogHistory : register(t24);        // 4a: last frame's fog (the temporal pass blends it; 4y2: the march reads where it was partial)
 Texture2DArray<float> SunShadowMap : register(t23);  // The game's sun shadow cascades, actors in them (Skylighting captures them)
 SamplerState LinearSampler : register(s0);
 SamplerState WrapSampler : register(s1);
@@ -992,7 +993,10 @@ float4 FogOverRay(float depth, float2 uv, float2 pixel, out float o_fogDistance)
 	// Both ends can be in the fog (camera and hit ground), so each half marches from its own end with fine first steps
 	const float middle = rayStart + 0.5 * span;
 	// At least 2 a half: StepGrowth needs 2
-	const uint count = clamp(uint(ceil(0.5 * span / STEP_SPAN)), 2u, max(StepCount / 2, 2u));
+	// 4y2: twice the steps where last frame's fog was partial (its top and edges): there one sample a clump speckles
+	const float lastClear = HasHistory != 0 ? FogHistory[uint2(pixel)].a : 1.0;
+	const uint stepCap = max(StepCount / 2, 2u) * (lastClear > 0.1 && lastClear < 0.95 ? 2u : 1u);
+	const uint count = clamp(uint(ceil(0.5 * span / STEP_SPAN)), 2u, stepCap);
 	// Both halves are as long and take as many steps: one growth for both (20 bisection steps)
 	const float firstStep = min(FIRST_STEP, (middle - rayStart) / count);
 	const float growth = StepGrowth((middle - rayStart) / firstStep, count);
@@ -1420,7 +1424,6 @@ bool InView(float3 world, float radius)
 // edge (by its nearest texel's distance).
 Texture2D<float4> FogNow : register(t8);
 Texture2D<float2> FogNowDistance : register(t9);  // x the surface's distance, y the fog's own
-Texture2D<float4> FogHistory : register(t24);
 Texture2D<float> FogHistoryDistance : register(t25);
 RWTexture2D<float4> FogOut : register(u0);
 RWTexture2D<float> FogOutDistance : register(u1);
