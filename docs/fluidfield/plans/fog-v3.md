@@ -1222,6 +1222,35 @@ changes.
   with no leg bones, and actors past the contact radius, keep the round push. Humanoids already push by their feet,
   calves and hips.
 
+### 5a. Ground fog placement overhaul (added 2026-11-26)
+
+Design: `C:/dev/cs-deploy/tools/fog-issues/placement-overhaul.md`, with Victor's final answers in
+`placement-requirements.md`: keep-lowest is an interior rule; an indoor navmeshed bridge keeps fog; where two navmesh
+surfaces bracket a floor the lower decides; a floor with no navmesh counts up to 30 u over the navigable floor beside it,
+however far that is. Plan, exact edits and checks: `C:/dev/cs-deploy/tools/fog-issues/steps-5a-plan.md`. After 4z. One
+item, one commit, one check each, in order; 5a6 is the game session the later steps need.
+
+- **5a1.** The bed clusters each cell's floors bottom-up: the lowest cluster is the base, the next the upper floor, a draw
+  floor the mean of one cluster. TOP 3's fill takes only neighbours within a level of the lowest. Offline: under the
+  bridge 254 cells with no level at the floor go to 28 (`bridge.py` B).
+- **5a2.** The tile build's core moves to `GroundBuild.cpp` (no game headers), run offline by
+  `tests/FluidField/GroundBuildTest`. Jobs carry a 32-texel margin and the cell's whole navmesh. A TEMP Debug button
+  writes the jobs round the player; the TEMP hole log goes (the dumps replace it). The tiles are unchanged.
+- **5a3.** The walk: each texel's surfaces sorted, a floor faces up with 24 u of headroom, the lowest two kept. Indoors the
+  navmesh is evidence: a floor it lies on (48 u); else the lowest floor up to 30 u over the nearest navmesh point; else,
+  under a navmesh triangle, its height grown in from the floors beside it. One path indoors and out; cache version 20.
+- **5a4.** One march: each of the 2 x 2 cells answers from its floor under the sample (CellTop.y marks where a lower level
+  applies), a drop votes no fog, the fog is drawn down to the geometry; the ray's end reads the ground only past the grid.
+- **5a5.** Light and ceiling: Openness reads each neighbour's level under the light point; TOP 3 keeps the drawn depth
+  under the level's ceiling (Bed.w).
+- **5a6.** No commit: the release build, then Victor's session: job dumps at the listed places, the look checks and an
+  exterior capture for the march's timing.
+- **5a7.** Relief, its thresholds from the dumps: outdoors and in cells with no navmesh, a mesh top standing over both
+  sides forms no fog, and from TALL with a floor under it is no floor.
+- **5a8.** The TEMP dump button goes; release build.
+
+Not in 5a: water carrying thin fog (rule 6) waits for an agreed target look.
+
 ### 4m. Wisps fade out within the fog's reach (added 2026-11-24, march review)
 
 **Why:** wisps fade out from the fog's top to twice its top, which with full billow and lift is 3.6 times the depth; the
