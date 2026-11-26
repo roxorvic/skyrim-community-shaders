@@ -827,6 +827,8 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 	ID3D11ShaderResourceView* const ilCoCg = std::get<2>(ssgiOutput);
 	ID3D11ShaderResourceView* masksSRV = globals::game::renderer->GetRuntimeData().renderTargets[MASKS].SRV;
 	const bool bounce = ssgi.loaded && ssgi.settings.Enabled && ssgi.settings.EnableGI && ssgi.settings.GIStrength > 0.0f && ssgi.ShadersOK() && !ssgi.recompileFlag && ilY && ilCoCg && ssgi.texRadiance && ssgi.texWorkingDepth && masksSRV && globals::deferred && drawTarget == static_cast<uint32_t>(globals::deferred->forwardRenderTargets[0]);
+	// 4x6: the march's jitter; SSGI loads it whether or not it is enabled
+	ID3D11ShaderResourceView* blueNoiseSRV = ssgi.texNoise ? ssgi.texNoise->srv.get() : nullptr;
 	// The march reads CellLight only where this frame wrote it (GroundFogCS ReadsCellLight)
 	const bool perLight = cellLit && lightCount > 0;
 	const bool perCell = perLight || bounce;
@@ -889,7 +891,8 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 		.bounce = bounce ? 1u : 0u,
 		.giStrength = bounce ? ssgi.settings.GIStrength : 0.0f,
 		.giFrame = { giFrame.x, giFrame.y },
-		.giResMip = bounce ? static_cast<uint32_t>(std::clamp(ssgi.settings.ResolutionMode, 0, 2)) : 0u
+		.giResMip = bounce ? static_cast<uint32_t>(std::clamp(ssgi.settings.ResolutionMode, 0, 2)) : 0u,
+		.hasBlueNoise = blueNoiseSRV ? 1u : 0u
 	};
 	std::memcpy(constants.slotTiles, ground.GetSlots().data(), sizeof(constants.slotTiles));
 	if (!Upload(context, groundFogCB, constants))
@@ -995,6 +998,7 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 	context->CSSetShaderResources(30, 1, &cellTopRead);
 	ID3D11ShaderResourceView* cellLightRead = perCell ? cellLightSRV.get() : nullptr;
 	context->CSSetShaderResources(28, 1, &cellLightRead);
+	context->CSSetShaderResources(35, 1, &blueNoiseSRV);
 	ID3D11UnorderedAccessView* halfUAVs[] = { fogHalf->uav.get(), fogHalfDistance->uav.get() };
 	context->CSSetUnorderedAccessViews(0, 2, halfUAVs, nullptr);
 	context->CSSetShader(groundFogCS.get(), nullptr, 0);

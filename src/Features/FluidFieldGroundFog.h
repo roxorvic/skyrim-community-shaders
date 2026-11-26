@@ -160,7 +160,7 @@ private:
 		float giStrength;         ///< SSGI's GI strength, in its radiance and indirect light
 		float giFrame[2];         ///< SSGI's frame in full-resolution pixels, under dynamic resolution
 		uint32_t giResMip;        ///< SSGI's resolution as a mip of its depth chain: 0 full, 1 half, 2 quarter
-		float pad;                ///< To a whole 16-byte row
+		uint32_t hasBlueNoise;    ///< 4x6: Screen Space GI's blue noise bound at t35 for the march's jitter
 	};
 	static_assert(sizeof(GroundFogConstants) == 48 + 256 * 16 + 128);
 

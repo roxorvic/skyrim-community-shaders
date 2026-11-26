@@ -51,6 +51,7 @@ cbuffer GroundFogCB : register(b0)
 	float GIStrength;     // SSGI's GI strength, in its radiance and indirect light
 	float2 GIFrame;       // SSGI's frame, full-resolution pixels (dynamic resolution)
 	uint GIResMip;        // SSGI's resolution as a mip of its depth chain: 0 full, 1 half, 2 quarter
+	uint HasBlueNoise;    // 4x6: BlueNoiseTexture is bound (Screen Space GI is loaded)
 };
 
 Texture2D<float> DepthTexture : register(t0);
@@ -73,6 +74,7 @@ Texture2DArray<float2> DrawFloor : register(t22);    // The solver's per-level m
 Texture2D<float> CellTop : register(t30);            // 2b: the highest fog top a sample blending the cells from a texel on can find (TOP 4)
 Texture2DArray<float3> CellLight : register(t28);    // 4l: per cell and level, as DrawA: Light Limit Fix's lights and SSGI's bounce (4s) (TOP 3)
 Texture2D<float2> Carry : register(t26);             // How far the stir carried the fog (FogCarryCS, 9a), round the grid's middle
+Texture2D<float2> BlueNoiseTexture : register(t35);  // 4x6: SSGI's spatiotemporal blue noise: 128 x 128, 64 frames stacked down
 Texture2DArray<float> SunShadowMap : register(t23);  // The game's sun shadow cascades, actors in them (Skylighting captures them)
 SamplerState LinearSampler : register(s0);
 SamplerState WrapSampler : register(s1);
@@ -932,7 +934,8 @@ float4 FogOverRay(float depth, float2 uv, float2 pixel, out float o_fogDistance)
 	const float surfaceDistance = length(surface);
 	const float3 direction = surface / max(surfaceDistance, 1e-3);
 	const float rayLength = min(depth >= 1.0 ? MaxDistance : surfaceDistance, MaxDistance);
-	const float jitter = Random::InterleavedGradientNoise(pixel, SharedData::FrameCount);
+	// 4x6: blue noise in space and time (the history resolves it with less speckle at opacity edges), IGN without it
+	const float jitter = HasBlueNoise != 0 ? BlueNoiseTexture.Load(int3((uint2(pixel) & 127) + uint2(0, (SharedData::FrameCount & 63) * 128), 0)).x : Random::InterleavedGradientNoise(pixel, SharedData::FrameCount);
 
 	// Light: the sun scattered toward the eye (forward and backward lobes), and the sky's average, through CS's colour helpers
 	const float cosTheta = dot(direction, SharedData::DirLightDirection.xyz);
