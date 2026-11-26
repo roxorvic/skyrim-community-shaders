@@ -400,7 +400,7 @@ bool FluidFieldGroundFog::EnsureFogTop()
 	lightDesc.Format = DXGI_FORMAT_R11G11B10_FLOAT;
 	ok = ok && SUCCEEDED(device->CreateTexture2D(&lightDesc, nullptr, cellLight.put())) && SUCCEEDED(device->CreateShaderResourceView(cellLight.get(), nullptr, cellLightSRV.put())) && SUCCEEDED(device->CreateUnorderedAccessView(cellLight.get(), nullptr, cellLightUAV.put()));
 	lightDesc.ArraySize = 1;
-	lightDesc.Format = DXGI_FORMAT_R32_FLOAT;
+	lightDesc.Format = DXGI_FORMAT_R32G32_FLOAT;  // 5a4: y the height under which a lower level applies
 	ok = ok && SUCCEEDED(device->CreateTexture2D(&lightDesc, nullptr, cellTop.put())) && SUCCEEDED(device->CreateShaderResourceView(cellTop.get(), nullptr, cellTopSRV.put())) && SUCCEEDED(device->CreateUnorderedAccessView(cellTop.get(), nullptr, cellTopUAV.put()));
 	lightDesc.Width = lightDesc.Height = TOP_TEXELS;
 	lightDesc.Format = DXGI_FORMAT_R8G8_UNORM;

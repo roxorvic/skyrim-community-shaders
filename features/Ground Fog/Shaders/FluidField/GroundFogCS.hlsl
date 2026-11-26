@@ -78,7 +78,7 @@ Texture2DArray<float4> DrawA CELL_SLOT(t19);         // Per cell and level, toro
 Texture2DArray<float4> DrawB : register(t21);        // Likewise: x churn, y share that carries fog, z settled depth, w light (PackLight)
 Texture2D<float2> LightFar : register(t20);          // Sun and sky visibility per TOP_TEXEL past the grid, toroidal as FogTop
 Texture2DArray<float2> DrawFloor CELL_SLOT(t22);     // The solver's per-level mean floor and carrying share (FogBedCS), for TOP 3
-Texture2D<float> CellTop : register(t30);            // 2b: the highest fog top a sample blending the cells from a texel on can find (TOP 4)
+Texture2D<float2> CellTop : register(t30);           // 2b: the highest fog top a sample blending the cells from a texel on can find; 5a4: y the height under which a lower level applies (TOP 4)
 Texture2DArray<float3> CellLight : register(t28);    // 4l: per cell and level, as DrawA: Light Limit Fix's lights and SSGI's bounce (4s) (TOP 3)
 Texture2D<float2> Carry : register(t26);             // How far the stir carried the fog (FogCarryCS, 9a), round the grid's middle
 Texture2D<float2> BlueNoiseTexture : register(t35);  // 4x6: SSGI's spatiotemporal blue noise: 128 x 128, 64 frames stacked down
@@ -487,10 +487,8 @@ float Uncut(float3 position)
 static float3 rayEndPoint = 0.0;
 static float groundError = 0.0;
 
-/** Indoors, a cell this far under the highest round it is another pool (a drop), not blended into this one's top. */
-static const float INDOOR_DROP = 64.0;
-/** Indoors the fog reaches down to the geometry, but at most this far under its layer's bottom, fading out: treads under the
- * stairs' ramp keep it, a drop's face does not get a curtain of it. */
+/** Inside the grid the fog reaches down to the geometry, but at most this far under its layer's bottom, fading out: treads
+ * under the stairs' ramp keep it, a drop's face does not get a curtain of it. */
 static const float INDOOR_BELOW = 24.0;
 
 /** A mean floor this low: the level has none there. */
@@ -499,18 +497,33 @@ static const float NO_FLOOR = -1.0e6;
 /**
  * 2b: the highest fog top a sample can find where it blends the cells at a_blend and one on (CellFog's 2 x 2), on
  * either level: FogAt gives no fog over the blended floor plus the blended depth times FLUFF_REACH, and a blend never
- * rises over its highest part. Outdoors the ray's end lifts the ground by up to GROUND_FIX.
+ * rises over its highest part (5a4: inside the grid no ground fix lifts it). y: under it one of the cells' lower level
+ * can be the floor under a sample (its upper floor stands over the sample, or it has none).
  */
-float CellTopOf(uint2 a_blend)
+float2 CellTopOf(uint2 a_blend)
 {
-	float top = -1.0e30;
+	float2 top = -1.0e30;
 	[unroll] for (uint k = 0; k < 8; k++)
 	{
 		const float4 a = DrawA[uint3((a_blend + uint2(k & 1, (k >> 1) & 1)) & (Resolution - 1), k >> 2)];
 		if (a.x > NO_FLOOR)
-			top = max(top, a.x + a.y * FLUFF_REACH);
+			top.x = max(top.x, a.x + a.y * FLUFF_REACH);
 	}
-	return top + (SharedData::InInterior ? 0.0 : GROUND_FIX);
+	[unroll] for (uint n = 0; n < 4; n++)
+	{
+		const uint2 texel = (a_blend + uint2(n & 1, n >> 1)) & (Resolution - 1);
+		const float upperFloor = DrawA[uint3(texel, 0)].x;
+		if (DrawA[uint3(texel, 1)].x > NO_FLOOR)
+			top.y = max(top.y, upperFloor > NO_FLOOR ? upperFloor - 0.5 * LEVEL_STEP : 1.0e30);
+	}
+	return top;
+}
+
+/** 5a4: past the grid's edge band, where the march reads the cells. */
+bool InsideGrid(float2 xy)
+{
+	const float2 logical = xy / CellSize - 0.5 - float2(GridMin);
+	return min(min(logical.x, logical.y), min(float(Resolution) - 1.0 - logical.x, float(Resolution) - 1.0 - logical.y)) >= EDGE_BAND;
 }
 
 #if defined(CELL_TOP_CHECK)
@@ -521,9 +534,9 @@ static float fogOverCellTop = 0.0;
 #endif
 
 /**
- * Inside the grid (past its edge band): the fog at a position from the cells (item 4), the level under it from the
- * nearest 8-unit ground texel (sharp ledges), and the cells' floors, fog and light bilinear on that level (cells a level
- * away left out). Returns the column as FogColumn; false in o_inside past the interior (the exact path is used there).
+ * Inside the grid (past its edge band): the fog at a position from the cells (item 4), each cell's floor under it, and
+ * their floors, fog and light bilinear (5a4). Returns the column as FogColumn; false in o_inside past the interior (the
+ * exact path is used there).
  */
 float4 CellFog(float3 position, out bool o_inside, out float o_ground, out float o_carries, out float o_ceiling, out float2 o_light, out float3 o_local, out float o_settled)
 {
@@ -535,9 +548,7 @@ float4 CellFog(float3 position, out bool o_inside, out float o_ground, out float
 	o_ceiling = 1e30;
 	o_light = 1.0;
 	const float2 c = position.xy / CellSize - 0.5;
-	const float2 logical = c - float2(GridMin);
-	const float fromEdge = min(min(logical.x, logical.y), min(float(Resolution) - 1.0 - logical.x, float(Resolution) - 1.0 - logical.y));
-	o_inside = fromEdge >= EDGE_BAND;
+	o_inside = InsideGrid(position.xy);
 #if defined(CELL_TOP_CHECK)
 	overCellTop = false;
 #endif
@@ -546,159 +557,69 @@ float4 CellFog(float3 position, out bool o_inside, out float o_ground, out float
 	// 2b: over the cells' highest top there is no fog, and nothing else is read
 	const uint2 blend = uint2(int2(floor(c))) & (Resolution - 1);
 #if defined(CELL_TOP_CHECK)
-	overCellTop = position.z > CellTopOf(blend);
+	overCellTop = position.z > CellTopOf(blend).x;
 #else
-	if (position.z > CellTop[blend])
+	if (position.z > CellTop[blend].x)
 		return 0.0;
 #endif
-	// Indoors (one level) only the fog's top bounds it: its cells' mean floor plus depth, blended (over stairs the mean floors
-	// ramp, so the layer climbs them; the bed, a cell's highest floor, made a flat pool the steps poked through); the rays stop at the
-	// geometry, so no floor bounds it from below (the 8-unit floor map held step edges as staircases of texels and cut the fog
-	// in notches along them, item 9). A cell more than INDOOR_DROP under the highest round it is another pool (a drop)
-	if (SharedData::InInterior) {
-		const int2 base = int2(floor(c));
-		const float2 f = c - float2(base);
-		const uint mask = Resolution - 1;
-		float surfaces[4], shares[4];
-		float4 columns[4], extras[4];
-		float3 locals[4];
-		float highest = -1e30;
-		[unroll] for (uint k = 0; k < 4; k++)
-		{
-			const int2 offset = int2(k & 1, k >> 1);
-			const uint3 texel = uint3(uint2(base + offset) & mask, 0);
-			const float4 a = DrawA[texel];
-			const float4 b = DrawB[texel];
-			// TOP 3 gives a floor only where the bed is not closed
-			const bool open = a.x > NO_FLOOR;
-			surfaces[k] = open ? a.x + a.y : -1e30;
-			shares[k] = open ? (offset.x ? f.x : 1.0 - f.x) * (offset.y ? f.y : 1.0 - f.y) : 0.0;
-			columns[k] = float4(a.y, a.zw, b.x);
-			extras[k] = float4(b.y, b.z, UnpackLight(b.w));
-			locals[k] = 0.0;
-			[branch] if (ReadsCellLight())
-				locals[k] = CellLight[texel];
-			highest = open ? max(highest, surfaces[k]) : highest;
-		}
-		float total = 0.0, surface = 0.0;
-		float4 column = 0.0, extra = 0.0;
-		float3 local = 0.0;
-		[unroll] for (uint k2 = 0; k2 < 4; k2++)
-		{
-			const float w = surfaces[k2] >= highest - INDOOR_DROP ? shares[k2] : 0.0;
-			surface += surfaces[k2] * w;
-			column += columns[k2] * w;
-			extra += extras[k2] * w;
-			local += locals[k2] * w;
-			total += w;
-		}
-		if (total <= 1e-4)
-			return 0.0;
-		column /= total;
-		flowGradient = 0.5 * (length(columns[1].yz - columns[0].yz + columns[3].yz - columns[2].yz) + length(columns[2].yz - columns[0].yz + columns[3].yz - columns[1].yz)) / CellSize;
-		o_ground = surface / total - column.x;  // the layer's bottom, for its look: the fog is drawn down to the geometry
-		// Over a drop (the floor far under the layer's bottom), no fog hangs off the ledge
-		const float floorUnder = Texel(int2(floor(position.xy / TILE_TEXEL))).x;
-		if (floorUnder > NO_GROUND && floorUnder < o_ground - INDOOR_DROP)
-			return 0.0;
-		o_carries = extra.x / total;
-		o_settled = extra.y / total;
-		o_light = extra.zw / total;
-		o_local = local / total;
-		return column;
-	}
-	// The floor under it: of the four nearest texels' levels, the highest at or under it (a single nearest texel flipped
-	// texel by texel under a log's or rock's curved side: combs). Rock and log tops are left out (the 8-unit map caught
-	// logs in stripes): under one with no floor under it, the bare landscape. Fog lies round and under them as the sim
-	// has it; their own surfaces hide any behind them
-	const int2 t0 = int2(floor(position.xy / TILE_TEXEL - 0.5));
-	float2 g = float2(NO_GROUND, 0.0);
-	float landUnder = NO_GROUND, landUnderForming = 0.0;
-	bool landRead = false;
-	uint level = 0;
-	bool resident = false;
-	[unroll] for (uint n = 0; n < 4; n++)
-	{
-		const float4 texel = Texel(t0 + int2(n & 1, n >> 1));
-		if (texel.x <= NO_GROUND)
-			continue;
-		resident = true;
-		const float slack = 0.5 * LEVEL_STEP;
-		const bool rockTop = (uint(texel.y) & TILE_ROCK) != 0;
-		if (!rockTop && texel.x <= position.z + slack && texel.x > g.x) {
-			g = float2(texel.x, 0.0);
-			level = 0;
-			o_ceiling = 1e30;
-		}
-		if (texel.z > NO_GROUND && texel.z <= position.z + slack && texel.z > g.x) {
-			g = float2(texel.z, 0.0);
-			level = 1;
-			o_ceiling = texel.z + floor(texel.w / GAP_SCALE);
-		}
-		if (rockTop && texel.z <= NO_GROUND) {
-			if (!landRead) {
-				landUnder = LandGround(position.xy, landUnderForming);
-				landRead = true;
-			}
-			if (landUnder > NO_GROUND && landUnder <= position.z + slack && landUnder > g.x) {
-				g = float2(landUnder, 0.0);
-				level = 0;
-				o_ceiling = 1e30;
-			}
-		}
-	}
-	float landForming = 0.0;
-	if (!resident)
-		g = float2(LandGround(position.xy, landForming), 0.0);
-	if (g.x <= NO_GROUND || position.z - g.x > MaxDepth * FLUFF_REACH + LEVEL_STEP)
-		return 0.0;
+	// 5a4: one rule indoors and out. Each of the 2 x 2 cells answers from its floor under the sample: its upper level, or
+	// its lower one under an overhang or a gallery (only under CellTop.y, so mostly four reads). A cell with no floor at or
+	// under the sample (a wall, a rock) has no vote; one whose floor lies more than a level under the highest that votes (a
+	// drop) votes no fog, so the fog thins toward a brink. Mean floors blend, so the layer climbs stairs; it is drawn down
+	// to the geometry (FogAt), so no floor bounds it from below
 	const int2 base = int2(floor(c));
 	const float2 f = c - float2(base);
 	const uint mask = Resolution - 1;
-	float floorSum = 0.0, weights = 0.0;
-	float4 column = 0.0;
-	float4 extra = 0.0;
-	float3 local = 0.0;
+	const bool underUpper = position.z < CellTop[blend].y;
+	const float slack = 0.5 * LEVEL_STEP;
+	float4 as[4];
+	uint3 texels[4];
+	float shares[4];
+	float highest = -1e30, reach = -1e30;
 	[unroll] for (uint k = 0; k < 4; k++)
 	{
 		const int2 offset = int2(k & 1, k >> 1);
-		// Of each cell's levels, the one whose floor is this floor: a neighbour can hold it as its other level (under a structure
-		// over it, item 9), as the sim's flow matches them (Target). Cells under rocks and logs come filled from their ground
-		// neighbours (the cell pass); one with no floor near this one holds no fog here (ledges stay sharp)
-		const float bilinear = (offset.x ? f.x : 1.0 - f.x) * (offset.y ? f.y : 1.0 - f.y);
-		float4 a = float4(NO_FLOOR, 0.0, 0.0, 0.0), b = 0.0;
-		uint3 chosen = 0;
-		float nearestGap = LEVEL_STEP;
-		[unroll] for (uint m = 0; m < 2; m++)
+		texels[k] = uint3(uint2(base + offset) & mask, 0);
+		as[k] = DrawA[texels[k]];
+		[branch] if (underUpper && !(as[k].x > NO_FLOOR && as[k].x <= position.z + slack))
 		{
-			const uint3 texel = uint3(uint2(base + offset) & mask, m);
-			const float4 candidate = DrawA[texel];
-			const float gap = abs(candidate.x - g.x);
-			if (candidate.x > NO_FLOOR && gap < nearestGap) {
-				nearestGap = gap;
-				a = candidate;
-				b = DrawB[texel];
-				chosen = texel;
-			}
+			texels[k].z = 1;
+			as[k] = DrawA[texels[k]];
 		}
-		const float w = bilinear * (a.x > NO_FLOOR ? 1.0 : 0.0);
-		floorSum += a.x * w;
-		column += float4(a.y, a.zw, b.x) * w;
-		extra += float4(b.y, b.z, UnpackLight(b.w)) * w;
-		[branch] if (ReadsCellLight() && w > 0.0)
-			local += CellLight[chosen] * w;
-		weights += w;
+		const bool votes = as[k].x > NO_FLOOR && as[k].x <= position.z + slack;
+		shares[k] = votes ? (offset.x ? f.x : 1.0 - f.x) * (offset.y ? f.y : 1.0 - f.y) : 0.0;
+		highest = votes ? max(highest, as[k].x) : highest;
+		reach = votes ? max(reach, as[k].x + as[k].y * FLUFF_REACH) : reach;
 	}
-	if (weights <= 1e-4) {
-		o_ground = g.x;
+	// No fog can reach this height: nothing more is read
+	if (position.z > reach)
 		return 0.0;
+	if (SharedData::InInterior)
+		flowGradient = 0.5 * (length(as[1].zw - as[0].zw + as[3].zw - as[2].zw) + length(as[2].zw - as[0].zw + as[3].zw - as[1].zw)) / CellSize;
+	float total = 0.0, floorSum = 0.0;
+	float4 column = 0.0, extra = 0.0;
+	float3 local = 0.0;
+	[unroll] for (uint k2 = 0; k2 < 4; k2++)
+	{
+		const float w = shares[k2];
+		[branch] if (w > 0.0)
+		{
+			const float4 b = DrawB[texels[k2]];
+			const float kept = as[k2].x >= highest - LEVEL_STEP ? 1.0 : 0.0;
+			floorSum += lerp(highest, as[k2].x, kept) * w;
+			column += float4(as[k2].y, as[k2].zw, b.x) * (w * kept);
+			extra += float4(b.y, b.z * kept, UnpackLight(b.w)) * w;
+			[branch] if (ReadsCellLight())
+				local += CellLight[texels[k2]] * w;
+			total += w;
+		}
 	}
-	o_ground = floorSum / weights;
-	o_carries = extra.x / weights;
-	o_settled = extra.y / weights;
-	o_light = extra.zw / weights;
-	o_local = local / weights;
-	return column / weights;
+	o_ground = floorSum / total;
+	o_carries = extra.x / total;
+	o_settled = extra.y / total;
+	o_light = extra.zw / total;
+	o_local = local / total;
+	return column / total;
 }
 
 /** Within this of the camera, world units (15 m), rain drops dent the fog (4f): this share of the ripples' drops, each
@@ -778,14 +699,14 @@ float FogAt(float3 position, out float shading, out float upInLayer, out float2 
 	}
 	if (ground <= NO_GROUND)
 		return 0.0;
-	// Indoors the fog reaches down to the geometry (the rays stop there): under its layer's bottom counts as its bottom
-	const bool indoors = SharedData::InInterior && inside;
-	if (!indoors)
+	// Inside the grid the fog reaches down to the geometry (the rays stop there): under its layer's bottom counts as its
+	// bottom (5a4: outdoors too)
+	if (!inside)
 		ground += groundError * exp(-distance(position.xy, rayEndPoint.xy) / GROUND_FIX_REACH);
-	const float height = indoors ? max(position.z - ground, 0.0) : position.z - ground;
+	const float height = inside ? max(position.z - ground, 0.0) : position.z - ground;
 	if (height < 0.0 || height > MaxDepth * FLUFF_REACH)
 		return 0.0;
-	const float below = indoors ? saturate(1.0 - (ground - position.z) / INDOOR_BELOW) : 1.0;
+	const float below = inside ? saturate(1.0 - (ground - position.z) / INDOOR_BELOW) : 1.0;
 	if (below <= 0.0)
 		return 0.0;
 	const float depth = column.x;
@@ -995,13 +916,18 @@ float4 FogOverRay(float depth, float2 uv, float2 pixel, out float o_fogDistance)
 	// Clip the ray to the band under the fog's highest top along it: probes on the mip whose texels span their spacing
 	const float3 camera = FrameBuffer::CameraPosAdjust.xyz;
 	const float3 endPoint = camera + direction * rayLength;
-	float formingB, carriesB, ceilingB;
-	const float endGround = Ground(endPoint + float3(0.0, 0.0, 1.0), formingB, carriesB, ceilingB);
 	// The landscape just over or under the ground map (its triangles against the map's texels): the map is that far off
-	// there. Only on the landscape: on a log or rock near the ground it flipped texel by texel along their edges (combs)
+	// there. Only on the landscape: on a log or rock near the ground it flipped texel by texel along their edges (combs).
+	// 5a4: only for rays ending past the grid's interior (inside it the fog is drawn down to the geometry)
 	rayEndPoint = endPoint;
-	const bool onLandscape = HasLod == 0 || abs(surfaceDistance - landscapeDistance) < max(16.0, surfaceDistance * 0.005);
-	groundError = depth < 1.0 && onLandscape && abs(endPoint.z - endGround) < GROUND_FIX ? endPoint.z - endGround : 0.0;
+	groundError = 0.0;
+	[branch] if (!InsideGrid(endPoint.xy))
+	{
+		float formingB, carriesB, ceilingB;
+		const float endGround = Ground(endPoint + float3(0.0, 0.0, 1.0), formingB, carriesB, ceilingB);
+		const bool onLandscape = HasLod == 0 || abs(surfaceDistance - landscapeDistance) < max(16.0, surfaceDistance * 0.005);
+		groundError = depth < 1.0 && onLandscape && abs(endPoint.z - endGround) < GROUND_FIX ? endPoint.z - endGround : 0.0;
+	}
 	const float probeSpan = rayLength * length(direction.xy) / TOP_PROBES;
 	const uint level = min(uint(ceil(log2(max(probeSpan / TOP_TEXEL, 1.0)))), TOP_MIPS - 1);
 	float bandTop = TOP_NONE;
@@ -1141,7 +1067,7 @@ Texture2D<float> TopIn : register(t16);
 	TopOut[id.xy] = top;
 }
 #	elif TOP == 4
-RWTexture2D<float> CellTopOut : register(u0);
+RWTexture2D<float2> CellTopOut : register(u0);
 
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
 	if (any(id.xy >= Resolution))
