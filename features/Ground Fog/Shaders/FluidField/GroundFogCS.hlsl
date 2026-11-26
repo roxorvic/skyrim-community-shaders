@@ -1453,18 +1453,23 @@ static const float BLEND_NEW = 0.15;
 			const float historyDistance = FogHistoryDistance[historyTexel];
 			// Not across a depth edge (another surface was there): by the surface's own distance
 			if (abs(historyDistance - length(direction * distance + moved)) < 0.05 * max(distance, 1.0) + 16.0) {
-				float4 lo = now, hi = now;
+				float4 lo = now, hi = now, m1 = 0.0, m2 = 0.0;
 				[unroll] for (int y = -1; y <= 1; y++)
 				{
 					[unroll] for (int x = -1; x <= 1; x++)
 					{
 						const float4 n = FogNow[clamp(int2(id.xy) + int2(x, y), 0, int2(halfSize) - 1)];
 						lo = min(lo, n);
+						m1 += n;
+						m2 += n * n;
 						hi = max(hi, n);
 					}
 				}
 				// 4p: between its texels (the nearest one moved the history in whole texels under a slow camera)
-				const float4 history = clamp(FogHistory.SampleLevel(LinearSampler, historyPlace, 0), lo, hi);
+				// 4y1: inside the box, within one standard deviation of the 3 x 3's mean (the noise widens the box, so it alone lets the lag through)
+				const float4 mean = m1 / 9.0;
+				const float4 sigma = sqrt(max(m2 / 9.0 - mean * mean, 0.0));
+				const float4 history = clamp(FogHistory.SampleLevel(LinearSampler, historyPlace, 0), max(lo, mean - sigma), min(hi, mean + sigma));
 				result = lerp(history, now, BLEND_NEW);
 			}
 		}
