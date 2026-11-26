@@ -409,10 +409,12 @@ float2 CarriedOffset(float2 xy)
 
 /** Noise 0 to 1 at a position, carried by the fog's flow (faster up in the layer: a_up, 0 bottom to 1 top): two phases
  * half a period apart, cross-faded so no restart shows, at the same contrast through the fade. */
+/** 4y3: how fast the velocity changes per unit length over the cell's four texels (indoors; 0 where unknown), set by CellFog. */
+static float flowGradient = 0.0;
 float FlowNoise(float3 position, float2 velocity, float a_up)
 {
 	const float speed = length(velocity);
-	const float2 flow = velocity * NoiseFlow * min(1.0, MAX_FLOW / max(speed * NoiseFlow, 1e-3)) * FLOW_PERIOD * lerp(SHEAR.x, SHEAR.y, a_up);
+	const float2 flow = velocity * NoiseFlow * min(1.0, MAX_FLOW / max(speed * NoiseFlow, 1e-3)) * FLOW_PERIOD * lerp(SHEAR.x, SHEAR.y, a_up) * min(1.0, 0.5 / max(flowGradient * NoiseFlow * FLOW_PERIOD * SHEAR.y, 1e-6));
 	const float time = SharedData::Timer / FLOW_PERIOD;
 	const float phaseA = frac(time), phaseB = frac(time + 0.5);
 	const float3 span = float3(NOISE_SPAN, NOISE_SPAN, NOISE_SPAN_UP);
@@ -499,6 +501,7 @@ static float fogOverCellTop = 0.0;
 float4 CellFog(float3 position, out bool o_inside, out float o_ground, out float o_carries, out float o_ceiling, out float2 o_light, out float3 o_local, out float o_settled)
 {
 	o_settled = 0.0;
+	flowGradient = 0.0;
 	o_local = 0.0;
 	o_ground = NO_GROUND;
 	o_carries = 0.0;
@@ -565,6 +568,7 @@ float4 CellFog(float3 position, out bool o_inside, out float o_ground, out float
 		if (total <= 1e-4)
 			return 0.0;
 		column /= total;
+		flowGradient = 0.5 * (length(columns[1].yz - columns[0].yz + columns[3].yz - columns[2].yz) + length(columns[2].yz - columns[0].yz + columns[3].yz - columns[1].yz)) / CellSize;
 		o_ground = surface / total - column.x;  // the layer's bottom, for its look: the fog is drawn down to the geometry
 		// Over a drop (the floor far under the layer's bottom), no fog hangs off the ledge
 		const float floorUnder = Texel(int2(floor(position.xy / TILE_TEXEL))).x;
