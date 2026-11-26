@@ -67,6 +67,8 @@ namespace FluidFieldSim
 			std::array<RE::NiPointer<RE::NiAVObject>, 2> attach;               ///< WEAPON, SHIELD
 			std::vector<std::pair<RE::NiPointer<RE::NiAVObject>, RE::NiPointer<RE::NiAVObject>>> creatureLegs;
 			bool creatureLegsFound = false;
+			/** @brief 4z7: per leg (by its top leg bone), its ends: a hoof, a paw's toes; found with creatureLegs. */
+			std::vector<std::vector<RE::NiPointer<RE::NiAVObject>>> creatureFeet;
 			/** @brief A dead body's bones, each with its parent: found on first use, as the creature legs. */
 			struct RagdollBone
 			{

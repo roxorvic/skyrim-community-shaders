@@ -51,6 +51,12 @@ namespace FluidFieldSim
 		constexpr std::array<std::string_view, 9> LEG_NAMES = { "leg", "foot", "calf", "thigh", "toe", "hoof", "knee", "ankle", "paw" };
 		/** @brief A creature leg capsule's radius at scale 1, world units. */
 		constexpr float CREATURE_LEG_RADIUS = 6.0f;
+		/** @brief 4z7: a creature pushes by each leg's lowest bone in place of its round body push, each as wide as the body
+		 * and this share of a body part's push (lab 4z, horse: narrower legs piled the fog in ridges, 2-7x today's sharpest;
+		 * at the body's width and 0.5 the sharpness stays under today's blob, moving 92% of its fog). The most legs it pushes
+		 * with. */
+		constexpr float LEG_PUSH_SHARE = 0.5f;
+		constexpr std::size_t MOST_LEGS = 16;
 
 		bool IsLegBone(RE::NiAVObject* a_object)
 		{
@@ -257,7 +263,7 @@ namespace FluidFieldSim
 
 		// One pusher per moving body part (or body), with history per actor and part
 		float actorShed = 0.0f;  // 4z6: the actor's shedding, shared by its pushers
-		const auto push = [&](uint64_t a_key, const RE::NiPoint3& a_position, float a_radius, float a_top) {
+		const auto push = [&](uint64_t a_key, const RE::NiPoint3& a_position, float a_radius, float a_top, float a_share = 1.0f) {
 			auto& seen = history[a_key];
 			const bool hasPrevious = seen.lastSeen == updateCounter - 1;
 			const RE::NiPoint3 previous = seen.position;
@@ -275,8 +281,8 @@ namespace FluidFieldSim
 			pushers.push_back({ .from = { previous.x, previous.y },
 				.to = { a_position.x, a_position.y },
 				.radius = a_radius,
-				.shove = a_shove * std::min(speed / FULL_SHOVE_SPEED, 1.0f),
-				.velocity = { vx * PUSH_SHARE * a_strength, vy * PUSH_SHARE * a_strength },
+				.shove = a_share * a_shove * std::min(speed / FULL_SHOVE_SPEED, 1.0f),
+				.velocity = { a_share * vx * PUSH_SHARE * a_strength, a_share * vy * PUSH_SHARE * a_strength },
 				.cut = 0.0f,
 				.bottom = std::min(a_position.z, previous.z) - a_radius,
 				.top = a_top,
@@ -393,7 +399,7 @@ namespace FluidFieldSim
 			// Creatures without a humanoid skeleton, and everyone farther out, by their whole body
 			if (!skeleton) {
 				const float top = feet + std::max(boundMax.z - boundMin.z, 40.0f) * scale;
-				push(actorKey | 0xFF, actorPosition, radius, top);
+				bool legsPush = false;  // 4z7: its legs push in place of its whole body
 				if (cached && !cached->creatureLegsFound) {
 					cached->creatureLegsFound = true;
 					RE::BSVisit::TraverseScenegraphObjects(root, [&](RE::NiAVObject* a_object) {
@@ -402,6 +408,24 @@ namespace FluidFieldSim
 							cached->creatureLegs.emplace_back(RE::NiPointer<RE::NiAVObject>(a_object->parent), RE::NiPointer<RE::NiAVObject>(a_object));
 						return RE::BSVisit::BSVisitControl::kContinue;
 					});
+					// 4z7: each leg's ends (no leg bone under them), grouped by the leg's top bone
+					std::vector<RE::NiAVObject*> tops;
+					for (const auto& [upper, lower] : cached->creatureLegs) {
+						if (std::ranges::any_of(cached->creatureLegs, [&](const auto& a_pair) { return a_pair.first.get() == lower.get(); }))
+							continue;
+						RE::NiAVObject* legTop = upper.get();
+						while (legTop->parent && IsLegBone(legTop->parent))
+							legTop = legTop->parent;
+						auto at = std::ranges::find(tops, legTop);
+						if (at == tops.end()) {
+							if (tops.size() >= MOST_LEGS)
+								continue;
+							tops.push_back(legTop);
+							cached->creatureFeet.emplace_back();
+							at = tops.end() - 1;
+						}
+						cached->creatureFeet[static_cast<std::size_t>(at - tops.begin())].emplace_back(lower);
+					}
 				}
 				if (cached && !cached->creatureLegs.empty()) {
 					const float r = CREATURE_LEG_RADIUS * scale;
@@ -410,8 +434,22 @@ namespace FluidFieldSim
 						const auto& b = lower->world.translate;
 						contact(a, b, r, std::min(a.z, b.z) - r, std::max(a.z, b.z) + r);
 					}
+					// 4z7: each leg's lowest end pushes the fog round it, as wide as the body
+					legsPush = !dead && !cached->creatureFeet.empty();
+					for (std::size_t leg = 0; leg < cached->creatureFeet.size() && legsPush; leg++) {
+						const RE::NiAVObject* lowest = cached->creatureFeet[leg].front().get();
+						for (const auto& foot : cached->creatureFeet[leg])
+							if (foot->world.translate.z < lowest->world.translate.z)
+								lowest = foot.get();
+						const auto& position = lowest->world.translate;
+						if (position.z - feet <= MAX_HEIGHT_ABOVE_FEET * scale)
+							push(actorKey | (0x10 + leg), position, radius, top, LEG_PUSH_SHARE);
+					}
 				} else if (close)
 					contact(actorPosition, actorPosition, radius, feet - 10.0f, top);
+				// No legs to push with (none found, dead, or past the contact radius): its whole body
+				if (!legsPush)
+					push(actorKey | 0xFF, actorPosition, radius, top);
 			}
 			// TEMP mover log (4z1)
 			if (moverLog && (actor == player || actor == mount.get())) {

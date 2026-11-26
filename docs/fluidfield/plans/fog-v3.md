@@ -1216,9 +1216,11 @@ changes.
   horse's wake stops repeating (carry correlation 1.00 -> -0.3 to 0.1 at 1-2 s, 0.87 at 3 s); sharpness p99 and lift at
   or under today's for every kind of push; the single sharpest frame up to 9% over today's for whole-body pushes of
   36-96 u.
-- **4z7 (bones).** Each creature leg's lowest bone pushes the fog too, at the narrowest push (18 u) and 0.1 of the
-  body's share, over the body's round push, which stays: legs alone at a visible strength came out 2-7x today's
-  sharpest. Humanoids already push by their feet, calves and hips.
+- **4z7 (bones only, Victor's pick).** Each creature leg's lowest bone pushes the fog in place of the round body push,
+  each as wide as the body (its bound's radius) at half a body part's strength. Lab (4z, horse r 110 at 360 u/s): depth
+  sharpness p99 2.42 / max 4.69 / lift 0.135 against today's 2.66 / 8.26 / 0.234, moving 92% of today's fog. Creatures
+  with no leg bones, and actors past the contact radius, keep the round push. Humanoids already push by their feet,
+  calves and hips.
 
 ### 4m. Wisps fade out within the fog's reach (added 2026-11-24, march review)
 
