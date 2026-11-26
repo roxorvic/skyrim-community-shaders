@@ -178,6 +178,9 @@ static const float2 SHEAR = float2(0.5, 1.5);
 static const float BILLOW = 0.45;
 /** 4w3: the noise range the top spans (its p10 to p90, round its mean): clumps rise and dip, not an even lid. */
 static const float2 TOP_NOISE = float2(0.3, 0.65);
+/** 4x5: how much a billow over the column shades the fog under it, per unit of its height against the column's (offline:
+ * its mean density is 0.06 of the column's; 0.15 keeps pool fog within 6% of 4w's light, billow undersides 10-14% darker). */
+static const float BILLOW_SHADE = 0.15;
 /** How much the top rises at full churn (LIFT_SPEED). */
 static const float LIFT = 0.35;  // A little: stirred fog rises to about waist height next to the mover, not over it
 static const float LIFT_SPEED = 60.0;
@@ -758,13 +761,15 @@ float FogAt(float3 position, out float shading, out float upInLayer, out float2 
 	const float noise = saturate((FlowNoise(position + float3(CarriedOffset(position.xy), 0.0), column.yz, saturate(height / depth)) - 0.5) * NoiseContrast + 0.5);
 	const float puff = saturate(depth / MaxDepth);
 	// Under an overhang, never into its underside
-	const float top = min(depth * (1.0 + BILLOW * puff * (smoothstep(TOP_NOISE.x, TOP_NOISE.y, noise) * 2.0 - 1.0) + LIFT * saturate(column.w / LIFT_SPEED)), ceiling - CEILING_MARGIN - ground);
+	const float billowTop = depth * (1.0 + BILLOW * puff * (smoothstep(TOP_NOISE.x, TOP_NOISE.y, noise) * 2.0 - 1.0));
+	const float top = min(billowTop + depth * LIFT * saturate(column.w / LIFT_SPEED), ceiling - CEILING_MARGIN - ground);
 	if (top <= 0.5)
 		return 0.0;
 	// Dense at the bottom, breaking into clumps toward the top; a few wisps stray over it
 	const float up = saturate(height / max(top, 1.0));
 	upInLayer = saturate(height / max(max(top, settled), 1.0));
-	const float clumps = lerp(1.0, saturate(noise * 2.2 - 0.6), CLUMPING * up);
+	// 4x5: soft clump edges, over the same noise range
+	const float clumps = lerp(1.0, smoothstep(0.6 / 2.2, 1.6 / 2.2, noise), CLUMPING * up);
 	const float body = (1.0 - smoothstep(top * (1.0 - TOP_SOFTNESS), top, height)) * clumps * lerp(BOTTOM_DENSITY, TOP_DENSITY, smoothstep(0.0, 1.0, up));
 	// 4m: the wisps fade out over the top's own height again, but are gone by the height the fog is cut at (FLUFF_REACH).
 	// Written as a span, not as smoothstep's upper edge: that form made the whole march 7% slower (measured)
@@ -775,7 +780,8 @@ float FogAt(float3 position, out float shading, out float upInLayer, out float2 
 	const float wisps = WISP_DENSITY * (puff + saturate(column.w / LIFT_SPEED)) * onset * onset * fade * fade;
 	// The fog's own depth over it, not the lifted top (lifted wisps and clumps are thin: counted whole, wakes went dark);
 	// 4c: at least the undisturbed fog's (the settled depth), so a wake or stir is shaded as the fog round it, not lit up
-	shading = max(max(min(depth, top), settled) - height, 0.0);
+	// 4x5: and the billow over the column, not the lift (stirred fog stays as lit, 4c)
+	shading = max(max(min(depth, top), settled) - height, 0.0) + BILLOW_SHADE * max(min(billowTop, top) - max(height, depth), 0.0);
 	const float fog = max(body, wisps) * carries;
 	if (fog <= 0.0)
 		return 0.0;
