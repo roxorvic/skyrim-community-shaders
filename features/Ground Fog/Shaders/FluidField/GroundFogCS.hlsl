@@ -429,17 +429,22 @@ float Banks(float2 xy)
 	return lerp(BANK_RANGE.x, BANK_RANGE.y, BankNoise.SampleLevel(WrapSampler, (xy + SharedData::Timer * BANK_DRIFT) / BANK_SPAN, 0));
 }
 
-/** How much of the fog at a position is left by what stands in it (the contact map): 0 inside, 1 clear of it. */
+/** How much of the fog at a position is left by what stands in it (the contact map): 0 inside, 1 clear of it. 4x4: bilinear
+ * over the four nearest texels, so a leg cuts a round hole that moves smoothly (R32_UINT has no Gather: four Loads, and the
+ * lows only next to a contact; texels past the map load 0, no cut). */
 float Uncut(float3 position)
 {
-	const int2 texel = int2(floor(position.xy / ContactCell)) - ContactMin;
-	if (any(texel < 0) || any(texel >= int(ContactResolution)))
+	const float2 t = position.xy / ContactCell - 0.5 - float2(ContactMin);
+	const int2 base = int2(floor(t));
+	if (any(base < -1) || any(base >= int(ContactResolution)))
 		return 1.0;
-	const uint low = ContactLow[texel], high = ContactHigh[texel];
-	if (low > high)
-		return 1.0;
-	const float bottom = float(low) / 16.0 - 131072.0, top = float(high) / 16.0 - 131072.0;
-	return 1.0 - smoothstep(-CONTACT_SOFTNESS, 0.0, position.z - bottom) * (1.0 - smoothstep(0.0, CONTACT_SOFTNESS, position.z - top));
+	const uint4 high = uint4(ContactHigh[base], ContactHigh[base + int2(1, 0)], ContactHigh[base + int2(0, 1)], ContactHigh[base + int2(1, 1)]);
+	[branch] if (all(high == 0)) return 1.0;
+	const uint4 low = uint4(ContactLow[base], ContactLow[base + int2(1, 0)], ContactLow[base + int2(0, 1)], ContactLow[base + int2(1, 1)]);
+	const float4 bottom = float4(low) / 16.0 - 131072.0, top = float4(high) / 16.0 - 131072.0;
+	const float4 cut = low <= high ? smoothstep(-CONTACT_SOFTNESS, 0.0, position.z - bottom) * (1.0 - smoothstep(0.0, CONTACT_SOFTNESS, position.z - top)) : 0.0;
+	const float2 f = t - float2(base);
+	return 1.0 - dot(cut, float4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y));
 }
 
 /** The surface a ray ends on, and how far its ground map is off there (the landscape is drawn as triangles, sampled
