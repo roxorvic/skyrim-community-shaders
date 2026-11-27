@@ -1104,7 +1104,53 @@ float CellLightShadow(LightLimitFix::Light light, float3 positionCR, float3 towa
 	return shadow;
 }
 
-/** The cell lights at a world point: LLF's attenuation and fade, shadowed, times CELL_LIGHT_STRENGTH. */
+/** 5c3: lights with no shadow map, of the nearest OCCLUDED_LIGHTS (CellLights is sorted nearest first), are occluded by
+ * the beds on the way: up to OCCLUDE_STEPS samples a cell and a half apart between the cell's light point and the light,
+ * OCCLUDE_CLEAR world units at both ends left out (the cell itself; a torch on a wall stands in its closed cells). */
+static const uint OCCLUDED_LIGHTS = 8;
+static const uint OCCLUDE_STEPS = 32;
+static const float OCCLUDE_CLEAR = 24.0;
+static const float OCCLUDE_SOFTNESS = 8.0;
+
+/** The share of a light the beds let through from a world point to it: a sample in a closed cell takes it; under the
+ * cell's floor (but not in its lower level's gap, floor to ceiling) or over its ceiling it takes it as it goes in, over
+ * OCCLUDE_SOFTNESS. */
+float BedOcclusion(float3 world, float3 lightPosition)
+{
+	const float3 d = lightPosition - world;
+	const float len = length(d);
+	const float clear = OCCLUDE_CLEAR / max(len, 1e-3);
+	if (clear >= 0.5)
+		return 1.0;
+	const uint steps = clamp(uint(ceil((len - 2.0 * OCCLUDE_CLEAR) / (1.5 * CellSize))), 1u, OCCLUDE_STEPS);
+	float open = 1.0;
+	[loop] for (uint s = 0; s < steps && open > 0.0; s++)
+	{
+		const float3 p = world + d * lerp(clear, 1.0 - clear, (s + 0.5) / steps);
+		const int2 c = int2(floor(p.xy / CellSize));
+		if (any(c < GridMin) || any(c >= GridMin + int(Resolution)))
+			continue;
+		const uint2 t = uint2(c) & (Resolution - 1);
+		const float4 top = Bed[uint3(t, 0)];
+		[branch] if (top.z == 2.0)
+		{
+			open = 0.0;
+			break;
+		}
+		float under = top.x - p.z;
+		[branch] if (under > 0.0)
+		{
+			const float4 lower = Bed[uint3(t, 1)];
+			if (lower.z != 2.0 && p.z > lower.x && p.z < lower.w)
+				under = 0.0;
+		}
+		open *= 1.0 - smoothstep(0.0, OCCLUDE_SOFTNESS, max(under, p.z - top.w));
+	}
+	return open;
+}
+
+/** The cell lights at a world point: LLF's attenuation and fade, shadowed (5c3: by the beds where they have no shadow map),
+ * times CELL_LIGHT_STRENGTH. */
 float3 CellLocalLight(float3 world)
 {
 	const float3 positionCR = world - FrameBuffer::CameraPosAdjust.xyz;
@@ -1123,7 +1169,12 @@ float3 CellLocalLight(float3 world)
 		const float attenuation = LightLimitFix::GetAttenuation(inverseSquare ? max(distance, 0.5 * CellSize) : distance, light);
 		if (attenuation < 1e-5)
 			continue;
-		sum += Color::PointLight(light.color) * attenuation * light.fade * CellLightShadow(light, positionCR, toLight / distance);
+		float shadow = 1.0;
+		[branch] if (light.lightFlags & (LightLimitFix::LightFlags::LocalShadow | LightLimitFix::LightFlags::Shadow))
+			shadow = CellLightShadow(light, positionCR, toLight / distance);
+		else if (i < OCCLUDED_LIGHTS)
+			shadow = BedOcclusion(world, light.positionWS.xyz);
+		sum += Color::PointLight(light.color) * attenuation * light.fade * shadow;
 	}
 	return sum * CELL_LIGHT_STRENGTH;
 }
