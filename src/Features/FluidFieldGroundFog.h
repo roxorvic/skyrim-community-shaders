@@ -181,8 +181,11 @@ private:
 		float giFrame[2];         ///< SSGI's frame in full-resolution pixels, under dynamic resolution
 		uint32_t giResMip;        ///< SSGI's resolution as a mip of its depth chain: 0 full, 1 half, 2 quarter
 		uint32_t hasBlueNoise;    ///< 4x6: Screen Space GI's blue noise bound at t35 for the march's jitter
+		float slotYouth[256];     ///< 5g: GroundFogCS SlotYouth, LandYouth, AnyYoung
+		float landYouth[28];
+		uint32_t anyYoung, pad[3];
 	};
-	static_assert(sizeof(GroundFogConstants) == 48 + 256 * 16 + 128);
+	static_assert(sizeof(GroundFogConstants) == 48 + 256 * 16 + 128 + 72 * 16);
 
 	/** @brief Matches GroundDebugCB in GroundDebugCS.hlsl. */
 	struct alignas(16) GroundDebugConstants

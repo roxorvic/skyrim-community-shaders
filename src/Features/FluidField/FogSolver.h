@@ -138,6 +138,7 @@ namespace FluidFieldSim
 		ID3D11Texture2D* GetBedTexture() const { return bed.texture.get(); }              ///< For tests/FluidField
 		ID3D11Texture2D* GetDrawFloorTexture() const { return drawFloor.texture.get(); }  ///< For tests/FluidField
 		ID3D11Texture2D* GetTargetsTexture() const { return targets.texture.get(); }      ///< For tests/FluidField
+		ID3D11Texture2D* GetColumnTexture() const { return column.texture.get(); }        ///< For tests/FluidField
 
 	private:
 		struct Layer

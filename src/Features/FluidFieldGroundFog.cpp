@@ -1064,6 +1064,9 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 		.hasBlueNoise = blueNoiseSRV ? 1u : 0u
 	};
 	std::memcpy(constants.slotTiles, ground.GetSlots().data(), sizeof(constants.slotTiles));
+	std::ranges::copy(ground.GetSlotYouth(), constants.slotYouth);
+	std::ranges::copy(ground.GetLandYouth(), constants.landYouth);
+	constants.anyYoung = ground.AnyYoung() ? 1u : 0u;
 	if (!Upload(context, groundFogCB, constants))
 		return;
 

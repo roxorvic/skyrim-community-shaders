@@ -16,3 +16,19 @@ float TileYouth(int2 tile, out float o_seed)
 	o_seed = resident ? tileYouth : landYouth;
 	return resident ? min(tileYouth, landYouth) : landYouth;
 }
+
+/** The share of the fog's thickness grown at xy: each tile's 1 - smoothstep(youth), bilinear between tile centres, so
+ * tiles that arrived apart show no seam. Exactly 1 where all four are grown. */
+float Grown(float2 xy)
+{
+	const float2 t = xy / (TILE_TEXEL * 128.0) - 0.5;
+	const int2 base = int2(floor(t));
+	const float2 f = t - float2(base);
+	float young = 0.0, seed;
+	[unroll] for (uint k = 0; k < 4; k++)
+	{
+		const int2 offset = int2(k & 1, k >> 1);
+		young += smoothstep(0.0, 1.0, TileYouth(base + offset, seed)) * (offset.x ? f.x : 1.0 - f.x) * (offset.y ? f.y : 1.0 - f.y);
+	}
+	return 1.0 - young;
+}

@@ -38,21 +38,24 @@ cbuffer GroundFogCB : register(b0)
 	float2 VLPhase;     // Volumetric Lighting's phase: scattering (anisotropy), contribution
 	uint HasLod;        // The landscape depth is in (the distant fog)
 	float VLIntensity;
-	uint HasSunShadow;    // Volumetric Shadows' shared shadow map is in: sun shadows in the fog
-	uint HasSky;          // Skylighting's probes are in: sky light in the fog
-	uint LocalLights;     // 1: CellLight holds this frame's light: Light Limit Fix's lights (4l), SSGI's bounce (4s)
-	uint HasSceneShadow;  // The game's sun shadow cascades are in (t23): actors' shadows near the camera (4d)
-	uint HasVL;           // Volumetric Lighting is on: the fog's sun takes its colour, phase and strength
-	uint HasHistory;      // Last frame's fog is valid to blend with (TEMPORAL)
-	float3 VLColour;      // Volumetric Lighting's own colour
-	uint LightCount;      // The cell lights this frame (TOP 3)
-	float NoiseFlow;      // The fog's motion carries the noise this many times as fast (a tuning slider)
-	float NoiseContrast;  // Stretches the noise round its middle: clearer clumps and gaps (a tuning slider)
-	uint Bounce;          // 4s: Screen Space GI's buffers are bound for this draw (TOP 3)
-	float GIStrength;     // SSGI's GI strength, in its radiance and indirect light
-	float2 GIFrame;       // SSGI's frame, full-resolution pixels (dynamic resolution)
-	uint GIResMip;        // SSGI's resolution as a mip of its depth chain: 0 full, 1 half, 2 quarter
-	uint HasBlueNoise;    // 4x6: BlueNoiseTexture is bound (Screen Space GI is loaded)
+	uint HasSunShadow;     // Volumetric Shadows' shared shadow map is in: sun shadows in the fog
+	uint HasSky;           // Skylighting's probes are in: sky light in the fog
+	uint LocalLights;      // 1: CellLight holds this frame's light: Light Limit Fix's lights (4l), SSGI's bounce (4s)
+	uint HasSceneShadow;   // The game's sun shadow cascades are in (t23): actors' shadows near the camera (4d)
+	uint HasVL;            // Volumetric Lighting is on: the fog's sun takes its colour, phase and strength
+	uint HasHistory;       // Last frame's fog is valid to blend with (TEMPORAL)
+	float3 VLColour;       // Volumetric Lighting's own colour
+	uint LightCount;       // The cell lights this frame (TOP 3)
+	float NoiseFlow;       // The fog's motion carries the noise this many times as fast (a tuning slider)
+	float NoiseContrast;   // Stretches the noise round its middle: clearer clumps and gaps (a tuning slider)
+	uint Bounce;           // 4s: Screen Space GI's buffers are bound for this draw (TOP 3)
+	float GIStrength;      // SSGI's GI strength, in its radiance and indirect light
+	float2 GIFrame;        // SSGI's frame, full-resolution pixels (dynamic resolution)
+	uint GIResMip;         // SSGI's resolution as a mip of its depth chain: 0 full, 1 half, 2 quarter
+	uint HasBlueNoise;     // 4x6: BlueNoiseTexture is bound (Screen Space GI is loaded)
+	float4 SlotYouth[64];  // 5g: per resident slot, how new its tile is (GroundYouth.hlsli)
+	float4 LandYouth[7];   // 5g: per land map cell, 5 x 5 round LandCell row by row (25 used)
+	uint AnyYoung;         // 5g: any youth between 0 and 1
 };
 
 // 4z4: in the composite t19 and t22 hold Exponential Height Fog's volumes (the haze); the cells' textures go unused there
@@ -257,6 +260,7 @@ static const float CEILING_MARGIN = 6.0;
  * filled with no fog, the fog's edge there is a slope about two cells wide, not a wall). */
 static const float EDGE_FADE = 2.0;
 static const float NO_GROUND = -1.0e6;
+#include "FluidField/GroundYouth.hlsli"
 /** World units over which a contact cut fades at its top and bottom. */
 static const float CONTACT_SOFTNESS = 4.0;
 
@@ -399,7 +403,7 @@ float4 FogColumn(float2 xy, float ground, float forming, out float2 o_light, out
 	const float2 c = xy / CellSize - 0.5;
 	const float2 logical = c - float2(GridMin);
 	const float fromEdge = min(min(logical.x, logical.y), min(float(Resolution) - 1.0 - logical.x, float(Resolution) - 1.0 - logical.y));
-	const float settled = FarDepth * forming * Banks(xy);
+	const float settled = FarDepth * forming * Banks(xy) * (AnyYoung != 0 ? Grown(xy) : 1.0);  // 5g: grown out of new ground
 	const float2 farLight = LightFar.SampleLevel(WrapSampler, xy / (TOP_TEXEL * TOP_TEXELS), 0);
 	o_light = farLight;
 	o_local = 0.0;
@@ -736,7 +740,7 @@ float FogAt(float3 position, out float shading, out float upInLayer, out float2 
 	if (!inside) {
 		float forming = 0.0;
 		ground = Ground(position, forming, carries, ceiling);
-		settled = FarDepth * forming;
+		settled = FarDepth * forming * (AnyYoung != 0 ? Grown(position.xy) : 1.0);
 		const float height = position.z - ground - groundError * exp(-distance(position.xy, rayEndPoint.xy) / GROUND_FIX_REACH);
 		if (ground <= NO_GROUND || height < 0.0 || height > MaxDepth * FLUFF_REACH)
 			return 0.0;
@@ -1421,6 +1425,7 @@ float CellLightPacked(uint3 texel, int2 cell, float3 lightPoint, float floorHeig
 		return;
 	const int2 cell = GridMin + ((int2(id.xy) - GridMin) & int(Resolution - 1));
 	const float2 centre = (float2(cell) + 0.5) * CellSize;
+	const float grown = AnyYoung != 0 ? Grown(centre) : 1.0;  // 5g: the settled fog it is shaded by, as grown
 	// 3a: every sample that reads a cell lies within its neighbours (the 2 x 2 blend) and the fog's height over its floor
 	const float viewReach = 3.0 * CellSize + MaxDepth * FLUFF_REACH + LEVEL_STEP + INDOOR_BELOW;
 	// 5d5: the squared distance, in cells, to the nearest cell round it with no floor at all (level 0 closed), from level 0
@@ -1433,7 +1438,7 @@ float CellLightPacked(uint3 texel, int2 cell, float3 lightPoint, float floorHeig
 		const float4 column = Column[texel];
 		const float2 drawFloor = DrawFloor[texel];
 		const bool open = bed.z != 2.0 && drawFloor.x > NO_FLOOR;
-		const float settled = bed.z == 0.0 ? FarDepth * bed.y : 0.0;
+		const float settled = bed.z == 0.0 ? FarDepth * bed.y * grown : 0.0;
 		// A top-level cell under a rock or log (the sim keeps fog out of it whole; floorless where wholly covered): filled
 		// from the ground cells round it, radially weighted, so the march's 2 x 2 blend never steps at a log's foot (its
 		// edge traced the cell grid); the log's own surface draws the edge. 5a1: only from the neighbours within a level of the
@@ -1467,7 +1472,7 @@ float CellLightPacked(uint3 texel, int2 cell, float3 lightPoint, float floorHeig
 					const float w = kx != 0 && ky != 0 ? 0.5 : 1.0;
 					const float4 otherColumn = Column[other];
 					fill += otherColumn * w;
-					fillB += float4(otherFloor.y, FarDepth * otherBed.y, 0.0, 0.0) * w;
+					fillB += float4(otherFloor.y, FarDepth * otherBed.y * grown, 0.0, 0.0) * w;
 					floorFill += otherFloor.x * w;
 					weights += w;
 				}

@@ -663,6 +663,30 @@ int main(int argc, char** argv)
 		pass &= Check("13. new ground is seeded", std::abs(young - 20.0f) < 1e-3f && grown == 0.0f && none == 0.0f, std::format("new {:.3f}, grown {:.3f}, not yet {:.3f}", young, grown, none));
 	}
 
+	// 14. 5g: new ground's fog grows: the draw's column is the depth times what has grown, the depth itself untouched
+	{
+		const auto half = [](std::uint16_t a_h) {
+			const std::uint32_t sign = (a_h & 0x8000u) << 16, exponent = (a_h >> 10) & 0x1Fu, mantissa = a_h & 0x3FFu;
+			const std::uint32_t bits = exponent == 0 ? sign : sign | ((exponent + 112u) << 23) | (mantissa << 13);  // no denormals here
+			return std::bit_cast<float>(bits);
+		};
+		Run run(gpu, solver, [&](float, float) { return std::pair{ 0.0f, std::uint32_t{ MAY_FORM } }; });
+		run.Step(Closed(), 1);
+		const auto drawn = [&] {
+			const auto bytes = run.Bytes(solver.GetColumnTexture(), 8);
+			std::uint16_t x;
+			std::memcpy(&x, &bytes[(static_cast<std::size_t>(N / 2) * N + N / 2) * 8], 2);
+			return half(x) / std::max(run.Depth()[At(N / 2, N / 2)], 1e-6f);
+		};
+		const float grown = drawn();
+		run.ground.slotYouth.fill(0.5f);  // smoothstep 0.5: half grown
+		run.ground.landYouth.fill(0.5f);  // growth takes the earlier of a tile's and its land cell's arrival
+		run.ground.anyYoung = true;
+		run.Step(Closed(), 1);
+		const float growing = drawn();
+		pass &= Check("14. new ground's fog grows", grown == 1.0f && std::abs(growing - 0.5f) < 1e-3f, std::format("drawn share grown {:.4f}, half grown {:.4f}", grown, growing));
+	}
+
 	std::printf("%s\n", pass ? "All cases passed" : "Some cases FAILED");
 	return pass ? 0 : 1;
 }

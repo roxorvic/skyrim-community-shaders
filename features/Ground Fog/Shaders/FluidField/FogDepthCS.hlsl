@@ -50,5 +50,6 @@ float Inflow(int2 cell, uint level, int d)
 	const float2 through = 0.5 * float2((outflow.x - inflow.x) + (inflow.y - outflow.y), (outflow.z - inflow.z) + (inflow.w - outflow.w));
 	const float2 velocity = through * CellSize / max(depth, 1.0);
 	Velocity[id] = velocity;
-	Column[id] = float4(depth, velocity, length(velocity));
+	// 5g: the draw's copy grows out of new ground (the sim's depth does not)
+	Column[id] = float4(depth * (AnyYoung != 0 ? Grown((float2(cell) + 0.5) * CellSize) : 1.0), velocity, length(velocity));
 }
