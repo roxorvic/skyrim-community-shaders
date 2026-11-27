@@ -57,6 +57,7 @@ namespace FluidFieldSim
 		/** @brief Tiles built (inputs copied) and uploaded per frame. */
 		constexpr int BUILDS_PER_FRAME = 2;
 		constexpr int UPLOADS_PER_FRAME = 4;
+		constexpr int LOAD_UPLOADS_PER_FRAME = 16;  // 5g: in LOAD_BOOST_SECONDS
 		/** @brief 5g: builds waiting for a worker at most (about twice the workers): inputs copied just before they are needed. */
 		constexpr std::size_t MAX_WAITING_BUILDS = 8;
 		/** @brief 5g: build workers at most (half the cores), below the game's threads. */
@@ -635,7 +636,7 @@ namespace FluidFieldSim
 			results.clear();
 		}
 		int uploaded = 0;
-		while (!uploads.empty() && uploaded < UPLOADS_PER_FRAME) {
+		while (!uploads.empty() && uploaded < (boost ? LOAD_UPLOADS_PER_FRAME : UPLOADS_PER_FRAME)) {
 			Result result = std::move(uploads.front());
 			uploads.pop_front();
 			Slot* slot = wanted(result.x, result.y);
