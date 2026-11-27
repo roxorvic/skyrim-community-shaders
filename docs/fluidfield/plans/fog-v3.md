@@ -1285,6 +1285,29 @@ planning replays). In game: nothing to see.
   all; with three quarters of the grid hidden at a quarter rate the most it could save is 0.03 to 0.048 ms, before the
   visibility pass, the border fluxes and the pops it would have to handle.
 
+### 5c. Fog grounded in the scene: its shade on the floor, graded ambient, occluded torches, pooling at walls (added 2026-11-26)
+
+Victor approved four items to make the fog sit in the scene. Plan, measurements, exact edits and checks:
+`C:/dev/cs-deploy/tools/fog-issues/steps-5c-plan.md`. After 5b. One item, one commit, one check each; order 5c1, 5c3, 5c4, then 5c2 only if Victor wants it.
+
+- **5c1. The fog shades the floor's sun.** What stands in or under the fog takes the sun through it: the lit world's and
+  the grass's direct sun is multiplied by the fog's transmittance toward the sun at that point (last frame's drawn cells,
+  DrawA: the fog over the point times its density, along the sun's slant). The hook is CS's world shadow
+  (`ShadowSampling::GetWorldShadow`, where Terrain and Cloud Shadows multiply in), behind a `GROUND_FOG` define for the
+  Lighting and Grass shaders. Outdoors only: indoors there is no sun term to shade (the world shadow is 1 there), and a
+  local light's term per pixel would cost per light. A look lever: `FOG_SUN_SHADING`.
+- **5c2. Ambient graded by depth (optional, last; Victor's call).** Outdoors the march's sky term blends the ambient facing
+  up (the sky's colour) toward the ambient facing down (the ground's) as the fog over a sample shades it (the sky's own
+  self-shade), at a level (0.98) that keeps 4w's brightness. Indoors unchanged: the interiors' down-facing ambient is about
+  0, so a constant level cannot hold both halls measured within 5%. Measured: brightness within 0.1%, per-pixel change at
+  most 2.4-3.6% (p99), the march 0.11-0.13 ms slower outdoors.
+- **5c3. Torches occluded by geometry.** Lights with a shadow map are already shadowed per cell (4l). For the nearest
+  lights without one, a short ray over the beds from each cell's light point toward the light: a closed cell, a floor or
+  rock over the ray, or a ceiling under it takes the light, softened.
+- **5c4. Thicker fog at wall feet and corners.** Cold air pools there: the flow treats a cell beside a wall as lower by
+  a share of Ground Thickness times how sheltered it is (walls round it within 5 cells, 1 in an inner corner, 0 on any
+  top). The fog only moves (conserved); rock, water and tops never gain.
+
 ### 4m. Wisps fade out within the fog's reach (added 2026-11-24, march review)
 
 **Why:** wisps fade out from the fog's top to twice its top, which with full billow and lift is 3.6 times the depth; the
