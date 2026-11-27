@@ -1374,6 +1374,22 @@ with the cheaper noise off, draws as before.
 - Option A (Landscape Depth gone) studied, not built: only item 20, a LOD height map, or a Distant Fog off setting removes
   it (steps-5f-plan section 4).
 
+### 5g. Cold start: fog at once on arrival, grown from the ground (added 2026-11-27)
+
+Plan and checks: `C:/dev/cs-deploy/tools/fog-issues/steps-5g-plan.md`; source: tools/fog-issues/cold-start-study.md, items 1-7.
+
+- **5g1. Seed new ground with the settled field.** The ground's youth (per slot and land cell) goes into the FogCB; a cell
+  whose ground is new is held at least at `Settled()` for 1 s.
+- **5g2. Fog grows out of new ground.** Thickness x `Grown()` (smoothstep of youth, bilinear across tile centres) in the
+  draw's column, the past-grid fog and TOP 3's settled; thin fog fades in over 0.5-2 u instead of switching on at 0.5.
+- **5g3. Statics nearest first**, and the cached set read from the folder listing at EnterWorldspace.
+- **5g4. At most 8 build jobs waiting** (inputs copied just before they are needed).
+- **5g5. Four build workers** (half the cores, at most 4), below-normal priority.
+- **5g6. 16 tile uploads a frame** in the 3 s after a load (4 after).
+- **5g7. Compressed cache** (lossless, 13x), stale-version folders removed, the cache kept under 256 MiB (least recently
+  used first); `CACHE_VERSION` 25.
+- Open (not in this round): fog forms on cold tiles before their statics are read; the land map is not cleared on load.
+
 ### 4m. Wisps fade out within the fog's reach (added 2026-11-24, march review)
 
 **Why:** wisps fade out from the fog's top to twice its top, which with full billow and lift is 3.6 times the depth; the
