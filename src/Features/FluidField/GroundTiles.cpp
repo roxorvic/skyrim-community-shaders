@@ -69,38 +69,31 @@ namespace FluidFieldSim
 		constexpr float SCAN_RADIUS = (GroundTiles::SLOTS / 2 + 1) * GroundTiles::TILE_UNITS * 1.5f;
 		/** @brief A reference waiting this long for its 3D is dropped (disabled, never loads). */
 		constexpr double PENDING_SECONDS = 10.0;
+	}
 
-		enum class ModelClass
-		{
-			Ignored,
-			Walls,
-			Tree,
-			ByFacing,
-			Terrain,  ///< By facing, ground at any height over the landscape (a ledge's top over the floor under it)
-			Water     ///< 5d3: a water plane (`water\` models, fake creeks): its up-facing faces are ground of the water kind
-		};
+	GroundMeshes::ModelClass GroundMeshes::Classify(const RE::TESObjectREFR& a_ref)
+	{
+		const auto* base = a_ref.GetBaseObject();
+		if (!base || !(base->Is(RE::FormType::Static) || base->Is(RE::FormType::MovableStatic) || base->Is(RE::FormType::Tree) || base->Is(RE::FormType::Activator)))
+			return ModelClass::Ignored;
+		const auto* model = base->As<RE::TESModel>();
+		std::string path = model && model->GetModel() ? model->GetModel() : "";
+		std::transform(path.begin(), path.end(), path.begin(), [](unsigned char a_c) { return static_cast<char>(std::tolower(a_c)); });
+		const auto has = [&](std::string_view a_part) { return path.find(a_part) != std::string::npos; };
+		// 5d3: placed water's models (activators) and fake creeks (effects)
+		if (path.starts_with("water\\") || has("fxcreekflat"))
+			return ModelClass::Water;
+		if (path.empty() || base->Is(RE::FormType::Activator) || std::ranges::any_of(IGNORED, has))
+			return ModelClass::Ignored;
+		if (base->Is(RE::FormType::Tree) || has("\\trees\\"))
+			return ModelClass::Tree;
+		if (std::ranges::any_of(WALLS, has) || std::ranges::any_of(HOLLOWS, has))
+			return ModelClass::Walls;
+		return path.starts_with("landscape\\") ? ModelClass::Terrain : ModelClass::ByFacing;
+	}
 
-		ModelClass Classify(const RE::TESObjectREFR& a_ref)
-		{
-			const auto* base = a_ref.GetBaseObject();
-			if (!base || !(base->Is(RE::FormType::Static) || base->Is(RE::FormType::MovableStatic) || base->Is(RE::FormType::Tree) || base->Is(RE::FormType::Activator)))
-				return ModelClass::Ignored;
-			const auto* model = base->As<RE::TESModel>();
-			std::string path = model && model->GetModel() ? model->GetModel() : "";
-			std::transform(path.begin(), path.end(), path.begin(), [](unsigned char a_c) { return static_cast<char>(std::tolower(a_c)); });
-			const auto has = [&](std::string_view a_part) { return path.find(a_part) != std::string::npos; };
-			// 5d3: placed water's models (activators) and fake creeks (effects)
-			if (path.starts_with("water\\") || has("fxcreekflat"))
-				return ModelClass::Water;
-			if (path.empty() || base->Is(RE::FormType::Activator) || std::ranges::any_of(IGNORED, has))
-				return ModelClass::Ignored;
-			if (base->Is(RE::FormType::Tree) || has("\\trees\\"))
-				return ModelClass::Tree;
-			if (std::ranges::any_of(WALLS, has) || std::ranges::any_of(HOLLOWS, has))
-				return ModelClass::Walls;
-			return path.starts_with("landscape\\") ? ModelClass::Terrain : ModelClass::ByFacing;
-		}
-
+	namespace
+	{
 		/** @brief How far round a reference the fog clears if it is a fire (any form with a fire's model), else 0. */
 		float HeatReach(RE::TESObjectREFR& a_ref)
 		{
@@ -162,6 +155,18 @@ namespace FluidFieldSim
 		waiting.clear();
 		scanCount = 0;
 		scanRadius = 0.0f;
+		inRead.clear();
+		std::scoped_lock lock(readMutex);
+		captures.clear();
+		bucketed.clear();
+		readGeneration++;
+	}
+
+	void GroundMeshes::Stop()
+	{
+		reader.request_stop();
+		if (reader.joinable())
+			reader.join();
 	}
 
 	void GroundMeshes::ChangesSince(uint64_t a_version, std::vector<Rect>& o_rects) const
@@ -185,14 +190,15 @@ namespace FluidFieldSim
 	{
 		if (scanCount <= a_afterScan)
 			return false;
-		// Inside the last scan's reach, and nothing found near it still waiting to be read
+		// Inside the last scan's reach, and nothing found near it still waiting to be read (or bucketed)
 		for (const float x : { a_rect.min[0], a_rect.max[0] })
 			for (const float y : { a_rect.min[1], a_rect.max[1] })
 				if (std::hypot(x - scanCentre[0], y - scanCentre[1]) > scanRadius)
 					return false;
-		return std::ranges::none_of(queue, [&](const Pending& a_pending) {
+		const auto nearby = [&](const auto& a_pending) {
 			return a_pending.x > a_rect.min[0] - PENDING_REACH && a_pending.x < a_rect.max[0] + PENDING_REACH && a_pending.y > a_rect.min[1] - PENDING_REACH && a_pending.y < a_rect.max[1] + PENDING_REACH;
-		});
+		};
+		return std::ranges::none_of(queue, nearby) && std::ranges::none_of(inRead, nearby);
 	}
 
 	void GroundMeshes::Forget(const Rect& a_rect)
@@ -209,6 +215,22 @@ namespace FluidFieldSim
 		auto* player = RE::PlayerCharacter::GetSingleton();
 		if (!tes || !player)
 			return;
+		if (!reader.joinable()) {
+			reader = std::jthread([this](std::stop_token a_stop) { ReadLoop(a_stop); });
+			SetThreadPriority(reader.native_handle(), THREAD_PRIORITY_BELOW_NORMAL);
+		}
+		// 5i: what the read thread bucketed, in capture order
+		{
+			std::scoped_lock lock(readMutex);
+			for (auto& done : bucketed) {
+				for (auto& [key, chunk] : done.chunks)
+					buckets[key].push_back(std::move(chunk));
+				if (done.bounds.min[0] <= done.bounds.max[0])
+					changes.push_back(done.bounds);
+				std::erase_if(inRead, [&](const InRead& a_read) { return a_read.serial == done.serial; });
+			}
+			bucketed.clear();
+		}
 		// Look for new references every so often (and at once after a Clear)
 		if (framesToScan == 0 || framesToScan-- == 0) {
 			framesToScan = SCAN_INTERVAL;
@@ -269,7 +291,7 @@ namespace FluidFieldSim
 			const auto& bound = root->worldBound;
 			const Rect rect{ { bound.center.x - bound.radius, bound.center.y - bound.radius }, { bound.center.x + bound.radius, bound.center.y + bound.radius } };
 			if (!a_skip(rect)) {
-				Read(*ref.get(), a_landscape);
+				Capture(*ref.get(), a_landscape);
 				referencesRead++;
 			}
 		}
@@ -280,16 +302,13 @@ namespace FluidFieldSim
 		}
 	}
 
-	void GroundMeshes::Read(RE::TESObjectREFR& a_ref, const LandscapeCache& a_landscape)
+	void GroundMeshes::Capture(RE::TESObjectREFR& a_ref, const LandscapeCache& a_landscape)
 	{
 		const ModelClass modelClass = Classify(a_ref);
 		auto* root = a_ref.Get3D();
 		if (modelClass == ModelClass::Ignored || !root)
 			return;
-		Rect bounds{ { FLT_MAX, FLT_MAX }, { -FLT_MAX, -FLT_MAX } };
-		// 5i5: this reference's triangles per bucket (keys in first-touch order), each handed to the jobs as one shared chunk
-		std::unordered_map<uint64_t, std::vector<Triangle>> perBucket;
-		std::vector<uint64_t> order;
+		Captured captured{ .serial = nextSerial++, .modelClass = modelClass, .x = a_ref.GetPositionX(), .y = a_ref.GetPositionY() };
 		RE::BSVisit::TraverseScenegraphGeometries(root, [&](RE::BSGeometry* a_geometry) {
 			auto* triShape = a_geometry->AsTriShape();
 			auto* renderer = a_geometry->GetGeometryRuntimeData().rendererData;
@@ -314,16 +333,63 @@ namespace FluidFieldSim
 			const uint32_t positionOffset = renderer->vertexDesc.GetAttributeOffset(RE::BSGraphics::Vertex::Attribute::VA_POSITION);
 			if (stride < positionOffset + 12)
 				return RE::BSVisit::BSVisitControl::kContinue;
-			const auto& transform = a_geometry->world;
-			std::vector<RE::NiPoint3> points(counts.vertexCount);
-			for (uint32_t v = 0; v < counts.vertexCount; v++) {
-				float local[3];
-				std::memcpy(local, renderer->rawVertexData + static_cast<std::size_t>(v) * stride + positionOffset, sizeof(local));
-				points[v] = transform * RE::NiPoint3(local[0], local[1], local[2]);
+			Shape& shape = captured.shapes.emplace_back(Shape{ .world = a_geometry->world, .vertices = counts.vertexCount });
+			shape.positions.resize(static_cast<std::size_t>(counts.vertexCount) * 3);
+			for (uint32_t v = 0; v < counts.vertexCount; v++)
+				std::memcpy(&shape.positions[static_cast<std::size_t>(v) * 3], renderer->rawVertexData + static_cast<std::size_t>(v) * stride + positionOffset, 12);
+			shape.indices.assign(renderer->rawIndexData, renderer->rawIndexData + static_cast<std::size_t>(counts.triangleCount) * 3);
+			return RE::BSVisit::BSVisitControl::kContinue;
+		});
+		if (captured.shapes.empty())
+			return;
+		// The triangles' centroids lie in the model's bound: the subset samples as the whole cache does there
+		const auto& bound = root->worldBound;
+		captured.landscape = a_landscape.Subset(bound.center.x - bound.radius, bound.center.y - bound.radius, bound.center.x + bound.radius, bound.center.y + bound.radius);
+		inRead.push_back({ captured.serial, captured.x, captured.y });
+		{
+			std::scoped_lock lock(readMutex);
+			captures.push_back(std::move(captured));
+		}
+		readWake.notify_one();
+	}
+
+	void GroundMeshes::ReadLoop(std::stop_token a_stop)
+	{
+		while (true) {
+			Captured captured;
+			uint64_t generation = 0;
+			{
+				std::unique_lock lock(readMutex);
+				if (!readWake.wait(lock, a_stop, [&] { return !captures.empty(); }))
+					return;
+				captured = std::move(captures.front());
+				captures.pop_front();
+				generation = readGeneration;
 			}
-			for (uint32_t i = 0; i < counts.triangleCount; i++) {
-				const uint16_t* index = renderer->rawIndexData + static_cast<std::size_t>(i) * 3;
-				if (index[0] >= counts.vertexCount || index[1] >= counts.vertexCount || index[2] >= counts.vertexCount)
+			Bucketed done = Bucket(captured);
+			std::scoped_lock lock(readMutex);
+			if (generation == readGeneration)
+				bucketed.push_back(std::move(done));
+		}
+	}
+
+// Value-safe floats: the triangles must not depend on where this is inlined
+#pragma float_control(precise, on, push)
+	GroundMeshes::Bucketed GroundMeshes::Bucket(const Captured& a_captured)
+	{
+		const ModelClass modelClass = a_captured.modelClass;
+		const LandscapeCache& landscape = a_captured.landscape;
+		Rect bounds{ { FLT_MAX, FLT_MAX }, { -FLT_MAX, -FLT_MAX } };
+		// 5i5: this reference's triangles per bucket (keys in first-touch order), each handed to the jobs as one shared chunk
+		std::unordered_map<uint64_t, std::vector<Triangle>> perBucket;
+		std::vector<uint64_t> order;
+		for (const Shape& shape : a_captured.shapes) {
+			std::vector<RE::NiPoint3> points(shape.vertices);
+			for (uint32_t v = 0; v < shape.vertices; v++)
+				points[v] = shape.world * RE::NiPoint3(shape.positions[v * 3], shape.positions[v * 3 + 1], shape.positions[v * 3 + 2]);
+			for (std::size_t i = 0; i + 2 < shape.indices.size(); i += 3) {
+				const uint16_t* index = shape.indices.data() + i;
+				if (index[0] >= shape.vertices || index[1] >= shape.vertices || index[2] >= shape.vertices)
 					continue;
 				Triangle triangle{ .rock = modelClass == ModelClass::Walls || modelClass == ModelClass::Tree, .terrain = modelClass == ModelClass::Terrain };
 				const RE::NiPoint3* corners[3] = { &points[index[0]], &points[index[1]], &points[index[2]] };
@@ -341,7 +407,7 @@ namespace FluidFieldSim
 				const float cx = (triangle.a[0] + triangle.b[0] + triangle.c[0]) / 3.0f, cy = (triangle.a[1] + triangle.b[1] + triangle.c[1]) / 3.0f;
 				const float cz = std::min({ triangle.a[2], triangle.b[2], triangle.c[2] });
 				float landHeight = 0.0f;
-				const bool overLand = a_landscape.SampleHeight(cx, cy, landHeight);
+				const bool overLand = landscape.SampleHeight(cx, cy, landHeight);
 				if (modelClass == ModelClass::Water) {
 					// 5d3: only its surface
 					if (facing < GROUND_FACING)
@@ -384,13 +450,13 @@ namespace FluidFieldSim
 						chunk.push_back(triangle);
 					}
 			}
-			return RE::BSVisit::BSVisitControl::kContinue;
-		});
+		}
+		Bucketed result{ .serial = a_captured.serial, .bounds = bounds };
 		for (const uint64_t key : order)
-			buckets[key].push_back(std::make_shared<const std::vector<Triangle>>(std::move(perBucket[key])));
-		if (bounds.min[0] <= bounds.max[0])
-			changes.push_back(bounds);
+			result.chunks.emplace_back(key, std::make_shared<const std::vector<Triangle>>(std::move(perBucket[key])));
+		return result;
 	}
+#pragma float_control(pop)
 
 	GroundTiles::~GroundTiles()
 	{
@@ -424,6 +490,7 @@ namespace FluidFieldSim
 		for (auto& thread : workers)
 			thread.request_stop();
 		workers.clear();  // joins them
+		meshes.Stop();
 		if (trimmer.joinable())
 			trimmer.join();
 		texture = nullptr;

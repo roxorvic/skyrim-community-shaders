@@ -53,6 +53,8 @@ namespace FluidFieldSim
 		 */
 		void Update(const LandscapeCache& a_landscape, float a_centreX, float a_centreY, float a_radius, double a_budgetMs, const std::function<bool(const Rect&)>& a_skip);
 		void Clear();
+		/** @brief 5i: stops and joins the read thread. */
+		void Stop();
 
 		/** @brief Appends the chunks of every bucket touching the rectangle, in bucket then reading order (a triangle may come more than once). */
 		void Copy(const float a_min[2], const float a_max[2], std::vector<Chunk>& o_chunks) const;
@@ -63,8 +65,8 @@ namespace FluidFieldSim
 
 		/** @brief Scans done since the last Clear; a rectangle is settled once a later scan covered it and nothing is left to read there. */
 		uint32_t GetScanCount() const { return scanCount; }
-		/** @brief TEMP 5g8: references still to read, and read since the last Clear. */
-		std::size_t GetPending() const { return queue.size(); }
+		/** @brief TEMP 5g8: references still to read (5i: or captured, not yet bucketed), and read since the last Clear. */
+		std::size_t GetPending() const { return queue.size() + inRead.size(); }
 		uint32_t GetReferencesRead() const { return referencesRead; }
 		/** @brief Fires round the player at the last scan. */
 		const std::vector<HeatSource>& GetHeat() const { return heat; }
@@ -86,10 +88,52 @@ namespace FluidFieldSim
 			RE::ObjectRefHandle handle;
 			float x, y;
 		};
+		enum class ModelClass
+		{
+			Ignored,
+			Walls,
+			Tree,
+			ByFacing,
+			Terrain,  ///< By facing, ground at any height over the landscape (a ledge's top over the floor under it)
+			Water     ///< 5d3: a water plane (`water\` models, fake creeks): its up-facing faces are ground of the water kind
+		};
+		/** @brief 5i: a drawn shape's raw positions (local), index triples and world transform, copied on the main thread. */
+		struct Shape
+		{
+			std::vector<float> positions;
+			std::vector<uint16_t> indices;
+			RE::NiTransform world;
+			uint32_t vertices;
+		};
+		/** @brief 5i: one reference's shapes and the landscape under it, for the read thread. */
+		struct Captured
+		{
+			uint64_t serial = 0;
+			ModelClass modelClass = ModelClass::Ignored;
+			LandscapeCache landscape;
+			std::vector<Shape> shapes;
+			float x = 0.0f, y = 0.0f;
+		};
+		/** @brief 5i: a captured reference's triangles per bucket and its bounds. */
+		struct Bucketed
+		{
+			uint64_t serial;
+			std::vector<std::pair<uint64_t, Chunk>> chunks;
+			Rect bounds;
+		};
+		struct InRead
+		{
+			uint64_t serial;
+			float x, y;
+		};
 
 		static uint64_t Key(int32_t a_x, int32_t a_y) { return (static_cast<uint64_t>(static_cast<uint32_t>(a_x)) << 32) | static_cast<uint32_t>(a_y); }
-		/** @brief Reads one reference's triangles into the buckets. */
-		void Read(RE::TESObjectREFR& a_ref, const LandscapeCache& a_landscape);
+		static ModelClass Classify(const RE::TESObjectREFR& a_ref);
+		/** @brief Main thread: copies one reference's drawn shapes for the read thread. */
+		void Capture(RE::TESObjectREFR& a_ref, const LandscapeCache& a_landscape);
+		/** @brief Read thread: classifies and buckets a captured reference's triangles. */
+		static Bucketed Bucket(const Captured& a_captured);
+		void ReadLoop(std::stop_token a_stop);
 
 		std::unordered_map<uint64_t, std::vector<Chunk>> buckets;
 		std::unordered_map<uint32_t, std::pair<float, float>> seen;  ///< Form IDs found, and where (dropped with the buckets)
@@ -103,6 +147,16 @@ namespace FluidFieldSim
 		uint32_t scanCount = 0;
 		uint32_t referencesRead = 0;  // TEMP 5g8
 		float scanCentre[2]{}, scanRadius = 0.0f;
+		std::vector<InRead> inRead;  ///< Captured, not yet in the buckets (main thread)
+		uint64_t nextSerial = 0;
+
+		// Shared with the read thread
+		std::mutex readMutex;
+		std::condition_variable_any readWake;
+		std::deque<Captured> captures;
+		std::deque<Bucketed> bucketed;
+		uint64_t readGeneration = 0;  ///< Bumped by Clear; the read thread drops what it bucketed before
+		std::jthread reader;          ///< Last: joined before the members it uses go
 	};
 
 	/**
