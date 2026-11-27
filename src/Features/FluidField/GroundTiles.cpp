@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -188,6 +189,14 @@ namespace FluidFieldSim
 		});
 	}
 
+	void GroundMeshes::Forget(const Rect& a_rect)
+	{
+		std::erase_if(seen, [&](const auto& a_seen) {
+			const auto [x, y] = a_seen.second;
+			return x > a_rect.min[0] - PENDING_REACH && x < a_rect.max[0] + PENDING_REACH && y > a_rect.min[1] - PENDING_REACH && y < a_rect.max[1] + PENDING_REACH;
+		});
+	}
+
 	void GroundMeshes::Update(const LandscapeCache& a_landscape, float a_centreX, float a_centreY, float a_radius, double a_budgetMs, const std::function<bool(const Rect&)>& a_skip)
 	{
 		auto* tes = RE::TES::GetSingleton();
@@ -227,6 +236,8 @@ namespace FluidFieldSim
 				return std::abs(x - a_centreX) > keep || std::abs(y - a_centreY) > keep;
 			});
 			std::erase_if(seen, [&](const auto& a_seen) { return std::abs(a_seen.second.first - a_centreX) > a_radius + BUCKET || std::abs(a_seen.second.second - a_centreY) > a_radius + BUCKET; });
+			// 5g: nearest first, as the builds
+			std::ranges::sort(queue, {}, [&](const Pending& a_pending) { return (a_pending.x - a_centreX) * (a_pending.x - a_centreX) + (a_pending.y - a_centreY) * (a_pending.y - a_centreY); });
 		}
 		const auto start = std::chrono::steady_clock::now();
 		const auto deadline = start + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double, std::milli>(a_budgetMs));
@@ -480,6 +491,16 @@ namespace FluidFieldSim
 			std::scoped_lock lock(mutex);
 			workerCacheDir = Util::PathHelpers::GetCommunityShaderPath() / "FogGround" / a_name / std::format("{:016x}", LoadOrderHash());
 		}
+		// 5g: the tiles cached on disk, so their references are not read before the cache's copies arrive
+		std::error_code error;
+		for (auto it = std::filesystem::directory_iterator(workerCacheDir, error); !error && it != std::filesystem::directory_iterator(); it.increment(error)) {
+			const std::string stem = it->path().stem().string();  // x.y of x.y.bin
+			const auto dot = stem.find('.', 1);
+			int32_t x = 0, y = 0;
+			if (it->path().extension() == ".bin" && dot != std::string::npos && std::from_chars(stem.data(), stem.data() + dot, x).ptr == stem.data() + dot &&
+				std::from_chars(stem.data() + dot + 1, stem.data() + stem.size(), y).ptr == stem.data() + stem.size())
+				cached.insert(Key(x, y));
+		}
 	}
 
 	void GroundTiles::Update(ID3D11Device* a_device, ID3D11DeviceContext* a_context, const LandscapeCache& a_landscape, const WaterSurfaces& a_water, float a_playerX, float a_playerY, float a_deltaTime)
@@ -619,6 +640,11 @@ namespace FluidFieldSim
 			slot->inFlight = false;
 			if (result.miss) {
 				slot->missed = true;
+				// 5g: listed as cached but would not load: its references were skipped, so read them before it may settle
+				if (cached.erase(Key(result.x, result.y))) {
+					meshes.Forget({ { result.x * TILE_UNITS, result.y * TILE_UNITS }, { (result.x + 1) * TILE_UNITS, (result.y + 1) * TILE_UNITS } });
+					slot->landScan = UINT32_MAX;
+				}
 				continue;
 			}
 			const auto originX = static_cast<UINT>((result.x & (SLOTS - 1)) * TILE_TEXELS), originY = static_cast<UINT>((result.y & (SLOTS - 1)) * TILE_TEXELS);

@@ -64,6 +64,8 @@ namespace FluidFieldSim
 		/** @brief Fires round the player at the last scan. */
 		const std::vector<HeatSource>& GetHeat() const { return heat; }
 		bool Settled(const Rect& a_rect, uint32_t a_afterScan) const;
+		/** @brief 5g: forgets the references found round a rectangle, so the next scan reads them again. */
+		void Forget(const Rect& a_rect);
 
 	private:
 		static constexpr float BUCKET = 512.0f;
