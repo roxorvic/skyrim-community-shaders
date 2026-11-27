@@ -186,8 +186,18 @@ static const float SUN_SELF_SHADING = 1.1;
 static const float LOWEST_SUN = 0.35;
 /** First step length from each end of a ray, world units: finer than the layer is thick. */
 static const float FIRST_STEP = 4.0;
-/** A ray takes a step per this much of its band, world units, up to StepCount (2a: short rays cost less). */
+/** A ray takes a step per this much of its band, world units, up to StepCount (2a: short rays cost less). 5f5: the
+ * reduced marches take 1.5 (checkerboard) or 2 (quarter) times the steps. */
+#if MARCH_SPLIT == 2
+static const float STEP_SPAN = 11.0;
+#	define MARCH_STEPS(n) ((n) * 3u / 2u)
+#elif MARCH_SPLIT == 4
+static const float STEP_SPAN = 8.0;
+#	define MARCH_STEPS(n) ((n) * 2u)
+#else
 static const float STEP_SPAN = 16.0;
+#	define MARCH_STEPS(n) (n)
+#endif
 /** Ground texels more than this apart in height are two levels (a ledge's top and its foot): never blended. */
 static const float LEVEL_STEP = 24.0;
 /** Cells along the grid's edge over which the simulated fog hands over to the settled fog past it. */
@@ -989,7 +999,7 @@ float4 FogOverRay(float depth, float2 uv, float2 pixel, out float o_fogDistance)
 	// At least 2 a half: StepGrowth needs 2
 	// 4y2: twice the steps where last frame's fog was partial (its top and edges): there one sample a clump speckles
 	const float lastClear = HasHistory != 0 ? FogHistory[uint2(pixel)].a : 1.0;
-	const uint stepCap = max(StepCount / 2, 2u) * (lastClear > 0.1 && lastClear < 0.95 ? 2u : 1u);
+	const uint stepCap = MARCH_STEPS(max(StepCount / 2, 2u)) * (lastClear > 0.1 && lastClear < 0.95 ? 2u : 1u);
 	const uint count = clamp(uint(ceil(0.5 * span / STEP_SPAN)), 2u, stepCap);
 	// Both halves are as long and take as many steps: one growth for both (20 bisection steps)
 	const float firstStep = min(FIRST_STEP, (middle - rayStart) / count);
@@ -1010,6 +1020,15 @@ float SurfaceDistance(float depth, float2 uv)
 	float4 positionCS = mul(FrameBuffer::CameraViewProjInverse, float4(2 * float2(uv.x, -uv.y + 1) - 1, depth, 1));
 	return depth >= 1.0 ? FarDistance : min(length(positionCS.xyz / positionCS.w), FarDistance);
 }
+
+#if MARCH_SPLIT == 4
+/** 5f5: the quarter of the half-resolution texels marched this frame, in turn: its offset in each 2 x 2. */
+uint2 QuarterOffset()
+{
+	const uint k = SharedData::FrameCount & 3;
+	return uint2(k == 1 || k == 2 ? 1 : 0, k == 1 || k == 3 ? 1 : 0);
+}
+#endif
 
 #if defined(TOP)
 // The fog top map, for the rays' bounds. TOP 0: each texel's highest fog top: the simulated fog over its cells' beds, and
@@ -1528,6 +1547,7 @@ RWTexture2D<float> FogOutDistance : register(u1);
 /** This frame's weight when last frame's is valid (about the last 6 frames count). */
 static const float BLEND_NEW = 0.15;
 
+#	if !defined(MARCH_SPLIT)
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
 	const uint2 size = uint2(SharedData::BufferDim.xy);
 	const uint2 halfSize = (size + 1) / 2;
@@ -1576,6 +1596,199 @@ static const float BLEND_NEW = 0.15;
 	}
 	FogOut[id.xy] = result;
 }
+#	else
+/** Where the fog this texel shows was on screen last frame, in the history's texture; false off screen or across a depth
+ * edge (another surface was there). */
+bool HistoryPlace(uint2 texel, uint2 halfSize, float2 distances, out float2 o_place)
+{
+	o_place = 0.0;
+	const float distance = distances.x;
+	// The fog this texel shows, camera-relative, and where it was on screen last frame
+	float2 uv = (float2(texel * 2) + 1.0) * SharedData::BufferDim.zw * FrameBuffer::DynamicResolutionParams2.xy;
+	const float4 farPoint = mul(FrameBuffer::CameraViewProjInverse, float4(2 * float2(uv.x, -uv.y + 1) - 1, 1.0, 1));
+	const float3 direction = normalize(farPoint.xyz / farPoint.w);
+	const float3 moved = FrameBuffer::CameraPosAdjust.xyz - FrameBuffer::CameraPreviousPosAdjust.xyz;
+	const float4 previousClip = mul(FrameBuffer::CameraPreviousViewProjUnjittered, float4(direction * distances.y + moved, 1.0));
+	const float2 historyUV = previousClip.xy / previousClip.w * float2(0.5, -0.5) + 0.5;
+	if (previousClip.w > 0.0 && all(historyUV > 0.0) && all(historyUV < 1.0)) {
+		// 4p: in the history's texture, the part of it dynamic resolution rendered last frame
+		o_place = FrameBuffer::GetPreviousDynamicResolutionAdjustedScreenPosition(historyUV);
+		const int2 historyTexel = clamp(int2(o_place * float2(halfSize)), 0, int2(halfSize) - 1);
+		const float historyDistance = FogHistoryDistance[historyTexel];
+		// Not across a depth edge: by the surface's own distance
+		return abs(historyDistance - length(direction * distance + moved)) < 0.05 * max(distance, 1.0) + 16.0;
+	}
+	return false;
+}
+
+/** 4p: last frame's fog between its texels (the nearest one moved the history in whole texels under a slow camera), 4y1:
+ * inside the 3 x 3's box, within one standard deviation of its mean (the noise widens the box, so it alone lets the lag
+ * through). */
+float4 ClampedHistory(float2 place, float4 lo, float4 hi, float4 m1, float4 m2)
+{
+	const float4 mean = m1 / 9.0;
+	const float4 sigma = sqrt(max(m2 / 9.0 - mean * mean, 0.0));
+	return clamp(FogHistory.SampleLevel(LinearSampler, place, 0), max(lo, mean - sigma), min(hi, mean + sigma));
+}
+
+// 5f5: the march took a checkerboard (MARCH_SPLIT 2) or a quarter (4) of the texels this frame. Each group loads its 8 x 8
+// texels and an apron into group-shared memory, rebuilds the texels not marched (and those a texel round) from the marched
+// ones near them, weighed by distance on screen and by how near their surfaces lie (as the composite weighs its blur), then
+// blends with the history as the full march does, its box over the rebuilt texels; a marched texel weighs more, a rebuilt
+// one less, so over their turns each counts about as much as the full march's
+RWTexture2D<float2> FogOutHalfDistance : register(u2);  // This frame's distances, the rebuilt texels' too (the haze composite's)
+
+#		if MARCH_SPLIT == 4
+#			define REBUILD_REACH 2
+#			define MARCH_NEIGHBOURS 9
+#		else
+#			define REBUILD_REACH 1
+#			define MARCH_NEIGHBOURS 4
+static const int2 BESIDE[4] = { int2(0, -1), int2(-1, 0), int2(1, 0), int2(0, 1) };  // The checkerboard's marched four
+#		endif
+#		define APRON (REBUILD_REACH + 1)
+#		define TILE (8 + 2 * APRON)
+#		define CORE 10  // The group's texels and one round them: the box's
+static const float MARCHED_WEIGHT = MARCH_SPLIT == 4 ? 0.4 : 0.3;
+static const float REBUILT_WEIGHT = 0.05;
+/** As the composite's EDGE_TOLERANCE: a relative surface distance over which a texel stops counting. */
+static const float REBUILD_TOLERANCE = 0.05;
+groupshared float4 tileFog[TILE * TILE];
+groupshared float2 tileDistance[TILE * TILE];
+groupshared float4 coreFog[CORE * CORE];
+groupshared float2 coreDistance[CORE * CORE];
+
+/** Whether the march took this texel this frame (GroundFogCS main's pattern). */
+bool Marched(uint2 texel)
+{
+#		if MARCH_SPLIT == 2
+	return ((texel.x + texel.y + SharedData::FrameCount) & 1) == 0;
+#		else
+	return all((texel & 1) == QuarterOffset());
+#		endif
+}
+
+/** The distance to a texel's surface as the march takes it: the nearest of its four pixels'. */
+float HalfSurfaceDistance(uint2 texel, uint2 size)
+{
+	uint2 pixel = min(texel * 2, size - 1);
+	float depth = DepthTexture[pixel];
+	[unroll] for (uint k = 1; k < 4; k++)
+	{
+		const uint2 other = min(texel * 2 + uint2(k & 1, k >> 1), size - 1);
+		const float otherDepth = DepthTexture[other];
+		if (otherDepth < depth) {
+			depth = otherDepth;
+			pixel = other;
+		}
+	}
+	float2 uv = float2(pixel + 0.5) * SharedData::BufferDim.zw;
+	uv *= FrameBuffer::DynamicResolutionParams2.xy;
+	return SurfaceDistance(depth, uv);
+}
+
+[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
+	const uint2 size = uint2(SharedData::BufferDim.xy);
+	const uint2 halfSize = (size + 1) / 2;
+	const int2 origin = int2(group.xy * 8) - APRON;
+	const int2 last = int2(halfSize) - 1;
+	// The marched texels' fog and distances; the others' own surface distance where they are rebuilt
+	for (uint i = index; i < uint(TILE * TILE); i += 64) {
+		const int2 local = int2(i % TILE, i / TILE);
+		const uint2 texel = uint2(clamp(origin + local, 0, last));
+		[branch] if (Marched(texel))
+		{
+			tileFog[i] = FogNow[texel];
+			tileDistance[i] = FogNowDistance[texel];
+		}
+		else
+		{
+			tileFog[i] = 0.0;
+			const bool rebuilt = all(local >= REBUILD_REACH) && all(local < TILE - REBUILD_REACH);
+			float own = 0.0;
+			[branch] if (rebuilt)
+				own = HalfSurfaceDistance(texel, size);
+			tileDistance[i] = float2(own, 0.0);
+		}
+	}
+	GroupMemoryBarrierWithGroupSync();
+	for (uint j = index; j < uint(CORE * CORE); j += 64) {
+		const int2 local = int2(j % CORE, j / CORE) + REBUILD_REACH;
+		const uint at = local.y * TILE + local.x;
+		if (Marched(uint2(clamp(origin + local, 0, last)))) {
+			coreFog[j] = tileFog[at];
+			coreDistance[j] = tileDistance[at];
+			continue;
+		}
+		const float own = tileDistance[at].x;
+		float4 fog = 0.0;
+		float fogDistance = 0.0, weights = 0.0, nearestGap = 1e30, nearestDistance = own;
+		float4 nearest = float4(0.0, 0.0, 0.0, 1.0);
+#		if MARCH_SPLIT == 4
+		// The quarter's marched texels within reach lie on its lattice, from this texel's offset to it
+		const int2 lattice = int2((uint2(clamp(origin + local, 0, last)) - QuarterOffset()) & 1) - REBUILD_REACH;
+#		endif
+		[unroll] for (uint n = 0; n < MARCH_NEIGHBOURS; n++)
+		{
+#		if MARCH_SPLIT == 2
+			const int2 step = BESIDE[n];
+#		else
+			const int2 step = lattice + 2 * int2(n % 3, n / 3);
+			if (any(step > REBUILD_REACH))
+				continue;
+#		endif
+			const int2 other = local + step;
+			// At the screen's edge the clamped texel may not be one
+			if (!Marched(uint2(clamp(origin + other, 0, last))))
+				continue;
+			const uint o = other.y * TILE + other.x;
+			const float gap = abs(tileDistance[o].x - own) / max(own, 1.0);
+			const float w = exp(-float(dot(step, step)) / 1.5) * saturate(1.0 - gap / REBUILD_TOLERANCE);
+			fog += tileFog[o] * w;
+			fogDistance += tileDistance[o].y * w;
+			weights += w;
+			if (gap < nearestGap) {
+				nearestGap = gap;
+				nearest = tileFog[o];
+				nearestDistance = tileDistance[o].y;
+			}
+		}
+		// None on this texel's surface (a thin edge): the nearest in distance
+		coreFog[j] = weights > 1e-3 ? fog / weights : nearest;
+		coreDistance[j] = float2(own, weights > 1e-3 ? fogDistance / weights : nearestDistance);
+	}
+	GroupMemoryBarrierWithGroupSync();
+	if (any(id.xy >= halfSize))
+		return;
+	const int2 c = int2(id.xy - group.xy * 8) + 1;
+	const float4 now = coreFog[c.y * CORE + c.x];
+	const float2 distances = coreDistance[c.y * CORE + c.x];
+	FogOutDistance[id.xy] = distances.x;
+	FogOutHalfDistance[id.xy] = distances;
+	float4 result = now;
+	float2 place;
+	[branch] if (HasHistory != 0)
+	{
+		[branch] if (HistoryPlace(id.xy, halfSize, distances, place))
+		{
+			float4 lo = now, hi = now, m1 = 0.0, m2 = 0.0;
+			[unroll] for (int y = -1; y <= 1; y++)
+			{
+				[unroll] for (int x = -1; x <= 1; x++)
+				{
+					const float4 n = coreFog[(c.y + y) * CORE + c.x + x];
+					lo = min(lo, n);
+					m1 += n;
+					m2 += n * n;
+					hi = max(hi, n);
+				}
+			}
+			result = lerp(ClampedHistory(place, lo, hi, m1, m2), now, Marched(id.xy) ? MARCHED_WEIGHT : REBUILT_WEIGHT);
+		}
+	}
+	FogOut[id.xy] = result;
+}
+#	endif
 #elif !defined(COMPOSITE)
 /** The landscape's surface at a full-resolution pixel (LandscapeDepth), camera-relative. */
 float3 LandscapePoint(uint2 pixel, uint2 size)
@@ -1585,9 +1798,18 @@ float3 LandscapePoint(uint2 pixel, uint2 size)
 	return positionCS.xyz / positionCS.w;
 }
 
-[numthreads(8, 8, 1)] void main(uint3 dispatchID : SV_DispatchThreadID) {
+[numthreads(8, 8, 1)] void main(uint3 threadID : SV_DispatchThreadID) {
 	const uint2 size = uint2(SharedData::BufferDim.xy);
 	const uint2 halfSize = (size + 1) / 2;
+#	if MARCH_SPLIT == 2
+	// 5f5: a checkerboard of the texels a frame, alternating, from half the threads (so whole waves are idle, not every
+	// other ray); the temporal pass rebuilds the rest
+	const uint3 dispatchID = uint3(threadID.x * 2 + ((threadID.y + SharedData::FrameCount) & 1), threadID.y, 0);
+#	elif MARCH_SPLIT == 4
+	const uint3 dispatchID = uint3(threadID.xy * 2 + QuarterOffset(), 0);
+#	else
+	const uint3 dispatchID = threadID;
+#	endif
 	if (any(dispatchID.xy >= halfSize))
 		return;
 

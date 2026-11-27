@@ -50,6 +50,7 @@ struct FluidFieldGroundFog : Feature
 		bool SimSplit = true;           ///< 5f2: the stir and the flow on alternate frames (at 57 fps and over)
 		bool CellsSplit = true;         ///< 5f3: TOP 3 every other band of rows of cells a frame
 		bool NoiseOneFetch = false;     ///< 5f4: both noise octaves in one texture, two fetches a sample
+		uint MarchResolution = 0;       ///< 5f5: the rays marched a frame: 0 all, 1 a checkerboard, 2 a quarter (rebuilt)
 		// Indoors (dungeons), their own tuning; GroundFogPlaces.json's per-kind multipliers apply on top
 		float InteriorFogDensity = 0.04f;
 		float InteriorGroundThickness = 13.0f;
@@ -235,13 +236,16 @@ private:
 	winrt::com_ptr<ID3D11SamplerState> linearSampler;
 	/** @brief Tiling noise for the fog (GroundFogCS), built once, kept in memory, and its wrapping sampler. */
 	std::array<winrt::com_ptr<ID3D11ShaderResourceView>, 4> noiseSRVs;  ///< Detail and clumps (3D), banks (2D), 5f4: both (3D)
-	/** @brief 5f4: the march with the noise in one fetch, compiled on first use. */
-	winrt::com_ptr<ID3D11ComputeShader> groundFogNoiseCS;
+	/** @brief 5f4, 5f5: the march by resolution (x 2) and noise (+ 1), compiled on first use (0 is groundFogCS); the
+	 * temporal pass for the checkerboard and the quarter, which rebuilds the rays not marched. */
+	std::array<winrt::com_ptr<ID3D11ComputeShader>, 6> marchCS;
+	std::array<winrt::com_ptr<ID3D11ComputeShader>, 2> temporalSplitCS;
 	winrt::com_ptr<ID3D11SamplerState> wrapSampler;
 	winrt::com_ptr<ID3D11SamplerState> shadowSampler;  ///< Comparison, for the game's sun shadow cascades (4d)
 	bool EnsureNoise();
 	std::unique_ptr<Texture2D> fogHalf;          ///< In-scattered light (rgb) and transmittance (a), half resolution
 	std::unique_ptr<Texture2D> fogHalfDistance;  ///< Distance to each half-resolution texel's surface, and to its fog (4p)
+	std::unique_ptr<Texture2D> fogHalfRebuilt;   ///< 5f5: as fogHalfDistance, the rebuilt texels' too (for the haze)
 	/** @brief 4a/4b: the half-resolution fog blended over frames (GroundFogCS TEMPORAL), ping-ponged, so the march's
 	 * jitter averages out while the camera moves too (the game's TAA cannot resolve it then: stripes). */
 	std::array<std::unique_ptr<Texture2D>, 2> fogHistory, fogHistoryDistance;

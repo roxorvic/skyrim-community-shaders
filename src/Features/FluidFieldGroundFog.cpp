@@ -42,6 +42,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	SimSplit,
 	CellsSplit,
 	NoiseOneFetch,
+	MarchResolution,
 	InteriorFogDensity,
 	InteriorGroundThickness,
 	InteriorPoolDepth,
@@ -113,6 +114,11 @@ void FluidFieldGroundFog::DrawSettings()
 	ImGui::Checkbox(T(TKEY("cells_split"), "Cells Over Two Frames"), &settings.CellsSplit);
 	Tooltip(T(TKEY("cells_split_tooltip"), "The fog's cells (their depth and light for the draw) are updated in every other band of rows a frame: about 0.03 ms less a frame. Half of them are a frame older."));
 	ImGui::Checkbox(T(TKEY("noise_one_fetch"), "Cheaper Noise"), &settings.NoiseOneFetch);
+	const char* const resolutions[] = { T(TKEY("march_full"), "Full"), T(TKEY("march_checkerboard"), "Checkerboard"), T(TKEY("march_quarter"), "Quarter") };
+	int resolution = static_cast<int>(std::min(settings.MarchResolution, 2u));
+	if (ImGui::Combo(T(TKEY("march_resolution"), "March Resolution"), &resolution, resolutions, IM_ARRAYSIZE(resolutions)))
+		settings.MarchResolution = static_cast<uint>(resolution);
+	Tooltip(T(TKEY("march_resolution_tooltip"), "How many of the fog's view rays are marched a frame. Full: all. Checkerboard: half, with 1.5 times the samples each (0.1 to 0.2 ms less). Quarter: a quarter, with twice the samples (0.2 to 0.35 ms less). The others are rebuilt from their neighbours and the last frames: grainier, and it shimmers more."));
 	Tooltip(T(TKEY("noise_one_fetch_tooltip"), "The clump noise from one texture holding both its sizes: half the noise reads a sample. The fine detail sits at a slightly different scale, so the clump pattern changes a little."));
 }
 
@@ -171,6 +177,7 @@ void FluidFieldGroundFog::LoadSettings(json& o_json)
 	                                                                        256;
 	settings.DistantReach = clamp(settings.DistantReach, 0.3f, 1.0f, defaults.DistantReach);
 	settings.Samples = std::clamp(settings.Samples, 12u, 64u);
+	settings.MarchResolution = std::min(settings.MarchResolution, 2u);
 }
 
 void FluidFieldGroundFog::DrawNavmeshOverlay()
@@ -326,7 +333,8 @@ void FluidFieldGroundFog::ClearShaderCache()
 	solver.ReleaseShaders();
 	solverFailed = false;
 	groundFogCS = nullptr;
-	groundFogNoiseCS = nullptr;
+	marchCS = {};
+	temporalSplitCS = {};
 	groundFogCompositeCS = nullptr;
 	groundFogTemporalCS = nullptr;
 	groundDebugCS = nullptr;
@@ -349,7 +357,8 @@ void FluidFieldGroundFog::Release()
 	cellSize = 0.0f;
 	fogReady = false;
 	groundFogCS = nullptr;
-	groundFogNoiseCS = nullptr;
+	marchCS = {};
+	temporalSplitCS = {};
 	groundFogCompositeCS = nullptr;
 	groundDebugCS = nullptr;
 	groundFogCB = nullptr;
@@ -360,6 +369,7 @@ void FluidFieldGroundFog::Release()
 	shadowSampler = nullptr;
 	fogHalf.reset();
 	fogHalfDistance.reset();
+	fogHalfRebuilt.reset();
 	fogHistory = {};
 	fogHistoryDistance = {};
 	historyValid = false;
@@ -938,6 +948,28 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 		}
 	}
 
+	// 5f4, 5f5: the march for the noise and resolution set, and the temporal pass that rebuilds a reduced one, compiled when
+	// first asked for
+	const uint32_t resolution = std::min(settings.MarchResolution, 2u);
+	const uint32_t variant = resolution * 2 + (settings.NoiseOneFetch ? 1 : 0);
+	if (variant != 0 && !marchCS[variant]) {
+		std::vector<std::pair<const char*, const char*>> defines;
+		if (resolution != 0)
+			defines.emplace_back("MARCH_SPLIT", resolution == 1 ? "2" : "4");
+		if (settings.NoiseOneFetch)
+			defines.emplace_back("NOISE_ONE_FETCH", "");
+		marchCS[variant].attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\FluidField\\GroundFogCS.hlsl", defines, "cs_5_0")));
+	}
+	if (resolution != 0 && !temporalSplitCS[resolution - 1])
+		temporalSplitCS[resolution - 1].attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\FluidField\\GroundFogCS.hlsl", { { "TEMPORAL", "" }, { "MARCH_SPLIT", resolution == 1 ? "2" : "4" } }, "cs_5_0")));
+	ID3D11ComputeShader* const marchShader = variant != 0 ? marchCS[variant].get() : groundFogCS.get();
+	ID3D11ComputeShader* const temporalShader = resolution != 0 ? temporalSplitCS[resolution - 1].get() : groundFogTemporalCS.get();
+	if (!marchShader || !temporalShader) {
+		logger::error("[Fluid Field] Ground fog march variant failed to compile; the ground fog stays off");
+		drawFailed = true;
+		return;
+	}
+
 	// The lighting CS already has, where those features are in (Volumetric Shadows, Skylighting)
 	auto& volumetricShadows = globals::features::volumetricShadows;
 	auto& skylighting = globals::features::skylighting;
@@ -1036,7 +1068,7 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 	D3D11_TEXTURE2D_DESC mainDesc{};
 	a_mainTexture->GetDesc(&mainDesc);
 	const uint32_t halfWidth = (mainDesc.Width + 1) / 2, halfHeight = (mainDesc.Height + 1) / 2;
-	if (!fogHalf || fogHalf->desc.Width != halfWidth || fogHalf->desc.Height != halfHeight) {
+	if (!fogHalf || fogHalf->desc.Width != halfWidth || fogHalf->desc.Height != halfHeight || (resolution != 0 && !fogHalfRebuilt)) {
 		const auto create = [&](DXGI_FORMAT a_format, const char* a_name) {
 			D3D11_TEXTURE2D_DESC desc{ .Width = halfWidth, .Height = halfHeight, .MipLevels = 1, .ArraySize = 1, .Format = a_format, .SampleDesc = { 1, 0 }, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, .CPUAccessFlags = 0, .MiscFlags = 0 };
 			auto texture = std::make_unique<Texture2D>(desc, a_name);
@@ -1051,6 +1083,8 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 			history = create(DXGI_FORMAT_R16G16B16A16_FLOAT, "FluidField::GroundFogHistory");
 		for (auto& history : fogHistoryDistance)
 			history = create(DXGI_FORMAT_R32_FLOAT, "FluidField::GroundFogHistoryDistance");
+		if (resolution != 0)
+			fogHalfRebuilt = create(DXGI_FORMAT_R32G32_FLOAT, "FluidField::GroundFogHalfRebuiltDistance");
 		historyValid = false;
 		constants.hasHistory = 0;
 		if (!Upload(context, groundFogCB, constants))
@@ -1153,14 +1187,13 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 	// 4y2: last frame's fog tells the march where to take more steps
 	ID3D11ShaderResourceView* lastFogSRV = fogHistory[historyIndex]->srv.get();
 	context->CSSetShaderResources(24, 1, &lastFogSRV);
-	// 5f4: the cheaper noise's march, compiled when first asked for
-	if (settings.NoiseOneFetch && !groundFogNoiseCS)
-		groundFogNoiseCS.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\FluidField\\GroundFogCS.hlsl", { { "NOISE_ONE_FETCH", "" } }, "cs_5_0")));
-	context->CSSetShader(settings.NoiseOneFetch && groundFogNoiseCS ? groundFogNoiseCS.get() : groundFogCS.get(), nullptr, 0);
+	context->CSSetShader(marchShader, nullptr, 0);
 	const auto dispatch = Util::GetScreenDispatchCount(true);
-	context->Dispatch((dispatch.x + 1) / 2, (dispatch.y + 1) / 2, 1);
+	// 5f5: a checkerboard from half the threads across, a quarter from half each way
+	const uint32_t marchX = (dispatch.x + 1) / 2, marchY = (dispatch.y + 1) / 2;
+	context->Dispatch(resolution != 0 ? (marchX + 1) / 2 : marchX, resolution == 2 ? (marchY + 1) / 2 : marchY, 1);
 
-	ID3D11UnorderedAccessView* nullUAVs[2]{};
+	ID3D11UnorderedAccessView* nullUAVs[3]{};
 	context->CSSetUnorderedAccessViews(0, 2, nullUAVs, nullptr);
 	// 4a/4b: blended over frames into this frame's history, which the composite lays over the scene
 	const uint32_t previous = historyIndex, current = historyIndex ^ 1;
@@ -1168,11 +1201,11 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 	context->CSSetShaderResources(8, 2, nowSRVs);
 	ID3D11ShaderResourceView* historySRVs[] = { fogHistory[previous]->srv.get(), fogHistoryDistance[previous]->srv.get() };
 	context->CSSetShaderResources(24, 2, historySRVs);
-	ID3D11UnorderedAccessView* historyUAVs[] = { fogHistory[current]->uav.get(), fogHistoryDistance[current]->uav.get() };
-	context->CSSetUnorderedAccessViews(0, 2, historyUAVs, nullptr);
-	context->CSSetShader(groundFogTemporalCS.get(), nullptr, 0);
+	ID3D11UnorderedAccessView* historyUAVs[] = { fogHistory[current]->uav.get(), fogHistoryDistance[current]->uav.get(), resolution != 0 ? fogHalfRebuilt->uav.get() : nullptr };
+	context->CSSetUnorderedAccessViews(0, 3, historyUAVs, nullptr);
+	context->CSSetShader(temporalShader, nullptr, 0);
 	context->Dispatch((dispatch.x + 1) / 2, (dispatch.y + 1) / 2, 1);
-	context->CSSetUnorderedAccessViews(0, 2, nullUAVs, nullptr);
+	context->CSSetUnorderedAccessViews(0, 3, nullUAVs, nullptr);
 	ID3D11ShaderResourceView* noHistory[2]{};
 	context->CSSetShaderResources(24, 2, noHistory);
 	historyIndex = current;
@@ -1195,7 +1228,7 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 		context->CSSetShaderResources(61, 4, luts);
 		ID3D11ShaderResourceView* clouds[] = { sky.texVolFilteredTr ? sky.texVolFilteredTr->srv.get() : nullptr, sky.texVolFilteredLum ? sky.texVolFilteredLum->srv.get() : nullptr, sky.texShadowVolume ? sky.texShadowVolume->srv.get() : nullptr, sky.texLightningChannels ? sky.texLightningChannels->srv.get() : nullptr };
 		context->CSSetShaderResources(110, 4, clouds);
-		ID3D11ShaderResourceView* hazeDistances[] = { fogHalfDistance->srv.get(), nullptr, sky.texVolFilteredAux ? sky.texVolFilteredAux->srv.get() : nullptr };
+		ID3D11ShaderResourceView* hazeDistances[] = { (resolution != 0 ? fogHalfRebuilt : fogHalfDistance)->srv.get(), nullptr, sky.texVolFilteredAux ? sky.texVolFilteredAux->srv.get() : nullptr };
 		context->CSSetShaderResources(39, 3, hazeDistances);
 		globals::features::viewAtmosphere.Bind(true);
 	}
