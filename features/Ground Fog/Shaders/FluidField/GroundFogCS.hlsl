@@ -65,7 +65,7 @@ Texture2D<float> DepthTexture : register(t0);
 Texture2D<float4> GroundTiles : register(t1);  // x top height, y flags, z lower height, w flags
 Texture2DArray<float4> Column : register(t2);  // Per level: x depth, yz velocity, w churn; toroidal
 Texture2D<float> GroundMax : register(t3);     // Per resident tile, its highest top per TOP_TEXEL (GroundTiles::GetMaxSRV)
-Texture2DArray<float4> Bed : register(t4);     // Per level: x height, z kind (2 closed), w ceiling (5a5)
+Texture2DArray<float4> Bed : register(t4);     // Per level: x height, z kind (2 closed), w ceiling + its share / 2 (5d1)
 Texture2D<uint> ContactLow : register(t5);     // Lowest and highest point of what stands over each texel (FogContactCS)
 Texture2D<uint> ContactHigh : register(t6);
 Texture3D<float> Noise : register(t7);               // Tiling Worley fbm from 8 cells a side: detail, the erosion octave (4k)
@@ -1429,8 +1429,10 @@ float CellLightPacked(uint3 texel, int2 cell, float3 lightPoint, float floorHeig
 			}
 		}
 		const float4 smoothedColumn = smoothWeights > 0.0 ? smoothed / smoothWeights : column;
-		// 5a5: drawn no deeper than its fog's highest reach stays under the level's ceiling (a table, a low overhang)
-		const float depth = min(smoothedColumn.x, max(bed.w - CEILING_MARGIN - drawFloor.x, 0.0) / FLUFF_REACH);
+		// 5a5: drawn no deeper than its fog's highest reach stays under the level's ceiling (a table, a low overhang); 5d1: by
+		// the share of its floors under it (Bed.w: floor(ceiling) + share / 2), so no single texel caps the cell
+		const float capped = 2.0 * frac(bed.w);
+		const float depth = lerp(smoothedColumn.x, min(smoothedColumn.x, max(floor(bed.w) - CEILING_MARGIN - drawFloor.x, 0.0) / FLUFF_REACH), capped);
 		DrawAOut[texel] = float4(open ? drawFloor.x : -1.0e7, depth, smoothedColumn.yz);
 		const float3 lightPoint = float3(centre, bed.x + 0.5 * depth);
 		DrawBOut[texel] = float4(smoothedColumn.w, drawFloor.y, settled, CellLightPacked(texel, cell, lightPoint, drawFloor.x, open && depth > 0.5, viewReach));

@@ -10,7 +10,7 @@
 
 Texture2D<float4> GroundTiles : register(t0);  // x top height, y flags, z lower height, w flags
 Texture2D<float2> LandMap : register(t1);
-RWTexture2DArray<float4> Bed : register(u0);        // Per level: x height, y fog source share, z kind, w ceiling (5a5)
+RWTexture2DArray<float4> Bed : register(u0);        // Per level: x height, y fog source share, z kind, w ceiling (5a5, 5d1)
 RWTexture2DArray<float2> DrawFloor : register(u1);  // Per level, for the draw: x the mean floor, y the share that carries fog
 
 /** DrawFloor where a level has no floor. */
@@ -23,13 +23,14 @@ bool TileValid(int2 texel)
 	return all(tile >= TileMin) && all(tile < TileMin + TILE_SLOTS) && slot.z != 0 && all(slot.xy == tile);
 }
 
-/** A level's bed from its floors' summary: the highest, its flags, how many fog may form on and how many are water; 5a5:
- * the lowest ceiling over its floors (1e30 where nothing is over them). */
-float4 MakeBed(float height, uint flags, float count, float forming, float water, float ceiling)
+/** A level's bed from its floors' summary: the highest, its flags, how many fog may form on and how many are water; 5d1:
+ * its ceiling from the ceilings that count (their sum and number): floor(their mean) + their share of its floors / 2, which
+ * TOP 3 clamps the drawn depth by (1e30 where none counts). */
+float4 MakeBed(float height, uint flags, float count, float forming, float water, float2 ceilings)
 {
 	return float4(height, forming / count, (flags & TILE_ROCK) ? KIND_ROCK : water * 2.0 > count ? KIND_WATER :
 																								   KIND_GROUND,
-		ceiling);
+		ceilings.y > 0.0 ? floor(ceilings.x / ceilings.y) + 0.5 * ceilings.y / count : 1e30);
 }
 
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
@@ -42,9 +43,10 @@ float4 MakeBed(float height, uint flags, float count, float forming, float water
 	int2 t0, t1;
 	BedTexels(cell, t0, t1);
 
-	// A cell is at most 2 x 2 texels (CellSize up to 16), two floors each
+	// A cell is at most 2 x 2 texels (CellSize up to 16), two floors each; 5d1: each floor's texel and level (texel * 2 + 1
+	// for the lower one)
 	float heights[8];
-	uint flags[8];
+	uint flags[8], origins[8];
 	uint count = 0;
 	[loop] for (int y = t0.y; y <= t1.y; y++)
 	{
@@ -55,12 +57,15 @@ float4 MakeBed(float height, uint flags, float count, float forming, float water
 			const float4 g = GroundTiles.Load(int3(int2(x, y) & (TILE_SLOTS * 128 - 1), 0));
 			if (g.x < -1e6)
 				continue;
+			const uint origin = uint((y - t0.y) * 2 + (x - t0.x)) * 2;
 			heights[count] = g.x;
 			flags[count] = uint(g.y);
+			origins[count] = origin;
 			count++;
 			if (g.z > -1e6) {
 				heights[count] = g.z;
 				flags[count] = uint(g.w);
+				origins[count] = origin + 1;
 				count++;
 			}
 		}
@@ -69,6 +74,7 @@ float4 MakeBed(float height, uint flags, float count, float forming, float water
 	{
 		const float h = heights[i];
 		const uint fl = flags[i];
+		const uint o = origins[i];
 		uint j = i;
 		[loop] for (; j > 0; j--)
 		{
@@ -76,17 +82,21 @@ float4 MakeBed(float height, uint flags, float count, float forming, float water
 				break;
 			heights[j] = heights[j - 1];
 			flags[j] = flags[j - 1];
+			origins[j] = origins[j - 1];
 		}
 		heights[j] = h;
 		flags[j] = fl;
+		origins[j] = o;
 	}
 	// Per cluster: x its floors, y how many fog may form on, z how many are water, w how many carry fog (not rock, steep or
 	// water); and the sum and count of its floors that are not rock (the draw ignores rock and log tops: their own surfaces
 	// hide the fog behind them, and the 8-unit map caught them in stripes), its highest member and that one's flags
 	float4 counts[2] = { float4(0.0, 0.0, 0.0, 0.0), float4(0.0, 0.0, 0.0, 0.0) };
 	float4 members[2] = { float4(0.0, 0.0, -1e30, 0.0), float4(0.0, 0.0, -1e30, 0.0) };
-	// 5a5: and its lowest ceiling: a texel level's gap over its floor is in its flags' higher bits (GroundTiles GAP_SCALE)
-	float ceilings[2] = { 1e30, 1e30 };
+	// 5d1: a texel's lower floor in the same cluster as its own upper one is hidden under it (the land under a road mesh,
+	// chained to the road through the heights between): it counts for nothing, so the draw floor is the road's, not a mean
+	// 12 u under it (the Riverwood road holes)
+	bool hidden[8];
 	uint cluster = 0;
 	[loop] for (uint k = 0; k < count; k++)
 	{
@@ -94,14 +104,40 @@ float4 MakeBed(float height, uint flags, float count, float forming, float water
 			cluster++;
 		if (cluster > 1)
 			break;
+		hidden[k] = false;
+		[loop] for (uint m = k + 1; (origins[k] & 1) && m < count; m++)
+		{
+			if (heights[m] - heights[m - 1] > LEVEL_STEP)
+				break;
+			if (origins[m] == origins[k] - 1) {
+				hidden[k] = true;
+				break;
+			}
+		}
+		if (hidden[k])
+			continue;
 		const uint f = flags[k];
 		const bool rock = (f & TILE_ROCK) != 0;
 		counts[cluster] += float4(1.0, (f & TILE_MAY_FORM) ? 1.0 : 0.0, (f & TILE_WATER) ? 1.0 : 0.0, (f & (TILE_ROCK | TILE_STEEP | TILE_WATER)) ? 0.0 : 1.0);
 		members[cluster].xy += rock ? 0.0 : float2(heights[k], 1.0);
 		members[cluster].zw = float2(heights[k], float(f));
-		ceilings[cluster] = (f >> 5) > 0 ? min(ceilings[cluster], heights[k] + float(f >> 5)) : ceilings[cluster];
 	}
 	const uint clusters = count == 0 ? 0 : min(cluster, 1) + 1;
+	// 5a5, 5d1: each cluster's ceilings (a texel level's gap over its floor is in its flags' higher bits, GroundTiles
+	// GAP_SCALE). One counts only over the cluster's top (measured: a ceiling's height over its cluster's top falls under 0
+	// or over 12, hardly between)
+	float2 ceilings[2] = { float2(0.0, 0.0), float2(0.0, 0.0) };
+	cluster = 0;
+	[loop] for (uint n = 0; n < count; n++)
+	{
+		if (heights[n] - heights[max(n, 1) - 1] > LEVEL_STEP)
+			cluster++;
+		if (cluster > 1)
+			break;
+		const float ceiling = heights[n] + float(flags[n] >> 5);
+		if (!hidden[n] && (flags[n] >> 5) > 0 && ceiling > members[cluster].z + 0.5 * LEVEL_STEP)
+			ceilings[cluster] += float2(ceiling, 1.0);
+	}
 
 	float4 topBed;
 	float2 topFloor;
