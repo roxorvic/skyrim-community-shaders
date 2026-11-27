@@ -1382,6 +1382,8 @@
     "feature.fluid_field_ground_fog.movers_status": "Movers: %zu pushing and %zu cutting found, %zu and %zu kept, %.3f ms a frame",
     "feature.fluid_field_ground_fog.movers_tooltip": "The most things moving the fog at once: actors' legs and bodies, weapons, projectiles, explosions, shouts and fires. Over it, the nearest to you count.",
     "feature.fluid_field_ground_fog.name": "Ground Fog",
+    "feature.fluid_field_ground_fog.noise_one_fetch": "Cheaper Noise",
+    "feature.fluid_field_ground_fog.noise_one_fetch_tooltip": "The clump noise from one texture holding both its sizes: half the noise reads a sample. The fine detail sits at a slightly different scale, so the clump pattern changes a little.",
     "feature.fluid_field_ground_fog.outdoors": "Outdoors",
     "feature.fluid_field_ground_fog.pool_depth": "Pool Depth",
     "feature.fluid_field_ground_fog.pool_depth_tooltip": "How deep fog gathers in hollows, in world units.",

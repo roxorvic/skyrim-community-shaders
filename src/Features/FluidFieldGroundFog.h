@@ -49,6 +49,7 @@ struct FluidFieldGroundFog : Feature
 		uint Samples = 24;              ///< Samples along each view ray (more: finer shadow edges, more cost)
 		bool SimSplit = true;           ///< 5f2: the stir and the flow on alternate frames (at 57 fps and over)
 		bool CellsSplit = true;         ///< 5f3: TOP 3 every other band of rows of cells a frame
+		bool NoiseOneFetch = false;     ///< 5f4: both noise octaves in one texture, two fetches a sample
 		// Indoors (dungeons), their own tuning; GroundFogPlaces.json's per-kind multipliers apply on top
 		float InteriorFogDensity = 0.04f;
 		float InteriorGroundThickness = 13.0f;
@@ -233,7 +234,9 @@ private:
 	winrt::com_ptr<ID3D11Buffer> groundDebugCB;
 	winrt::com_ptr<ID3D11SamplerState> linearSampler;
 	/** @brief Tiling noise for the fog (GroundFogCS), built once, kept in memory, and its wrapping sampler. */
-	std::array<winrt::com_ptr<ID3D11ShaderResourceView>, 3> noiseSRVs;  ///< Detail and clumps (3D), banks (2D)
+	std::array<winrt::com_ptr<ID3D11ShaderResourceView>, 4> noiseSRVs;  ///< Detail and clumps (3D), banks (2D), 5f4: both (3D)
+	/** @brief 5f4: the march with the noise in one fetch, compiled on first use. */
+	winrt::com_ptr<ID3D11ComputeShader> groundFogNoiseCS;
 	winrt::com_ptr<ID3D11SamplerState> wrapSampler;
 	winrt::com_ptr<ID3D11SamplerState> shadowSampler;  ///< Comparison, for the game's sun shadow cascades (4d)
 	bool EnsureNoise();

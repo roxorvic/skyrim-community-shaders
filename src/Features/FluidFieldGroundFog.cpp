@@ -41,6 +41,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	Samples,
 	SimSplit,
 	CellsSplit,
+	NoiseOneFetch,
 	InteriorFogDensity,
 	InteriorGroundThickness,
 	InteriorPoolDepth,
@@ -111,6 +112,8 @@ void FluidFieldGroundFog::DrawSettings()
 	Tooltip(T(TKEY("sim_split_tooltip"), "At 57 fps and over, the fog's swirl and its flow each step every other frame, over both frames' time: about 0.09 ms less a frame. The fog's body moves in 30 Hz steps; its clumps, the cuts round legs and the draw stay at the frame rate."));
 	ImGui::Checkbox(T(TKEY("cells_split"), "Cells Over Two Frames"), &settings.CellsSplit);
 	Tooltip(T(TKEY("cells_split_tooltip"), "The fog's cells (their depth and light for the draw) are updated in every other band of rows a frame: about 0.03 ms less a frame. Half of them are a frame older."));
+	ImGui::Checkbox(T(TKEY("noise_one_fetch"), "Cheaper Noise"), &settings.NoiseOneFetch);
+	Tooltip(T(TKEY("noise_one_fetch_tooltip"), "The clump noise from one texture holding both its sizes: half the noise reads a sample. The fine detail sits at a slightly different scale, so the clump pattern changes a little."));
 }
 
 void FluidFieldGroundFog::DrawDebugSection()
@@ -323,6 +326,7 @@ void FluidFieldGroundFog::ClearShaderCache()
 	solver.ReleaseShaders();
 	solverFailed = false;
 	groundFogCS = nullptr;
+	groundFogNoiseCS = nullptr;
 	groundFogCompositeCS = nullptr;
 	groundFogTemporalCS = nullptr;
 	groundDebugCS = nullptr;
@@ -345,6 +349,7 @@ void FluidFieldGroundFog::Release()
 	cellSize = 0.0f;
 	fogReady = false;
 	groundFogCS = nullptr;
+	groundFogNoiseCS = nullptr;
 	groundFogCompositeCS = nullptr;
 	groundDebugCS = nullptr;
 	groundFogCB = nullptr;
@@ -729,7 +734,7 @@ namespace
 
 bool FluidFieldGroundFog::EnsureNoise()
 {
-	if (noiseSRVs[0] && noiseSRVs[1] && noiseSRVs[2] && wrapSampler)
+	if (noiseSRVs[0] && noiseSRVs[1] && noiseSRVs[2] && noiseSRVs[3] && wrapSampler)
 		return true;
 	// Tiling value noise: a lattice of a_cells a side that wraps, eased between lattice points, a seed apiece
 	const auto hash = [](uint32_t a_x, uint32_t a_y, uint32_t a_z, uint32_t a_cells, uint32_t a_seed) {
@@ -783,6 +788,7 @@ bool FluidFieldGroundFog::EnsureNoise()
 	// octave that frays their edges. Each is remapped to the mean and spread of the value noise it replaced (8 and 4
 	// cells), so the draw's thresholds keep their meaning
 	constexpr uint32_t SIZE_3D = 64, COUNT_3D = SIZE_3D * SIZE_3D * SIZE_3D;
+	std::array<std::vector<uint8_t>, 2> baked;
 	for (uint32_t k = 0; k < 2; k++) {
 		std::vector<float> noise(COUNT_3D), old(COUNT_3D);
 		for (uint32_t z = 0; z < SIZE_3D; z++)
@@ -829,6 +835,32 @@ bool FluidFieldGroundFog::EnsureNoise()
 		if (FAILED(device->CreateTexture3D(&desc, &data, texture.put())) || FAILED(device->CreateShaderResourceView(texture.get(), nullptr, noiseSRVs[k].put())))
 			return false;
 		Util::SetResourceName(texture.get(), k == 0 ? "FluidField::GroundFogNoise Detail" : "FluidField::GroundFogNoise Clumps");
+		baked[k] = std::move(texels);
+	}
+	// 5f4: both in one, 128³, as the march mixes them (0.6 clumps, 0.4 detail at twice their scale, no offset): the detail's
+	// texels fall on this one's, the clumps trilinear between theirs
+	{
+		constexpr uint32_t SIZE_BOTH = 2 * SIZE_3D;
+		const auto clumps = [&](uint32_t a_x, uint32_t a_y, uint32_t a_z) { return baked[1][((a_z % SIZE_3D) * SIZE_3D + a_y % SIZE_3D) * SIZE_3D + a_x % SIZE_3D] / 255.0f; };
+		std::vector<uint8_t> both(SIZE_BOTH * SIZE_BOTH * SIZE_BOTH);
+		for (uint32_t z = 0; z < SIZE_BOTH; z++)
+			for (uint32_t y = 0; y < SIZE_BOTH; y++)
+				for (uint32_t x = 0; x < SIZE_BOTH; x++) {
+					// A clump texel's coordinate at this one's centre: i / 2 - 0.25, a whole period on so it never goes negative
+					const auto corner = [](uint32_t i) { return (i + 2 * SIZE_3D - 1) / 2; };
+					const auto weight = [](uint32_t i) { return i & 1 ? 0.25f : 0.75f; };
+					const uint32_t cx = corner(x), cy = corner(y), cz = corner(z);
+					const float fx = weight(x), fy = weight(y), fz = weight(z);
+					const auto plane = [&](uint32_t a_z) { return std::lerp(std::lerp(clumps(cx, cy, a_z), clumps(cx + 1, cy, a_z), fx), std::lerp(clumps(cx, cy + 1, a_z), clumps(cx + 1, cy + 1, a_z), fx), fy); };
+					const float detail = baked[0][((z % SIZE_3D) * SIZE_3D + y % SIZE_3D) * SIZE_3D + x % SIZE_3D] / 255.0f;
+					both[(z * SIZE_BOTH + y) * SIZE_BOTH + x] = static_cast<uint8_t>(std::clamp(std::lerp(plane(cz), plane(cz + 1), fz) * 0.6f + detail * 0.4f, 0.0f, 1.0f) * 255.0f + 0.5f);
+				}
+		const D3D11_TEXTURE3D_DESC desc{ .Width = SIZE_BOTH, .Height = SIZE_BOTH, .Depth = SIZE_BOTH, .MipLevels = 1, .Format = DXGI_FORMAT_R8_UNORM, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE, .CPUAccessFlags = 0, .MiscFlags = 0 };
+		const D3D11_SUBRESOURCE_DATA data{ .pSysMem = both.data(), .SysMemPitch = SIZE_BOTH, .SysMemSlicePitch = SIZE_BOTH * SIZE_BOTH };
+		winrt::com_ptr<ID3D11Texture3D> texture;
+		if (FAILED(device->CreateTexture3D(&desc, &data, texture.put())) || FAILED(device->CreateShaderResourceView(texture.get(), nullptr, noiseSRVs[3].put())))
+			return false;
+		Util::SetResourceName(texture.get(), "FluidField::GroundFogNoise Both");
 	}
 	// Banks: 2D, 256², 8 lattice cells and an octave of 32
 	constexpr uint32_t SIZE_2D = 256;
@@ -1028,7 +1060,7 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 	ID3D11Buffer* cb = groundFogCB.get();
 	context->CSSetConstantBuffers(0, 1, &cb);
 	BindFrameBuffers(context);
-	ID3D11ShaderResourceView* srvs[] = { a_depth, ground.GetSRV(), solver.GetColumnSRV(), ground.GetMaxSRV(), solver.GetBedSRV(), solver.GetContactLowSRV(), solver.GetContactHighSRV(), noiseSRVs[0].get(), nullptr, nullptr, noiseSRVs[1].get(), noiseSRVs[2].get(), ground.GetLandSRV(), FluidFieldSim::LandscapeDepth::GetSRV() };
+	ID3D11ShaderResourceView* srvs[] = { a_depth, ground.GetSRV(), solver.GetColumnSRV(), ground.GetMaxSRV(), solver.GetBedSRV(), solver.GetContactLowSRV(), solver.GetContactHighSRV(), noiseSRVs[0].get(), nullptr, nullptr, (settings.NoiseOneFetch ? noiseSRVs[3] : noiseSRVs[1]).get(), noiseSRVs[2].get(), ground.GetLandSRV(), FluidFieldSim::LandscapeDepth::GetSRV() };
 	context->CSSetShaderResources(0, static_cast<UINT>(std::size(srvs)), srvs);
 	ID3D11SamplerState* samplers[] = { linearSampler.get(), wrapSampler.get(), shadowSampler.get() };
 	context->CSSetSamplers(0, 3, samplers);
@@ -1121,7 +1153,10 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 	// 4y2: last frame's fog tells the march where to take more steps
 	ID3D11ShaderResourceView* lastFogSRV = fogHistory[historyIndex]->srv.get();
 	context->CSSetShaderResources(24, 1, &lastFogSRV);
-	context->CSSetShader(groundFogCS.get(), nullptr, 0);
+	// 5f4: the cheaper noise's march, compiled when first asked for
+	if (settings.NoiseOneFetch && !groundFogNoiseCS)
+		groundFogNoiseCS.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\FluidField\\GroundFogCS.hlsl", { { "NOISE_ONE_FETCH", "" } }, "cs_5_0")));
+	context->CSSetShader(settings.NoiseOneFetch && groundFogNoiseCS ? groundFogNoiseCS.get() : groundFogCS.get(), nullptr, 0);
 	const auto dispatch = Util::GetScreenDispatchCount(true);
 	context->Dispatch((dispatch.x + 1) / 2, (dispatch.y + 1) / 2, 1);
 

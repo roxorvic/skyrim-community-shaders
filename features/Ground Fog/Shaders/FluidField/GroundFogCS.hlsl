@@ -451,9 +451,15 @@ float FlowNoise(float3 position, float2 velocity, float a_up)
 	const float3 p = (position - float3(0.0, 0.0, SharedData::Timer * RISE)) / span;
 	const float3 a = p - float3(flow * phaseA, 0.0) / span;
 	const float3 b = p - float3(flow * phaseB, 0.0) / span;
+#if defined(NOISE_ONE_FETCH)
+	// 5f4: both octaves baked in the texture at t10 (the detail at twice the clumps' scale): a fetch a phase
+	const float noiseA = ClumpNoise.SampleLevel(WrapSampler, a, 0);
+	const float noiseB = ClumpNoise.SampleLevel(WrapSampler, b, 0);
+#else
 	// Clumps at the noise's span, detail at a fifth of it
 	const float noiseA = ClumpNoise.SampleLevel(WrapSampler, a, 0) * 0.6 + Noise.SampleLevel(WrapSampler, a * 2.3 + 0.13, 0) * 0.4;
 	const float noiseB = ClumpNoise.SampleLevel(WrapSampler, b, 0) * 0.6 + Noise.SampleLevel(WrapSampler, b * 2.3 + 0.13, 0) * 0.4;
+#endif
 	// The blend divided by its own spread (the phases are the pattern half a flow apart): the same contrast through the fade,
 	// or every clump and wisp flattens at once twice a period
 	const float w = abs(phaseA * 2.0 - 1.0);
