@@ -57,6 +57,8 @@ namespace FluidFieldSim
 		/** @brief Tiles built (inputs copied) and uploaded per frame. */
 		constexpr int BUILDS_PER_FRAME = 2;
 		constexpr int UPLOADS_PER_FRAME = 4;
+		/** @brief 5g: builds waiting for a worker at most (about twice the workers): inputs copied just before they are needed. */
+		constexpr std::size_t MAX_WAITING_BUILDS = 8;
 		/** @brief A provisional tile is rebuilt at most this often, and looked at (settled yet?) this often. */
 		constexpr double REBUILD_SECONDS = 1.0;
 		constexpr double CHECK_SECONDS = 0.5;
@@ -715,7 +717,12 @@ namespace FluidFieldSim
 			}
 		}
 		std::ranges::sort(builds, {}, &std::pair<float, Slot*>::first);
-		for (std::size_t i = 0; i < builds.size() && i < BUILDS_PER_FRAME; i++) {
+		std::size_t waiting = 0;
+		{
+			std::scoped_lock lock(mutex);
+			waiting = static_cast<std::size_t>(std::ranges::count_if(jobs, [](const auto& a_job) { return !a_job->loadOnly; }));
+		}
+		for (std::size_t i = 0; i < builds.size() && i < BUILDS_PER_FRAME && waiting + i < MAX_WAITING_BUILDS; i++) {
 			Slot& slot = *builds[i].second;
 			auto job = std::make_unique<Job>(Job{ .x = slot.x, .y = slot.y, .loadOnly = false, .settled = slot.settled, .interior = interior != nullptr, .dump = slot.dump });
 			// 5a2: the job's whole margin (GroundBuild reads what it needs of it) and the cell's whole navmesh
