@@ -42,6 +42,7 @@ namespace FluidFieldSim::GroundBuild
 		bool lean = false;     ///< An underside facing down only a little: one only under a thin top (a lip)
 		bool rock = false;     ///< From a solid body's model (rocks, trees, logs, mountains, hollows), whatever its facing
 		bool terrain = false;  ///< From a `landscape\` model (dirt cliffs): ground at any height
+		bool water = false;    ///< 5d3: a water plane's (`water\` models, fake creeks): ground of the water kind
 	};
 
 	/** @brief One tile's inputs, copied on the main thread (GroundTiles::Update). */

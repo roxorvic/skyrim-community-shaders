@@ -48,7 +48,7 @@ namespace FluidFieldSim::GroundBuild
 		 * rock: ground (item 9; as rock the draw skipped it and took the floor below, and fog hung over the riser). */
 		constexpr float STEP_EDGE = 8.0f;
 		constexpr float NONE = std::numeric_limits<float>::max();
-		constexpr uint32_t JOB_MAGIC = 0x314A4746;  // "FGJ1"
+		constexpr uint32_t JOB_MAGIC = 0x324A4746;  // "FGJ2" (5d3: Triangle has water)
 
 		/** @brief The cross product's z of two edges: twice the triangle's signed area seen from above. */
 		float Area2(const float* a_a, const float* a_b, const float* a_c)
@@ -142,6 +142,14 @@ namespace FluidFieldSim::GroundBuild
 		for (const auto& triangle : a_input.triangles) {
 			const uint8_t face = triangle.kind == Kind::Underside ? DOWN : triangle.kind == Kind::Ground || triangle.flat ? UP :
 			                                                                                                                SIDE;
+			// 5d3: a water plane's faces are floors of the water kind
+			if (triangle.water) {
+				cover(triangle, [&](std::size_t i, float z) {
+					if (a_input.interior || a_input.land[i * 2] > NO_GROUND)
+						stacks[i].push_back({ z, UP, false, false, true });
+				});
+				continue;
+			}
 			// Outdoors only over the landscape (what hangs past it is not ground); indoors there is none (item 9)
 			cover(triangle, [&](std::size_t i, float z) {
 				if (a_input.interior || a_input.land[i * 2] > NO_GROUND)
@@ -312,6 +320,11 @@ namespace FluidFieldSim::GroundBuild
 						const float rise = above.z - surface.z;
 						if (rise <= 0.01f)
 							continue;
+						// 5d3: under water at any depth
+						if (above.water) {
+							buried = true;
+							break;
+						}
 						const bool body = above.rock && above.face != DOWN;
 						if ((body || above.face == SIDE) && rise < ROCK_RISE)
 							continue;

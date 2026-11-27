@@ -43,7 +43,7 @@ namespace FluidFieldSim
 		constexpr float LEAN_FACING = -0.1f;
 
 		/** @brief Bump when the build changes: older cached tiles are ignored. */
-		constexpr uint32_t CACHE_VERSION = 21;
+		constexpr uint32_t CACHE_VERSION = 22;
 		/** @brief Indoors, seconds after entering before a tile may settle (outdoors the landscape's loading gives the
 		 * statics' 3D that time: indoors, tiles settled empty before the room had loaded, and were cached so). */
 		constexpr double INTERIOR_SETTLE_SECONDS = 5.0;
@@ -70,19 +70,23 @@ namespace FluidFieldSim
 			Walls,
 			Tree,
 			ByFacing,
-			Terrain  ///< By facing, ground at any height over the landscape (a ledge's top over the floor under it)
+			Terrain,  ///< By facing, ground at any height over the landscape (a ledge's top over the floor under it)
+			Water     ///< 5d3: a water plane (`water\` models, fake creeks): its up-facing faces are ground of the water kind
 		};
 
 		ModelClass Classify(const RE::TESObjectREFR& a_ref)
 		{
 			const auto* base = a_ref.GetBaseObject();
-			if (!base || !(base->Is(RE::FormType::Static) || base->Is(RE::FormType::MovableStatic) || base->Is(RE::FormType::Tree)))
+			if (!base || !(base->Is(RE::FormType::Static) || base->Is(RE::FormType::MovableStatic) || base->Is(RE::FormType::Tree) || base->Is(RE::FormType::Activator)))
 				return ModelClass::Ignored;
 			const auto* model = base->As<RE::TESModel>();
 			std::string path = model && model->GetModel() ? model->GetModel() : "";
 			std::transform(path.begin(), path.end(), path.begin(), [](unsigned char a_c) { return static_cast<char>(std::tolower(a_c)); });
 			const auto has = [&](std::string_view a_part) { return path.find(a_part) != std::string::npos; };
-			if (path.empty() || std::ranges::any_of(IGNORED, has))
+			// 5d3: placed water's models (activators) and fake creeks (effects)
+			if (path.starts_with("water\\") || has("fxcreekflat"))
+				return ModelClass::Water;
+			if (path.empty() || base->Is(RE::FormType::Activator) || std::ranges::any_of(IGNORED, has))
 				return ModelClass::Ignored;
 			if (base->Is(RE::FormType::Tree) || has("\\trees\\"))
 				return ModelClass::Tree;
@@ -270,8 +274,8 @@ namespace FluidFieldSim
 			if (!triShape || !renderer || !renderer->rawVertexData || !renderer->rawIndexData)
 				return RE::BSVisit::BSVisitControl::kContinue;
 			// Only what is drawn lit and solid: hidden shapes and effect planes are not ground (a dirt cliff's hidden lid hung over the
-			// slope below it, DirtCliffsCornerIn01, 0001924B, Riverwood)
-			if (!netimmerse_cast<RE::BSLightingShaderProperty*>(a_geometry->GetGeometryRuntimeData().shaderProperty.get()))
+			// slope below it, DirtCliffsCornerIn01, 0001924B, Riverwood); 5d3: water's are, whatever their shader
+			if (modelClass != ModelClass::Water && !netimmerse_cast<RE::BSLightingShaderProperty*>(a_geometry->GetGeometryRuntimeData().shaderProperty.get()))
 				return RE::BSVisit::BSVisitControl::kContinue;
 			// A rock's or log's cut-out and see-through cards (twigs, branches, leaves) are not solid; roads blend their edges, so
 			// ground keeps them
@@ -316,7 +320,13 @@ namespace FluidFieldSim
 				const float cz = std::min({ triangle.a[2], triangle.b[2], triangle.c[2] });
 				float landHeight = 0.0f;
 				const bool overLand = a_landscape.SampleHeight(cx, cy, landHeight);
-				if (modelClass == ModelClass::Tree) {
+				if (modelClass == ModelClass::Water) {
+					// 5d3: only its surface
+					if (facing < GROUND_FACING)
+						continue;
+					triangle.kind = Kind::Ground;
+					triangle.water = true;
+				} else if (modelClass == ModelClass::Tree) {
 					// The trunk's sides only: branch and needle cards over the ground are not rock
 					if ((overLand && cz > landHeight + TRUNK_REACH) || std::abs(facing) > TRUNK_FACING)
 						continue;

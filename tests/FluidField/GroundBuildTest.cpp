@@ -188,6 +188,17 @@ namespace
 			floorBelow = floorBelow && tread[2] == -200.0f;
 		}
 		pass &= Check("4. a stair's floors follow its navmesh ramp", offRamp < 0.5f && floorBelow, std::format("most off the ramp {:.2f}, the floor below kept {}", offRamp, floorBelow ? "everywhere" : "NOT everywhere"));
+		// 5d3: a water plane 20 u over a cave floor (the navmesh on the floor): the water is the floor, of the water kind
+		Input pool{ .x = 0, .y = 0, .settled = true, .interior = true };
+		pool.land.assign(static_cast<std::size_t>(JOB_TEXELS) * JOB_TEXELS * 2, NO_GROUND);
+		Square(pool.triangles, -256.0f, -256.0f, 1280.0f, 1280.0f, 0.0f, Kind::Ground);
+		Square(pool.triangles, 256.0f, 256.0f, 768.0f, 768.0f, 20.0f, Kind::Ground);
+		pool.triangles[pool.triangles.size() - 1].water = pool.triangles[pool.triangles.size() - 2].water = true;
+		Square(pool.navmesh, -256.0f, -256.0f, 1280.0f, 1280.0f, 2.0f, Kind::Ground);
+		Build(pool, texels);
+		const float* wet = TexelAt(texels, 64, 64);
+		const uint32_t wetFlags = static_cast<uint32_t>(wet[1]) & 31;
+		pass &= Check("5. a water plane is ground of the water kind", wet[0] == 20.0f && (wetFlags & WATER) && !(wetFlags & FOG_MAY_FORM) && wet[2] <= NO_GROUND, std::format("top {:.1f} flags {}, lower {:.0f}", wet[0], wetFlags, wet[2]));
 		std::printf("%s\n", pass ? "All cases passed" : "Some cases FAILED");
 		return pass ? 0 : 1;
 	}
