@@ -9,6 +9,7 @@
 #include <winrt/base.h>
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -61,6 +62,9 @@ namespace FluidFieldSim
 
 		/** @brief Scans done since the last Clear; a rectangle is settled once a later scan covered it and nothing is left to read there. */
 		uint32_t GetScanCount() const { return scanCount; }
+		/** @brief TEMP 5g8: references still to read, and read since the last Clear. */
+		std::size_t GetPending() const { return queue.size(); }
+		uint32_t GetReferencesRead() const { return referencesRead; }
 		/** @brief Fires round the player at the last scan. */
 		const std::vector<HeatSource>& GetHeat() const { return heat; }
 		bool Settled(const Rect& a_rect, uint32_t a_afterScan) const;
@@ -96,6 +100,7 @@ namespace FluidFieldSim
 		uint64_t dropped = 0;                                                         ///< Changes forgotten from the front of the log
 		uint32_t framesToScan = 0;
 		uint32_t scanCount = 0;
+		uint32_t referencesRead = 0;  // TEMP 5g8
 		float scanCentre[2]{}, scanRadius = 0.0f;
 	};
 
@@ -260,5 +265,13 @@ namespace FluidFieldSim
 		uint64_t generation = 0;               ///< Bumped by Clear; the worker drops results from older generations
 		std::vector<std::jthread> workers;
 		std::jthread trimmer;  ///< 5g: TrimCache, once a session
+		/** @brief TEMP 5g8: seconds since enteredAt of each load milestone (-1 not yet), and the workers' counts. */
+		struct LoadTiming
+		{
+			double under = -1.0, reach = -1.0, firstFinal = -1.0, reachFinal = -1.0, statics = -1.0;
+			bool logged = false;
+		} timing;
+		std::atomic<uint32_t> timedBuilds{ 0 }, timedCacheHits{ 0 };
+		std::atomic<uint64_t> timedBuildMicros{ 0 };
 	};
 }

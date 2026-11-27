@@ -155,6 +155,7 @@ namespace FluidFieldSim
 		buckets.clear();
 		seen.clear();
 		queue.clear();
+		referencesRead = 0;
 		dropped += changes.size();
 		changes.clear();
 		framesToScan = 0;
@@ -267,8 +268,10 @@ namespace FluidFieldSim
 				continue;
 			const auto& bound = root->worldBound;
 			const Rect rect{ { bound.center.x - bound.radius, bound.center.y - bound.radius }, { bound.center.x + bound.radius, bound.center.y + bound.radius } };
-			if (!a_skip(rect))
+			if (!a_skip(rect)) {
 				Read(*ref.get(), a_landscape);
+				referencesRead++;
+			}
 		}
 		// The log of changed rectangles keeps its last few thousand (a consumer further behind rebuilds what it has)
 		if (changes.size() > 8192) {
@@ -397,6 +400,9 @@ namespace FluidFieldSim
 		navmesh.clear();
 		navmeshRead = false;
 		enteredAt = std::chrono::steady_clock::now();
+		timing = {};
+		timedBuilds = timedCacheHits = 0;
+		timedBuildMicros = 0;
 		std::scoped_lock lock(mutex);
 		jobs.clear();
 		results.clear();
@@ -697,6 +703,35 @@ namespace FluidFieldSim
 		}
 		anyYoung = std::ranges::any_of(slotYouth, young) || std::ranges::any_of(landYouth.begin(), landYouth.begin() + 25, young);
 
+		// TEMP 5g8: when the ground round the player arrived after this load
+		if (!timing.logged) {
+			const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - enteredAt).count();
+			const int32_t px = static_cast<int32_t>(std::floor(a_playerX / TILE_UNITS)), py = static_cast<int32_t>(std::floor(a_playerY / TILE_UNITS));
+			int built = 0, final = 0;
+			for (int32_t y = py - 3; y <= py + 3; y++)
+				for (int32_t x = px - 3; x <= px + 3; x++)
+					if (const Slot& slot = SlotOf(state, x, y); slot.x == x && slot.y == y && slot.built) {
+						built++;
+						final += slot.final;
+						if (x == px && y == py && timing.under < 0.0)
+							timing.under = seconds;
+					}
+			if (built == 49 && timing.reach < 0.0)
+				timing.reach = seconds;
+			if (final > 0 && timing.firstFinal < 0.0)
+				timing.firstFinal = seconds;
+			if (final == 49 && timing.reachFinal < 0.0)
+				timing.reachFinal = seconds;
+			if (timing.statics < 0.0 && meshes.GetScanCount() > 0 && meshes.GetPending() == 0)
+				timing.statics = seconds;
+			if (timing.reachFinal >= 0.0 || seconds >= 60.0) {
+				timing.logged = true;
+				const uint32_t builds = timedBuilds;
+				logger::info("[Fluid Field] TEMP 5g load: under the player {:.2f} s, sim reach {:.2f} s, first settled {:.2f} s, reach settled {:.2f} s, statics read {:.2f} s ({} references), {} builds at {:.0f} ms, {} cache hits",
+					timing.under, timing.reach, timing.firstFinal, timing.reachFinal, timing.statics, meshes.GetReferencesRead(), builds, builds ? static_cast<double>(timedBuildMicros) / 1000.0 / builds : 0.0, timedCacheHits.load());
+			}
+		}
+
 		// New jobs: a look in the disk cache for every new tile; builds (inputs copied here) for the nearest few that need one
 		std::vector<std::unique_ptr<Job>> fresh;
 		std::vector<std::pair<float, Slot*>> builds;
@@ -801,9 +836,14 @@ namespace FluidFieldSim
 				result.miss = bytes.size() <= 8 || header[0] != GroundBuild::CACHE_MAGIC || header[1] != GroundBuild::CACHE_VERSION ||
 				              !GroundBuild::DecodeTile(bytes.data() + 8, bytes.size() - 8, result.texels);
 				if (!result.miss)
+					timedCacheHits++;
+				if (!result.miss)
 					std::filesystem::last_write_time(path, std::filesystem::file_time_type::clock::now(), error);  // 5g: least recently used goes first (TrimCache)
 			} else {
+				const auto buildStart = std::chrono::steady_clock::now();
 				Build(*job, result.texels, job->dump ? std::filesystem::path(path).replace_extension(".job") : std::filesystem::path());
+				timedBuildMicros += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - buildStart).count());
+				timedBuilds++;
 				// A tile with no ground at all is never cached (an interior read before its room loaded)
 				const bool anyGround = std::ranges::any_of(std::views::iota(std::size_t{ 0 }, result.texels.size() / 4), [&](std::size_t i) { return result.texels[i * 4] > NO_GROUND; });
 				if (job->settled && anyGround) {
