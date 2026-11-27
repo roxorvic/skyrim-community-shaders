@@ -125,6 +125,12 @@ float Curl(int2 cell, uint level)
 		return;
 	}
 	float depth = Depth[id];
+	// 5g: new ground under it: held at least at the settled field while it grows (GroundTiles::GROW_SECONDS), as cells new to the grid
+	float seedYouth = 2.0;
+	if (AnyYoung != 0)
+		TileYouth(int2(floor((float2(cell) + 0.5) * CellSize / (TILE_TEXEL * 128.0))), seedYouth);
+	if (seedYouth > 0.0 && seedYouth <= 1.0)
+		depth = max(depth, Settled(cell, level, bed));
 	// Over water fog forms none and is not drawn (for now), but it is no sink: shores do not drain into lakes and vanish
 	{
 		if (bed.z == KIND_GROUND)

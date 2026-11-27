@@ -504,6 +504,9 @@ FluidFieldSim::FogGround FluidFieldGroundFog::MakeGround() const
 	out.landCell[0] = ground.GetLandCell()[0];
 	out.landCell[1] = ground.GetLandCell()[1];
 	out.landVersion = ground.GetLandVersion();
+	out.slotYouth = ground.GetSlotYouth();
+	out.landYouth = ground.GetLandYouth();
+	out.anyYoung = ground.AnyYoung();
 	return out;
 }
 

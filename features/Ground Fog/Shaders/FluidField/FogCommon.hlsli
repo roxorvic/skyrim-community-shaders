@@ -36,6 +36,9 @@ cbuffer FogCB : register(b0)
 	row_major float4x4 OcclusionViewProj;  // The precipitation occlusion map's projection, from the eye (Skylighting's use)
 	float3 Eye;
 	uint HasOcclusion;
+	float4 SlotYouth[64];  // 5g: per resident slot, how new its tile is (GroundYouth.hlsli)
+	float4 LandYouth[7];   // 5g: per land map cell, 5 x 5 round LandCell row by row (25 used)
+	uint AnyYoung;         // 5g: any youth between 0 and 1
 };
 
 /** Bed kinds (FogBed z). */
@@ -44,6 +47,7 @@ static const float KIND_GROUND = 0.0, KIND_ROCK = 1.0, KIND_CLOSED = 2.0, KIND_W
 static const float TILE_TEXEL = 8.0;
 static const int TILE_SLOTS = 16;
 static const uint TILE_MAY_FORM = 1, TILE_ROCK = 2, TILE_STEEP = 4, TILE_WATER = 8;
+#include "FluidField/GroundYouth.hlsli"
 /** Floors more than this apart in height are two levels, not one slope. */
 static const float LEVEL_STEP = 24.0;
 /** Movers' pushes and cuts are summed as fixed point (InterlockedAdd). */

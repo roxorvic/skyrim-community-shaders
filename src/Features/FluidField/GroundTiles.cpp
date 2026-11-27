@@ -420,8 +420,8 @@ namespace FluidFieldSim
 		landCell[0] = static_cast<int32_t>(std::floor(a_playerX / LandscapeCache::CELL_UNITS));
 		landCell[1] = static_cast<int32_t>(std::floor(a_playerY / LandscapeCache::CELL_UNITS));
 		// Cells left behind are forgotten (their texels are rewritten by whichever cell comes into their place)
-		std::erase_if(landFilled, [&](uint64_t a_key) {
-			const auto x = static_cast<int32_t>(a_key >> 32), y = static_cast<int32_t>(a_key & 0xFFFFFFFF);
+		std::erase_if(landFilled, [&](const auto& a_entry) {
+			const auto x = static_cast<int32_t>(a_entry.first >> 32), y = static_cast<int32_t>(a_entry.first & 0xFFFFFFFF);
 			return std::abs(x - landCell[0]) > LAND_REACH || std::abs(y - landCell[1]) > LAND_REACH;
 		});
 		// One new loaded cell a frame, nearest first
@@ -430,7 +430,7 @@ namespace FluidFieldSim
 				for (int32_t cx = landCell[0] - ring; cx <= landCell[0] + ring; cx++) {
 					if (std::max(std::abs(cx - landCell[0]), std::abs(cy - landCell[1])) != ring || landFilled.contains(Key(cx, cy)) || !a_landscape.Find(cx, cy))
 						continue;
-					landFilled.insert(Key(cx, cy));
+					landFilled.emplace(Key(cx, cy), clock);
 					const float originX = static_cast<float>(cx * LandscapeCache::CELL_UNITS), originY = static_cast<float>(cy * LandscapeCache::CELL_UNITS);
 					std::vector<WaterSurfaces::Plane> planes;
 					a_water.CollectPlanes(originX, originY, originX + LandscapeCache::CELL_UNITS, originY + LandscapeCache::CELL_UNITS, planes);
@@ -637,12 +637,24 @@ namespace FluidFieldSim
 			const D3D11_BOX maxBox{ .left = maxX, .top = maxY, .front = 0, .right = maxX + MAX_PER_TILE, .bottom = maxY + MAX_PER_TILE, .back = 1 };
 			a_context->UpdateSubresource(maxTexture.get(), 0, &maxBox, highest.data(), MAX_PER_TILE * sizeof(float), 0);
 			slots[slot - state.data()] = { result.x, result.y, 1, ++uploadSerial };
+			if (!slot->built)
+				slot->arrived = clock;
 			slot->built = true;
 			slot->final = result.settled;
 			if (result.settled)
 				cached.insert(Key(result.x, result.y));
 			uploaded++;
 		}
+		// 5g: how new each slot's and land cell's ground is
+		const auto youth = [&](double a_at) { return a_at < 0.0 ? 2.0f : static_cast<float>(std::max(0.0, 1.0 - (clock - a_at) / GROW_SECONDS)); };
+		const auto young = [](float a_youth) { return a_youth > 0.0f && a_youth <= 1.0f; };
+		for (std::size_t i = 0; i < state.size(); i++)
+			slotYouth[i] = youth(state[i].arrived);
+		for (int32_t i = 0; i < 25; i++) {
+			const auto it = landFilled.find(Key(landCell[0] + i % 5 - LAND_REACH, landCell[1] + i / 5 - LAND_REACH));
+			landYouth[i] = youth(it != landFilled.end() ? it->second : -1.0);
+		}
+		anyYoung = std::ranges::any_of(slotYouth, young) || std::ranges::any_of(landYouth.begin(), landYouth.begin() + 25, young);
 
 		// New jobs: a look in the disk cache for every new tile; builds (inputs copied here) for the nearest few that need one
 		std::vector<std::unique_ptr<Job>> fresh;

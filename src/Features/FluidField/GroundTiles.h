@@ -152,6 +152,13 @@ namespace FluidFieldSim
 		static constexpr float LAND_TEXEL = 32.0f;
 		static constexpr uint32_t LAND_TEXELS = 1024;
 		static constexpr int32_t LAND_REACH = 2;
+		/** @brief 5g: seconds new ground grows its fog over (and is held at the settled field meanwhile). */
+		static constexpr double GROW_SECONDS = 1.0;
+		/** @brief 5g: how new each resident slot's ground is (as GetSlots) and each land map cell's (5 x 5 round GetLandCell,
+		 * row by row, padded to 28): 0 long resident to 1 just arrived, 2 not yet; AnyYoung: any between 0 and 1. */
+		const std::array<float, SLOTS * SLOTS>& GetSlotYouth() const { return slotYouth; }
+		const std::array<float, 28>& GetLandYouth() const { return landYouth; }
+		bool AnyYoung() const { return anyYoung; }
 
 		/** @brief TEMP (5a2): rebuilds the tile at a world position and its neighbours once, writing their jobs beside the
 		 * cache (x.y.job) for tests/FluidField's GroundBuildTest. */
@@ -196,6 +203,7 @@ namespace FluidFieldSim
 			uint32_t landScan = UINT32_MAX;  ///< GroundMeshes' scan count when its landscape was first all there
 			double lastBuild = -1e9;
 			double nextCheck = 0.0;
+			double arrived = -1.0;  ///< 5g: clock at its first upload
 		};
 
 		static uint64_t Key(int32_t a_x, int32_t a_y) { return (static_cast<uint64_t>(static_cast<uint32_t>(a_x)) << 32) | static_cast<uint32_t>(a_y); }
@@ -217,10 +225,13 @@ namespace FluidFieldSim
 		winrt::com_ptr<ID3D11ShaderResourceView> maxSRV;
 		winrt::com_ptr<ID3D11Texture2D> landTexture;
 		winrt::com_ptr<ID3D11ShaderResourceView> landSRV;
-		std::unordered_set<uint64_t> landFilled;  ///< Cells rasterized into the land map
+		std::unordered_map<uint64_t, double> landFilled;  ///< Cells rasterized into the land map, and when (5g)
 		int32_t landCell[2]{};
 		uint32_t landVersion = 0;
 		int32_t uploadSerial = 0;
+		std::array<float, SLOTS * SLOTS> slotYouth{};
+		std::array<float, 28> landYouth{};
+		bool anyYoung = false;
 		/** @brief Rasterizes one loaded cell a frame into the land map (the middle tier). */
 		void UpdateLand(ID3D11Device* a_device, ID3D11DeviceContext* a_context, const LandscapeCache& a_landscape, const WaterSurfaces& a_water, float a_playerX, float a_playerY);
 		int32_t tileMin[2]{};

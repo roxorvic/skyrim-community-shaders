@@ -22,6 +22,9 @@ namespace FluidFieldSim
 		std::array<std::int32_t, 256 * 4> slots{};  ///< Per resident slot (16 a side): tile x, y, valid, upload serial
 		std::int32_t landCell[2]{};                 ///< GroundTiles::GetLandCell
 		std::uint32_t landVersion = 0;              ///< GroundTiles::GetLandVersion
+		std::array<float, 256> slotYouth{};         ///< 5g: GroundTiles::GetSlotYouth (zero: grown)
+		std::array<float, 28> landYouth{};          ///< 5g: GroundTiles::GetLandYouth
+		bool anyYoung = false;                      ///< 5g: GroundTiles::AnyYoung
 	};
 
 	/** @brief The layer's look and behaviour for a step. */
@@ -169,8 +172,11 @@ namespace FluidFieldSim
 			float occlusionViewProj[16];
 			float eye[3];
 			std::uint32_t hasOcclusion;
+			float slotYouth[256];  ///< 5g: FogCommon.hlsli SlotYouth, LandYouth, AnyYoung
+			float landYouth[28];
+			std::uint32_t anyYoung, pad[3];
 		};
-		static_assert(sizeof(Constants) == 1232 + 192 * 16);
+		static_assert(sizeof(Constants) == 1232 + 192 * 16 + 72 * 16);
 
 		static Layer CreateLayer(ID3D11Device* device, std::uint32_t resolution, std::uint32_t slices, DXGI_FORMAT format, const NameFn& name, const char* label);
 		static Buffer CreateMoverBuffer(ID3D11Device* device, const NameFn& name, const char* label);

@@ -643,6 +643,26 @@ int main(int argc, char** argv)
 		pass &= Check("12. split steps end as whole ones", whole == split && carried > 0, std::format("depth {}, carry {} (carry bytes set {})", whole.first == split.first ? "equal" : "DIFFER", whole.second == split.second ? "equal" : "DIFFER", carried));
 	}
 
+	// 13. 5g: ground that has just arrived is held at the settled field (Ground Thickness on a flat); grown or not yet
+	//     arrived, it is not
+	{
+		const auto seed = [&](float a_youth) {
+			Run run(gpu, solver, [&](float, float) { return std::pair{ 0.0f, std::uint32_t{ MAY_FORM } }; });
+			for (int i = 0; i < 256; i++)
+				run.ground.slots[i * 4 + 2] = 0;
+			run.Step(Closed(), 1);  // no ground resident: closed, no fog
+			for (int i = 0; i < 256; i++)
+				run.ground.slots[i * 4 + 2] = 1;
+			run.ground.slotYouth.fill(a_youth);
+			run.ground.landYouth.fill(a_youth);
+			run.ground.anyYoung = a_youth > 0.0f && a_youth <= 1.0f;
+			run.Step(Closed(), 1);
+			return run.Depth()[At(N / 2, N / 2)];
+		};
+		const float young = seed(0.5f), grown = seed(0.0f), none = seed(2.0f);
+		pass &= Check("13. new ground is seeded", std::abs(young - 20.0f) < 1e-3f && grown == 0.0f && none == 0.0f, std::format("new {:.3f}, grown {:.3f}, not yet {:.3f}", young, grown, none));
+	}
+
 	std::printf("%s\n", pass ? "All cases passed" : "Some cases FAILED");
 	return pass ? 0 : 1;
 }

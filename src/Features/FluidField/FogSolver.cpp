@@ -174,6 +174,9 @@ namespace FluidFieldSim
 		std::memcpy(c.eye, layer.eye, sizeof(c.eye));
 		c.hasOcclusion = layer.occlusion ? 1 : 0;
 		std::memcpy(c.slots, ground.slots.data(), sizeof(c.slots));
+		std::ranges::copy(ground.slotYouth, c.slotYouth);
+		std::ranges::copy(ground.landYouth, c.landYouth);
+		c.anyYoung = ground.anyYoung ? 1u : 0u;
 		// 6a: w flags a slot changed since last step (an upload, a reassignment); the beds over it are rebuilt
 		for (std::size_t i = 0; i < 256; i++)
 			c.slots[i * 4 + 3] = std::equal(&ground.slots[i * 4], &ground.slots[i * 4 + 4], &lastSlots[i * 4]) ? 0 : 1;
