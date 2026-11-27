@@ -77,4 +77,9 @@ namespace FluidFieldSim::GroundBuild
 	/** @brief 5g: under a_root (the FogGround folder): removes the tiles of folders written by another CACHE_VERSION, then the
 	 * least recently used tiles over a_capBytes that are older than a_before; .job files are kept. Returns tiles and bytes removed. */
 	std::pair<std::size_t, std::uintmax_t> TrimCache(const std::filesystem::path& a_root, std::uintmax_t a_capBytes, std::filesystem::file_time_type a_before);
+
+	/** @brief 5i: a provisional tile's texels as its settled build of the same inputs gives them (flag 16 off). */
+	void Settle(std::vector<float>& io_texels);
+	/** @brief 5i: a hash of every input but `settled` (two 64-bit multiply-xorshift lanes over the bytes). */
+	uint64_t Hash(const Input& a_input);
 }

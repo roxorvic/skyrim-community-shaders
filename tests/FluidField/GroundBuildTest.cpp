@@ -160,6 +160,19 @@ namespace
 		return { t[0], t[1], t[2], t[3] };
 	}
 
+	/** @brief 5i7: the job built provisional then Settle'd equals it built settled (bytes), and the hash ignores `settled`. */
+	bool SettlesInPlace(Input a_input)
+	{
+		std::vector<float> provisional(static_cast<std::size_t>(TILE_TEXELS) * TILE_TEXELS * 4), settled(provisional.size());
+		a_input.settled = false;
+		Build(a_input, provisional);
+		const uint64_t hash = Hash(a_input);
+		a_input.settled = true;
+		Build(a_input, settled);
+		Settle(provisional);
+		return hash == Hash(a_input) && std::memcmp(provisional.data(), settled.data(), settled.size() * sizeof(float)) == 0;
+	}
+
 	int SelfTest()
 	{
 		bool pass = true;
@@ -307,6 +320,7 @@ namespace
 		// 5d5: a floor 32 u over the navmesh beside it (cut by RAISED) is an obstacle at its own height, not a hole
 		const auto cut = Stack({ { 552, 'u', false } }, true, {}, { 520 });
 		pass &= Check("7. a cut floor is an obstacle at its height", cut[0] == 552.0f && (static_cast<uint32_t>(cut[1]) & ROCK), std::format("top {:.1f} flags {:.0f}", cut[0], cut[1]));
+		pass &= Check("8. a provisional tile settled in place equals its settled build", SettlesInPlace(input), "flat land and road");
 		std::printf("%s\n", pass ? "All cases passed" : "Some cases FAILED");
 		return pass ? 0 : 1;
 	}
@@ -333,6 +347,7 @@ int main(int argc, char** argv)
 	if (!WriteTile(argv[2], texels))
 		std::fprintf(stderr, "Could not write %s\n", argv[2]);
 	std::printf("tile (%d, %d), %s, %s: %zu triangles, %zu navmesh triangles\n", input.x, input.y, input.interior ? "interior" : "exterior", input.settled ? "settled" : "provisional", input.triangles.size(), input.navmesh.size());
+	std::printf("provisional settled in place equals the settled build: %s\n", SettlesInPlace(input) ? "yes" : "NO");
 	if (argc < 4)
 		return 0;
 	uint32_t cachedVersion = 0;

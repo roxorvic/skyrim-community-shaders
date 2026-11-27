@@ -10,6 +10,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <cstring>
 #include <fstream>
 #include <limits>
 #include <span>
@@ -745,5 +746,39 @@ namespace FluidFieldSim::GroundBuild
 		for (const auto& place : list(a_root, true))
 			fs::remove(place.path(), error);
 		return { tiles, bytes };
+	}
+
+	void Settle(std::vector<float>& io_texels)
+	{
+		// Flags + gap are integers under 2^24: exact
+		for (std::size_t i = 0; i + 3 < io_texels.size(); i += 4)
+			for (const std::size_t c : { std::size_t{ 0 }, std::size_t{ 2 } })
+				if (io_texels[i + c] > NO_GROUND)
+					io_texels[i + c + 1] -= static_cast<float>(PROVISIONAL);
+	}
+
+	uint64_t Hash(const Input& a_input)
+	{
+		uint64_t h1 = 0x9E3779B97F4A7C15ull, h2 = 0xC2B2AE3D27D4EB4Full;
+		const auto mix = [&](const void* a_data, std::size_t a_size) {
+			const auto* bytes = static_cast<const uint8_t*>(a_data);
+			for (std::size_t i = 0; i < a_size; i += 8) {
+				uint64_t w = 0;
+				std::memcpy(&w, bytes + i, std::min<std::size_t>(8, a_size - i));
+				h1 = (h1 ^ w) * 0x100000001B3ull;
+				h1 ^= h1 >> 29;
+				h2 = (h2 + w) * 0xFF51AFD7ED558CCDull;
+				h2 ^= h2 >> 32;
+			}
+		};
+		const int32_t head[3] = { a_input.x, a_input.y, a_input.interior };
+		mix(head, sizeof(head));
+		for (const auto* list : { &a_input.triangles, &a_input.navmesh }) {
+			const uint64_t count = list->size();
+			mix(&count, sizeof(count));
+			mix(list->data(), list->size() * sizeof(Triangle));
+		}
+		mix(a_input.land.data(), a_input.land.size() * sizeof(float));
+		return h1 ^ h2;
 	}
 }

@@ -62,6 +62,8 @@ namespace FluidFieldSim
 		constexpr unsigned WORKERS = 4;
 		/** @brief 5g: the disk cache is kept under this (about 13,000 tiles at ~19 KiB). */
 		constexpr std::uintmax_t CACHE_CAP_BYTES = 256ull << 20;
+		/** @brief 5i: provisional builds kept for their settled jobs (256 KiB each). */
+		constexpr std::size_t PROVISIONAL_KEPT = 64;
 		/** @brief A provisional tile is rebuilt at most this often, and looked at (settled yet?) this often. */
 		constexpr double REBUILD_SECONDS = 1.0;
 		constexpr double CHECK_SECONDS = 0.5;
@@ -481,6 +483,7 @@ namespace FluidFieldSim
 		std::scoped_lock lock(mutex);
 		jobs.clear();
 		results.clear();
+		provisional.clear();
 		generation++;
 	}
 
@@ -919,7 +922,7 @@ namespace FluidFieldSim
 					std::filesystem::last_write_time(path, std::filesystem::file_time_type::clock::now(), error);  // 5g: least recently used goes first (TrimCache)
 			} else {
 				const auto buildStart = std::chrono::steady_clock::now();
-				Build(*job, result.texels, job->dump ? std::filesystem::path(path).replace_extension(".job") : std::filesystem::path());
+				Build(*job, result.texels, job->dump ? std::filesystem::path(path).replace_extension(".job") : std::filesystem::path(), jobGeneration);
 				timedBuildMicros += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - buildStart).count());
 				timedBuilds++;
 				// A tile with no ground at all is never cached (an interior read before its room loaded)
@@ -960,7 +963,7 @@ namespace FluidFieldSim
 		logger::info("[Fluid Field] TEMP ground job dump: tiles round ({}, {}) into {}", x, y, workerCacheDir.string());
 	}
 
-	void GroundTiles::Build(Job& a_job, std::vector<float>& o_texels, const std::filesystem::path& a_dump)
+	void GroundTiles::Build(Job& a_job, std::vector<float>& o_texels, const std::filesystem::path& a_dump, uint64_t a_generation)
 	{
 		// 5a2: the landscape (or water over it) at every texel centre of the job's margin, then the core
 		GroundBuild::Input input{ .x = a_job.x, .y = a_job.y, .settled = a_job.settled, .interior = a_job.interior };
@@ -996,6 +999,28 @@ namespace FluidFieldSim
 		}
 		if (!a_dump.empty() && !GroundBuild::Save(a_dump, input))
 			logger::warn("[Fluid Field] TEMP ground job dump: could not write {}", a_dump.string());
+		// 5i7: a settled job whose inputs did not change since the tile's provisional build takes that, flag 16 off
+		const uint64_t hash = GroundBuild::Hash(input);
+		bool reused = false;
+		{
+			std::scoped_lock lock(mutex);
+			if (const auto it = std::ranges::find(provisional, Key(a_job.x, a_job.y), &Provisional::key); it != provisional.end() && a_job.settled) {
+				if ((reused = it->generation == a_generation && it->hash == hash))
+					o_texels = std::move(it->texels);
+				provisional.erase(it);
+			}
+		}
+		if (reused) {
+			GroundBuild::Settle(o_texels);
+			return;
+		}
 		GroundBuild::Build(input, o_texels);
+		if (!a_job.settled) {
+			std::scoped_lock lock(mutex);
+			std::erase_if(provisional, [&](const Provisional& a_entry) { return a_entry.key == Key(a_job.x, a_job.y); });
+			provisional.push_back({ Key(a_job.x, a_job.y), a_generation, hash, o_texels });
+			if (provisional.size() > PROVISIONAL_KEPT)
+				provisional.pop_front();
+		}
 	}
 }

@@ -273,8 +273,8 @@ namespace FluidFieldSim
 
 		/** @brief Worker: runs jobs nearest the player first until stopped. */
 		void Run(std::stop_token a_stop, unsigned a_index);
-		/** @brief Worker: rasterizes one tile's height and flags from its inputs (GroundBuild), and writes them to a_dump if given. */
-		static void Build(Job& a_job, std::vector<float>& o_texels, const std::filesystem::path& a_dump);
+		/** @brief Worker: rasterizes one tile's height and flags from its inputs (GroundBuild; 5i: a settled job may take its provisional build), and writes them to a_dump if given. */
+		void Build(Job& a_job, std::vector<float>& o_texels, const std::filesystem::path& a_dump, uint64_t a_generation);
 		/** @brief Starts the cache folder for a worldspace. */
 		void EnterWorldspace(const std::string& a_name);
 
@@ -319,7 +319,14 @@ namespace FluidFieldSim
 		std::filesystem::path workerCacheDir;  ///< This worldspace and load order's cache folder
 		uint64_t generation = 0;               ///< Bumped by Clear; the worker drops results from older generations
 		std::vector<std::jthread> workers;
-		std::jthread trimmer;  ///< 5g: TrimCache, once a session
+		/** @brief 5i: a tile's last provisional build; its settled job takes it (flag 16 off) when the inputs hash the same. */
+		struct Provisional
+		{
+			uint64_t key, generation, hash;
+			std::vector<float> texels;
+		};
+		std::deque<Provisional> provisional;  ///< At most PROVISIONAL_KEPT, oldest first
+		std::jthread trimmer;                 ///< 5g: TrimCache, once a session
 		/** @brief TEMP 5g8: seconds since enteredAt of each load milestone (-1 not yet), and the workers' counts. */
 		struct LoadTiming
 		{
