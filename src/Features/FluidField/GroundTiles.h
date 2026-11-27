@@ -39,6 +39,7 @@ namespace FluidFieldSim
 	public:
 		using Kind = GroundBuild::Kind;
 		using Triangle = GroundBuild::Triangle;
+		using Chunk = std::shared_ptr<const std::vector<Triangle>>;
 
 		/** @brief A world rectangle whose triangles changed (references read in). */
 		struct Rect
@@ -53,8 +54,8 @@ namespace FluidFieldSim
 		void Update(const LandscapeCache& a_landscape, float a_centreX, float a_centreY, float a_radius, double a_budgetMs, const std::function<bool(const Rect&)>& a_skip);
 		void Clear();
 
-		/** @brief Appends every triangle whose bucket touches the rectangle (a triangle may come more than once). */
-		void Copy(const float a_min[2], const float a_max[2], std::vector<Triangle>& o_triangles) const;
+		/** @brief Appends the chunks of every bucket touching the rectangle, in bucket then reading order (a triangle may come more than once). */
+		void Copy(const float a_min[2], const float a_max[2], std::vector<Chunk>& o_chunks) const;
 
 		/** @brief Rectangles changed since a_version (a consumer's last), and the version now. */
 		uint64_t GetVersion() const { return static_cast<uint64_t>(changes.size()) + dropped; }
@@ -90,7 +91,7 @@ namespace FluidFieldSim
 		/** @brief Reads one reference's triangles into the buckets. */
 		void Read(RE::TESObjectREFR& a_ref, const LandscapeCache& a_landscape);
 
-		std::unordered_map<uint64_t, std::vector<Triangle>> buckets;
+		std::unordered_map<uint64_t, std::vector<Chunk>> buckets;
 		std::unordered_map<uint32_t, std::pair<float, float>> seen;  ///< Form IDs found, and where (dropped with the buckets)
 		std::vector<HeatSource> heat;
 		std::size_t loggedHeat = SIZE_MAX;
@@ -186,8 +187,8 @@ namespace FluidFieldSim
 			bool dump = false;      ///< TEMP (5a2): write the job beside the cache
 			LandscapeCache landscape;
 			std::vector<WaterSurfaces::Plane> water;
-			std::vector<GroundMeshes::Triangle> triangles;
-			std::vector<GroundMeshes::Triangle> navmesh;  ///< Indoors, the cell's whole navmesh
+			std::vector<GroundMeshes::Chunk> chunks;
+			std::shared_ptr<const std::vector<GroundMeshes::Triangle>> navmesh;  ///< Indoors, the cell's whole navmesh
 		};
 		struct Result
 		{
@@ -250,8 +251,8 @@ namespace FluidFieldSim
 		uint64_t waterSignature = 0;
 
 		std::string worldspace;
-		double clock = 0.0;                           ///< Seconds of updates
-		std::vector<GroundMeshes::Triangle> navmesh;  ///< Indoors, the cell's navmesh (world space), read once it is attached
+		double clock = 0.0;                                                  ///< Seconds of updates
+		std::shared_ptr<const std::vector<GroundMeshes::Triangle>> navmesh;  ///< Indoors, the cell's navmesh (world space), read once it is attached
 		bool navmeshRead = false;
 		std::chrono::steady_clock::time_point enteredAt;  ///< Last Clear: reads run on a bigger budget just after
 

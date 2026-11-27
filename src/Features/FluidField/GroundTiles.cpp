@@ -171,14 +171,14 @@ namespace FluidFieldSim
 			o_rects.push_back(changes[i]);
 	}
 
-	void GroundMeshes::Copy(const float a_min[2], const float a_max[2], std::vector<Triangle>& o_triangles) const
+	void GroundMeshes::Copy(const float a_min[2], const float a_max[2], std::vector<Chunk>& o_chunks) const
 	{
 		const auto x0 = static_cast<int32_t>(std::floor(a_min[0] / BUCKET)), x1 = static_cast<int32_t>(std::floor(a_max[0] / BUCKET));
 		const auto y0 = static_cast<int32_t>(std::floor(a_min[1] / BUCKET)), y1 = static_cast<int32_t>(std::floor(a_max[1] / BUCKET));
 		for (int32_t y = y0; y <= y1; y++)
 			for (int32_t x = x0; x <= x1; x++)
 				if (const auto it = buckets.find(Key(x, y)); it != buckets.end())
-					o_triangles.insert(o_triangles.end(), it->second.begin(), it->second.end());
+					o_chunks.insert(o_chunks.end(), it->second.begin(), it->second.end());
 	}
 
 	bool GroundMeshes::Settled(const Rect& a_rect, uint32_t a_afterScan) const
@@ -287,6 +287,9 @@ namespace FluidFieldSim
 		if (modelClass == ModelClass::Ignored || !root)
 			return;
 		Rect bounds{ { FLT_MAX, FLT_MAX }, { -FLT_MAX, -FLT_MAX } };
+		// 5i5: this reference's triangles per bucket (keys in first-touch order), each handed to the jobs as one shared chunk
+		std::unordered_map<uint64_t, std::vector<Triangle>> perBucket;
+		std::vector<uint64_t> order;
 		RE::BSVisit::TraverseScenegraphGeometries(root, [&](RE::BSGeometry* a_geometry) {
 			auto* triShape = a_geometry->AsTriShape();
 			auto* renderer = a_geometry->GetGeometryRuntimeData().rendererData;
@@ -374,11 +377,17 @@ namespace FluidFieldSim
 				bounds.max[0] = std::max(bounds.max[0], maxX);
 				bounds.max[1] = std::max(bounds.max[1], maxY);
 				for (auto y = static_cast<int32_t>(std::floor(minY / BUCKET)); y <= static_cast<int32_t>(std::floor(maxY / BUCKET)); y++)
-					for (auto x = static_cast<int32_t>(std::floor(minX / BUCKET)); x <= static_cast<int32_t>(std::floor(maxX / BUCKET)); x++)
-						buckets[Key(x, y)].push_back(triangle);
+					for (auto x = static_cast<int32_t>(std::floor(minX / BUCKET)); x <= static_cast<int32_t>(std::floor(maxX / BUCKET)); x++) {
+						auto& chunk = perBucket[Key(x, y)];
+						if (chunk.empty())
+							order.push_back(Key(x, y));
+						chunk.push_back(triangle);
+					}
 			}
 			return RE::BSVisit::BSVisitControl::kContinue;
 		});
+		for (const uint64_t key : order)
+			buckets[key].push_back(std::make_shared<const std::vector<Triangle>>(std::move(perBucket[key])));
 		if (bounds.min[0] <= bounds.max[0])
 			changes.push_back(bounds);
 	}
@@ -397,7 +406,7 @@ namespace FluidFieldSim
 		uploads.clear();
 		landCells = 0;
 		landFilled.clear();
-		navmesh.clear();
+		navmesh.reset();
 		navmeshRead = false;
 		enteredAt = std::chrono::steady_clock::now();
 		timing = {};
@@ -562,6 +571,7 @@ namespace FluidFieldSim
 			landCell[0] = landCell[1] = 1 << 20;
 			if (!navmeshRead && interior->IsAttached()) {
 				navmeshRead = true;
+				std::vector<GroundMeshes::Triangle> read;
 				if (const auto* cellNavmeshes = interior->GetRuntimeData().navMeshes)
 					for (const auto& mesh : cellNavmeshes->navMeshes) {
 						if (!mesh)
@@ -578,10 +588,11 @@ namespace FluidFieldSim
 								out[k][1] = location.y;
 								out[k][2] = location.z;
 							}
-							navmesh.push_back(triangle);
+							read.push_back(triangle);
 						}
 					}
-				logger::info("[Fluid Field] Ground fog indoors: {} navmesh triangles (fog forms only on the floor they cover)", navmesh.size());
+				logger::info("[Fluid Field] Ground fog indoors: {} navmesh triangles (fog forms only on the floor they cover)", read.size());
+				navmesh = std::make_shared<const std::vector<GroundMeshes::Triangle>>(std::move(read));
 			}
 		} else
 			UpdateLand(a_device, a_context, a_landscape, a_water, a_playerX, a_playerY);
@@ -778,7 +789,7 @@ namespace FluidFieldSim
 			const float min[2] = { slot.x * TILE_UNITS - MARGIN, slot.y * TILE_UNITS - MARGIN }, max[2] = { (slot.x + 1) * TILE_UNITS + MARGIN, (slot.y + 1) * TILE_UNITS + MARGIN };
 			job->landscape = a_landscape.Subset(min[0], min[1], max[0], max[1]);
 			a_water.CollectPlanes(min[0], min[1], max[0], max[1], job->water);
-			meshes.Copy(min, max, job->triangles);
+			meshes.Copy(min, max, job->chunks);
 			job->navmesh = navmesh;
 			fresh.push_back(std::move(job));
 			slot.inFlight = true;
@@ -885,7 +896,16 @@ namespace FluidFieldSim
 	void GroundTiles::Build(Job& a_job, std::vector<float>& o_texels, const std::filesystem::path& a_dump)
 	{
 		// 5a2: the landscape (or water over it) at every texel centre of the job's margin, then the core
-		GroundBuild::Input input{ .x = a_job.x, .y = a_job.y, .settled = a_job.settled, .interior = a_job.interior, .triangles = std::move(a_job.triangles), .navmesh = std::move(a_job.navmesh) };
+		GroundBuild::Input input{ .x = a_job.x, .y = a_job.y, .settled = a_job.settled, .interior = a_job.interior };
+		// 5i5: outdoors a triangle whose box misses the texel centres built (the tile and the texel round it) covers none of them
+		const float lo[2] = { a_job.x * TILE_UNITS - TEXEL / 2, a_job.y * TILE_UNITS - TEXEL / 2 }, hi[2] = { lo[0] + TILE_UNITS + TEXEL, lo[1] + TILE_UNITS + TEXEL };
+		for (const auto& chunk : a_job.chunks)
+			for (const auto& t : *chunk)
+				if (a_job.interior || (std::max({ t.a[0], t.b[0], t.c[0] }) >= lo[0] && std::min({ t.a[0], t.b[0], t.c[0] }) <= hi[0] &&
+										  std::max({ t.a[1], t.b[1], t.c[1] }) >= lo[1] && std::min({ t.a[1], t.b[1], t.c[1] }) <= hi[1]))
+					input.triangles.push_back(t);
+		if (a_job.navmesh)
+			input.navmesh = *a_job.navmesh;
 		constexpr int32_t L = GroundBuild::JOB_TEXELS;
 		const float originX = a_job.x * TILE_UNITS - GroundBuild::JOB_MARGIN * TEXEL, originY = a_job.y * TILE_UNITS - GroundBuild::JOB_MARGIN * TEXEL;
 		input.land.assign(static_cast<std::size_t>(L) * L * 2, 0.0f);
