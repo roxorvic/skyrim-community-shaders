@@ -14,6 +14,8 @@
 #include <limits>
 #include <span>
 
+#include <emmintrin.h>
+
 // Value-safe floats under the plugin's /fp:fast: the output must not depend on codegen (GroundBuildTest compares bytes)
 #pragma float_control(precise, on)
 #pragma fp_contract(off)
@@ -146,13 +148,24 @@ namespace FluidFieldSim::GroundBuild
 					sx0 = std::max(x0, static_cast<int32_t>(std::ceil((lo - a_originX) / TEXEL - 0.5f)) - 1);
 					sx1 = std::min(x1, static_cast<int32_t>(std::floor((hi - a_originX) / TEXEL - 0.5f)) + 1);
 				}
-				for (int32_t x = sx0; x <= sx1; x++) {
-					const float p[2] = { a_originX + (x + 0.5f) * TEXEL, py };
-					const float wa = Area2(a_triangle.b, a_triangle.c, p) / area;
-					const float wb = Area2(a_triangle.c, a_triangle.a, p) / area;
-					const float wc = 1.0f - wa - wb;
-					if (wa >= 0.0f && wb >= 0.0f && wc >= 0.0f)
-						a_texel(x, y, wa * a_triangle.a[2] + wb * a_triangle.b[2] + wc * a_triangle.c[2]);
+				// Four texels at a time: the scalar test's IEEE operations in its order (SSE2)
+				const __m128 ax = _mm_set1_ps(a_triangle.a[0]), ay = _mm_set1_ps(a_triangle.a[1]), bx = _mm_set1_ps(a_triangle.b[0]), by = _mm_set1_ps(a_triangle.b[1]);
+				const __m128 cx = _mm_set1_ps(a_triangle.c[0]), cy = _mm_set1_ps(a_triangle.c[1]), vpy = _mm_set1_ps(py), varea = _mm_set1_ps(area);
+				const __m128 rowA = _mm_mul_ps(_mm_sub_ps(cx, bx), _mm_sub_ps(vpy, by)), rowB = _mm_mul_ps(_mm_sub_ps(ax, cx), _mm_sub_ps(vpy, cy));
+				const __m128 za = _mm_set1_ps(a_triangle.a[2]), zb = _mm_set1_ps(a_triangle.b[2]), zc = _mm_set1_ps(a_triangle.c[2]), zero = _mm_setzero_ps(), one = _mm_set1_ps(1.0f);
+				for (int32_t x = sx0; x <= sx1; x += 4) {
+					const __m128 px = _mm_add_ps(_mm_set1_ps(a_originX), _mm_mul_ps(_mm_add_ps(_mm_cvtepi32_ps(_mm_add_epi32(_mm_set1_epi32(x), _mm_setr_epi32(0, 1, 2, 3))), _mm_set1_ps(0.5f)), _mm_set1_ps(TEXEL)));
+					const __m128 wa = _mm_div_ps(_mm_sub_ps(rowA, _mm_mul_ps(_mm_sub_ps(cy, by), _mm_sub_ps(px, bx))), varea);
+					const __m128 wb = _mm_div_ps(_mm_sub_ps(rowB, _mm_mul_ps(_mm_sub_ps(ay, cy), _mm_sub_ps(px, cx))), varea);
+					const __m128 wc = _mm_sub_ps(_mm_sub_ps(one, wa), wb);
+					const int mask = _mm_movemask_ps(_mm_and_ps(_mm_and_ps(_mm_cmpge_ps(wa, zero), _mm_cmpge_ps(wb, zero)), _mm_cmpge_ps(wc, zero))) & ((1 << std::min(4, sx1 - x + 1)) - 1);
+					if (!mask)
+						continue;
+					alignas(16) float z[4];
+					_mm_store_ps(z, _mm_add_ps(_mm_add_ps(_mm_mul_ps(wa, za), _mm_mul_ps(wb, zb)), _mm_mul_ps(wc, zc)));
+					for (int k = 0; k < 4; k++)
+						if (mask & (1 << k))
+							a_texel(x + k, y, z[k]);
 				}
 			}
 		}
