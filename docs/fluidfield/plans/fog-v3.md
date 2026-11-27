@@ -1355,6 +1355,25 @@ checks: `C:/dev/cs-deploy/tools/fog-issues/steps-5e-plan.md`. One item, one comm
   runs after TOP 4.
 - **5e4. The mover splat a cell a thread.** 64 groups a mover, one 8 x 8 sub-tile of its footprint each, no loop.
 
+### 5f. Performance round: toward 1 ms (added 2026-11-27)
+
+From the budget study (`C:/dev/cs-deploy/tools/fog-issues/budget-1ms-study.md`, options A to E, G, H). Plan, proofs and
+checks: `C:/dev/cs-deploy/tools/fog-issues/steps-5f-plan.md`. Each look trade is a setting, so Victor can A/B it; Full,
+with the cheaper noise off, draws as before.
+
+- **5f1. The gap test.** CellTop also holds the cells' lowest upper floor (less half a level) and their lower levels'
+  highest fog top: a sample between the two is in clear air between floors, stopped at one read. Exact.
+- **5f2. Sim over two frames** (setting, on). At 57 fps and over, the stir and the flow step on alternate frames, each over
+  both frames' time; the beds, the movers' splat and the contact map every frame.
+- **5f3. Cells over two frames** (setting, on). TOP 3 draws every other row of cells a frame; the whole grid on a cut or
+  when the per-cell light switches.
+- **5f4. Cheaper noise** (setting, off: a look decision). Both noise octaves in one texture, two fetches a sample.
+- **5f5. March resolution** (setting: Full, Checkerboard, Quarter; Full by default). The reduced modes march half or a
+  quarter of the half-resolution rays a frame with more steps each, and the temporal pass rebuilds the rest from them by
+  distance before its usual clamp and blend.
+- Option A (Landscape Depth gone) studied, not built: only item 20, a LOD height map, or a Distant Fog off setting removes
+  it (steps-5f-plan section 4).
+
 ### 4m. Wisps fade out within the fog's reach (added 2026-11-24, march review)
 
 **Why:** wisps fade out from the fog's top to twice its top, which with full billow and lift is 3.6 times the depth; the
