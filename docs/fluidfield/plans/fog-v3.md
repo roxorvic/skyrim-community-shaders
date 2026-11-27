@@ -1251,6 +1251,40 @@ item, one commit, one check each, in order; 5a6 is the game session the later st
 
 Not in 5a: water carrying thin fog (rule 6) waits for an agreed target look.
 
+### 5b. Visibility savings: the cells' light only where it is used (added 2026-11-26)
+
+Victor asked for three savings to be planned: the march skipped behind thick haze (A), TOP 3's per-cell light skipped for
+cells behind walls (B), and a slower sim where the fog is barely seen (C). Measured on replays of three captures (an
+exterior in heavy haze, two Bleak Falls halls); measurements, ranking and exact edits:
+`C:/dev/cs-deploy/tools/fog-issues/steps-5b-plan.md`. One item, one commit, one check.
+
+#### 5b1. The cells' light in real branches
+
+**Why:** TOP 3 wrote `PackLight(lit ? LightAt(...) * Openness(...) : 1.0)` and `lit ? CellLightAt(...) : 0.0`. HLSL's
+`?:` and `&&` evaluate both sides, and fxc kept the sun, sky, openness and local light outside any branch on `lit`: they
+were computed for every cell and level, in view or not, with fog or not, and then dropped. The frustum test (3a) saved
+nothing.
+
+**Do:** one function computes a cell's light under `[branch]` where it has fog and is in view, the unlit defaults
+elsewhere, for the fill and the main path; the far texels' test is a `[branch]` too. No other change.
+
+**Accept:** fxc: only TOP 3 changes (all 16). Replays: DrawA, LightFar, DrawB and CellLight equal bit for bit to the
+old TOP 3's; TOP 3 0.135 to 0.104 ms outdoors, 0.294 to 0.099 and 0.292 to 0.113 ms in the two halls (measured on the
+planning replays). In game: nothing to see.
+
+**Dropped, measured (2026-11-26):**
+
+- **A, the haze early-out:** in the hazy exterior capture the shared haze volume lets through 0.96 at 1000 u and 0.59 at
+  8000 u (medians); no marched ray enters the fog where it lets through under 15%. Nothing to save inside the fog's
+  reach (10240 u) unless the haze is several times thicker than in that capture.
+- **The occlusion test:** with 5b1, TOP 3's light costs 0.05 to 0.065 ms over the same pass with no light at all; a
+  4-load depth test on top saved 0.008 ms in the best hall and cost 0.003 ms outdoors, and indoors the shared max-depth
+  pyramid would have to be built for it (0.03 ms; outdoors Grass Optimizations builds it). The march's output stays
+  equal bit for bit with an exact test (so it would be safe), but it does not pay.
+- **C, a slower sim where the fog is hidden:** the per-cell sim passes (Inputs, Flux, Depth) cost 0.057 to 0.085 ms in
+  all; with three quarters of the grid hidden at a quarter rate the most it could save is 0.03 to 0.048 ms, before the
+  visibility pass, the border fluxes and the pops it would have to handle.
+
 ### 4m. Wisps fade out within the fog's reach (added 2026-11-24, march review)
 
 **Why:** wisps fade out from the fog's top to twice its top, which with full billow and lift is 3.6 times the depth; the
