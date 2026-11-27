@@ -1340,6 +1340,21 @@ pick after seeing 5d2); **5d8** fog pours over a drop as over a weir, its head i
 as the level below fills (the room over the spiral shaft drained into it); **5d9** the per-light readout of why local light misses the fog (no commit; its fix is
 planned from it); **5d10** a pool piled against a low edge spills over it.
 
+### 5e. Optimization round: the same fog for less (added 2026-11-27)
+
+From the optimization study (`C:/dev/cs-deploy/tools/fog-issues/optimization-study.md`, items 1 to 4). Plan, proofs and
+checks: `C:/dev/cs-deploy/tools/fog-issues/steps-5e-plan.md`. One item, one commit, one check each; no look change intended.
+
+- **5e1. The march reads the sun's cascade data where it uses it.** fxc lifted the cascade matrices and the shadow map's
+  size out of both march loops and held them in registers in every scene: indexed by what it cannot fold, they stay in the
+  tap's branch. FogHalf equal bit for bit, the march 0.09 to 0.13 ms faster.
+- **5e2. The composite a thread per 2 x 2 pixels.** The four share their 3 x 3 half-resolution texels; the haze over the
+  fog once per block. A quarter of the threads; the fog's light moves by under 0.3%.
+- **5e3. TOP 0 from the cells' own fog tops.** TOP 4 also writes each cell's highest fog top where it holds fog (from what
+  the march reads); TOP 0 takes the max of those in place of the beds' and columns' (kept in the grid's edge band), so it
+  runs after TOP 4.
+- **5e4. The mover splat a cell a thread.** 64 groups a mover, one 8 x 8 sub-tile of its footprint each, no loop.
+
 ### 4m. Wisps fade out within the fog's reach (added 2026-11-24, march review)
 
 **Why:** wisps fade out from the fog's top to twice its top, which with full billow and lift is 3.6 times the depth; the
