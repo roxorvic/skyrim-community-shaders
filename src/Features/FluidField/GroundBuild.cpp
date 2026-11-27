@@ -12,6 +12,7 @@
 #include <cmath>
 #include <fstream>
 #include <limits>
+#include <span>
 
 // Value-safe floats under the plugin's /fp:fast: the output must not depend on codegen (GroundBuildTest compares bytes)
 #pragma float_control(precise, on)
@@ -109,6 +110,52 @@ namespace FluidFieldSim::GroundBuild
 			const float denominator = 1.0f / (va + vb + vc);
 			return at(vb * denominator, vc * denominator);
 		}
+
+		/** @brief Calls a_texel(x, y, z) for each texel centre in [a_lo, a_hi]² (origin a_origin) inside a triangle seen from
+		 * above: the box scan's own test, run only on each row's span from the edges, a texel of slack each side. */
+		template <class F>
+		void Cover(const Triangle& a_triangle, float a_originX, float a_originY, int32_t a_lo, int32_t a_hi, F&& a_texel)
+		{
+			const float area = Area2(a_triangle.a, a_triangle.b, a_triangle.c);
+			if (std::abs(area) < 1e-4f)
+				return;
+			const float minX = std::min({ a_triangle.a[0], a_triangle.b[0], a_triangle.c[0] }), maxX = std::max({ a_triangle.a[0], a_triangle.b[0], a_triangle.c[0] });
+			const float minY = std::min({ a_triangle.a[1], a_triangle.b[1], a_triangle.c[1] }), maxY = std::max({ a_triangle.a[1], a_triangle.b[1], a_triangle.c[1] });
+			const int32_t x0 = std::max(a_lo, static_cast<int32_t>(std::ceil((minX - a_originX) / TEXEL - 0.5f))), x1 = std::min(a_hi, static_cast<int32_t>(std::floor((maxX - a_originX) / TEXEL - 0.5f)));
+			const int32_t y0 = std::max(a_lo, static_cast<int32_t>(std::ceil((minY - a_originY) / TEXEL - 0.5f))), y1 = std::min(a_hi, static_cast<int32_t>(std::floor((maxY - a_originY) / TEXEL - 0.5f)));
+			const float* corners[3] = { a_triangle.a, a_triangle.b, a_triangle.c };
+			for (int32_t y = y0; y <= y1; y++) {
+				const float py = a_originY + (y + 0.5f) * TEXEL;
+				float lo = NONE, hi = -NONE;
+				for (int e = 0; e < 3; e++) {
+					const float* p = corners[e];
+					const float* q = corners[(e + 1) % 3];
+					if ((py < p[1] && py < q[1]) || (py > p[1] && py > q[1]))
+						continue;
+					if (p[1] == q[1]) {
+						lo = std::min({ lo, p[0], q[0] });
+						hi = std::max({ hi, p[0], q[0] });
+						continue;
+					}
+					const float x = p[0] + std::clamp((py - p[1]) / (q[1] - p[1]), 0.0f, 1.0f) * (q[0] - p[0]);
+					lo = std::min(lo, x);
+					hi = std::max(hi, x);
+				}
+				int32_t sx0 = x0, sx1 = x1;
+				if (lo <= hi) {
+					sx0 = std::max(x0, static_cast<int32_t>(std::ceil((lo - a_originX) / TEXEL - 0.5f)) - 1);
+					sx1 = std::min(x1, static_cast<int32_t>(std::floor((hi - a_originX) / TEXEL - 0.5f)) + 1);
+				}
+				for (int32_t x = sx0; x <= sx1; x++) {
+					const float p[2] = { a_originX + (x + 0.5f) * TEXEL, py };
+					const float wa = Area2(a_triangle.b, a_triangle.c, p) / area;
+					const float wb = Area2(a_triangle.c, a_triangle.a, p) / area;
+					const float wc = 1.0f - wa - wb;
+					if (wa >= 0.0f && wb >= 0.0f && wc >= 0.0f)
+						a_texel(x, y, wa * a_triangle.a[2] + wb * a_triangle.b[2] + wc * a_triangle.c[2]);
+				}
+			}
+		}
 	}
 
 	void Build(const Input& a_input, std::vector<float>& o_texels)
@@ -130,46 +177,35 @@ namespace FluidFieldSim::GroundBuild
 			uint8_t face;
 			bool rock, steep, water;
 		};
-		std::vector<std::vector<Surface>> stacks(COUNT);
-		for (std::size_t i = 0; i < COUNT; i++)
-			if (a_input.land[i * 2] > NO_GROUND)
-				stacks[i].push_back({ a_input.land[i * 2], UP, false, false, (static_cast<uint32_t>(a_input.land[i * 2 + 1]) & WATER) != 0 });
-		const auto cover = [&](const Triangle& a_triangle, auto&& a_texel) {
-			const float area = Area2(a_triangle.a, a_triangle.b, a_triangle.c);
-			if (std::abs(area) < 1e-4f)
-				return;
-			const float minX = std::min({ a_triangle.a[0], a_triangle.b[0], a_triangle.c[0] }), maxX = std::max({ a_triangle.a[0], a_triangle.b[0], a_triangle.c[0] });
-			const float minY = std::min({ a_triangle.a[1], a_triangle.b[1], a_triangle.c[1] }), maxY = std::max({ a_triangle.a[1], a_triangle.b[1], a_triangle.c[1] });
-			const int32_t x0 = std::max(0, static_cast<int32_t>(std::ceil((minX - originX) / TEXEL - 0.5f))), x1 = std::min(N - 1, static_cast<int32_t>(std::floor((maxX - originX) / TEXEL - 0.5f)));
-			const int32_t y0 = std::max(0, static_cast<int32_t>(std::ceil((minY - originY) / TEXEL - 0.5f))), y1 = std::min(N - 1, static_cast<int32_t>(std::floor((maxY - originY) / TEXEL - 0.5f)));
-			for (int32_t y = y0; y <= y1; y++) {
-				for (int32_t x = x0; x <= x1; x++) {
-					const float p[2] = { originX + (x + 0.5f) * TEXEL, originY + (y + 0.5f) * TEXEL };
-					const float wa = Area2(a_triangle.b, a_triangle.c, p) / area;
-					const float wb = Area2(a_triangle.c, a_triangle.a, p) / area;
-					const float wc = 1.0f - wa - wb;
-					if (wa >= 0.0f && wb >= 0.0f && wc >= 0.0f)
-						a_texel(static_cast<std::size_t>(y) * N + x, wa * a_triangle.a[2] + wb * a_triangle.b[2] + wc * a_triangle.c[2]);
-				}
+		// Flat stacks per texel: a counting pass, then the same pass filling them (each texel's surfaces in the old order)
+		const int32_t lo = 0, hi = N - 1;
+		const auto forEach = [&](auto&& a_push) {
+			for (int32_t y = lo; y <= hi; y++)
+				for (int32_t x = lo; x <= hi; x++)
+					if (const std::size_t i = static_cast<std::size_t>(y) * N + x; a_input.land[i * 2] > NO_GROUND)
+						a_push(i, Surface{ a_input.land[i * 2], UP, false, false, (static_cast<uint32_t>(a_input.land[i * 2 + 1]) & WATER) != 0 });
+			for (const auto& triangle : a_input.triangles) {
+				const uint8_t face = triangle.kind == Kind::Underside ? DOWN : triangle.kind == Kind::Ground || triangle.flat ? UP :
+				                                                                                                                SIDE;
+				// 5d3: a water plane's faces are floors of the water kind. Outdoors only over the landscape (what hangs past it is not
+				// ground); indoors there is none (item 9)
+				Cover(triangle, originX, originY, lo, hi, [&](int32_t x, int32_t y, float z) {
+					const std::size_t i = static_cast<std::size_t>(y) * N + x;
+					if (a_input.interior || a_input.land[i * 2] > NO_GROUND)
+						a_push(i, triangle.water ? Surface{ z, UP, false, false, true } : Surface{ z, face, triangle.rock, triangle.steep, false });
+				});
 			}
 		};
-		for (const auto& triangle : a_input.triangles) {
-			const uint8_t face = triangle.kind == Kind::Underside ? DOWN : triangle.kind == Kind::Ground || triangle.flat ? UP :
-			                                                                                                                SIDE;
-			// 5d3: a water plane's faces are floors of the water kind
-			if (triangle.water) {
-				cover(triangle, [&](std::size_t i, float z) {
-					if (a_input.interior || a_input.land[i * 2] > NO_GROUND)
-						stacks[i].push_back({ z, UP, false, false, true });
-				});
-				continue;
-			}
-			// Outdoors only over the landscape (what hangs past it is not ground); indoors there is none (item 9)
-			cover(triangle, [&](std::size_t i, float z) {
-				if (a_input.interior || a_input.land[i * 2] > NO_GROUND)
-					stacks[i].push_back({ z, face, triangle.rock, triangle.steep, false });
-			});
+		std::vector<uint32_t> first(COUNT + 1, 0);
+		forEach([&](std::size_t i, const Surface&) { first[i + 1]++; });
+		for (std::size_t i = 0; i < COUNT; i++)
+			first[i + 1] += first[i];
+		std::vector<Surface> surfaces(first[COUNT]);
+		{
+			std::vector<uint32_t> cursor(first.begin(), first.end() - 1);
+			forEach([&](std::size_t i, const Surface& a_surface) { surfaces[cursor[i]++] = a_surface; });
 		}
+		const auto stackOf = [&](std::size_t i) { return std::span<Surface>(surfaces.data() + first[i], surfaces.data() + first[i + 1]); };
 
 		// Indoors the navmesh's layers per texel, on a grid NAVMESH_WIDEN texels larger each side, widened into the gaps it
 		// leaves at walls and props (so tiles agree at their seams); and the lowest layer of the triangles over each texel
@@ -203,30 +239,17 @@ namespace FluidFieldSim::GroundBuild
 		if (a_input.interior) {
 			const float gridX = originX - W * TEXEL, gridY = originY - W * TEXEL;
 			for (const auto& triangle : a_input.navmesh) {
-				const float area = Area2(triangle.a, triangle.b, triangle.c);
 				const float e1[3] = { triangle.b[0] - triangle.a[0], triangle.b[1] - triangle.a[1], triangle.b[2] - triangle.a[2] }, e2[3] = { triangle.c[0] - triangle.a[0], triangle.c[1] - triangle.a[1], triangle.c[2] - triangle.a[2] };
 				const float cross[3] = { e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };
 				const bool ramp = std::abs(cross[2]) < RAMP_FACING * std::sqrt(Dot(cross, cross));
 				if (Dot(cross, cross) > 1e-6f)
 					nav.push_back({ &triangle, { std::min({ triangle.a[0], triangle.b[0], triangle.c[0] }), std::min({ triangle.a[1], triangle.b[1], triangle.c[1] }), std::min({ triangle.a[2], triangle.b[2], triangle.c[2] }) },
 						{ std::max({ triangle.a[0], triangle.b[0], triangle.c[0] }), std::max({ triangle.a[1], triangle.b[1], triangle.c[1] }), std::max({ triangle.a[2], triangle.b[2], triangle.c[2] }) } });
-				if (std::abs(area) < 1e-4f)
-					continue;
-				const int32_t x0 = std::max(0, static_cast<int32_t>(std::ceil((std::min({ triangle.a[0], triangle.b[0], triangle.c[0] }) - gridX) / TEXEL - 0.5f)));
-				const int32_t x1 = std::min(M - 1, static_cast<int32_t>(std::floor((std::max({ triangle.a[0], triangle.b[0], triangle.c[0] }) - gridX) / TEXEL - 0.5f)));
-				const int32_t y0 = std::max(0, static_cast<int32_t>(std::ceil((std::min({ triangle.a[1], triangle.b[1], triangle.c[1] }) - gridY) / TEXEL - 0.5f)));
-				const int32_t y1 = std::min(M - 1, static_cast<int32_t>(std::floor((std::max({ triangle.a[1], triangle.b[1], triangle.c[1] }) - gridY) / TEXEL - 0.5f)));
-				for (int32_t y = y0; y <= y1; y++)
-					for (int32_t x = x0; x <= x1; x++) {
-						const float p[2] = { gridX + (x + 0.5f) * TEXEL, gridY + (y + 0.5f) * TEXEL };
-						const float wa = Area2(triangle.b, triangle.c, p) / area, wb = Area2(triangle.c, triangle.a, p) / area, wc = 1.0f - wa - wb;
-						if (wa >= 0.0f && wb >= 0.0f && wc >= 0.0f) {
-							const float z = wa * triangle.a[2] + wb * triangle.b[2] + wc * triangle.c[2];
-							addLayer(layers, layerCount, static_cast<std::size_t>(y) * M + x, z);
-							if (ramp && x >= W && x < W + N && y >= W && y < W + N)
-								addLayer(ramps, rampCount, static_cast<std::size_t>(y - W) * N + (x - W), z);
-						}
-					}
+				Cover(triangle, gridX, gridY, 0, M - 1, [&](int32_t x, int32_t y, float z) {
+					addLayer(layers, layerCount, static_cast<std::size_t>(y) * M + x, z);
+					if (ramp && x >= W && x < W + N && y >= W && y < W + N)
+						addLayer(ramps, rampCount, static_cast<std::size_t>(y - W) * N + (x - W), z);
+				});
 			}
 		}
 		std::vector<float> navUnder(COUNT, NONE);
@@ -319,7 +342,7 @@ namespace FluidFieldSim::GroundBuild
 		for (int32_t y = 0; y < N; y++) {
 			for (int32_t x = 0; x < N; x++) {
 				const std::size_t i = static_cast<std::size_t>(y) * N + x;
-				auto& stack = stacks[i];
+				const auto stack = stackOf(i);
 				std::ranges::sort(stack, {}, &Surface::z);
 				floors.clear();
 				float obstacle = NO_GROUND;
@@ -428,8 +451,9 @@ namespace FluidFieldSim::GroundBuild
 				break;
 			for (const std::size_t i : grown) {
 				upper[i] = navUnder[i];
-				const auto over = std::ranges::find_if(stacks[i], [&](const Surface& a_surface) { return a_surface.z > navUnder[i] + 0.01f; });
-				upperCeiling[i] = over != stacks[i].end() ? over->z : NONE;
+				const auto stack = stackOf(i);
+				const auto over = std::ranges::find_if(stack, [&](const Surface& a_surface) { return a_surface.z > navUnder[i] + 0.01f; });
+				upperCeiling[i] = over != stack.end() ? over->z : NONE;
 			}
 		}
 		// 5d5: a texel none of whose floors counts (a ledge cut by RAISED, a wall's top) and that nothing grew into is an obstacle at
