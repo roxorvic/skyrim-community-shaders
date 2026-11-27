@@ -281,8 +281,8 @@ private:
 	 * for the world's pixel shaders in Prepass (t104, t107: FogSunShadow.hlsli). */
 	std::unique_ptr<StructuredBuffer> sunShadowGrid;
 	/** @brief 4l: LLF's lights per cell and level (R11G11B10F, as drawA), written by TOP 3 on the cell-light path. */
-	/** @brief 2b: per cell, the highest fog top a march sample blending it and the next cells can find (R32F, as drawA),
-	 * written by TOP 4 from drawA: the march's first test. */
+	/** @brief 2b: per cell, the highest fog top a march sample blending it and the next cells can find (as drawA),
+	 * written by TOP 4 from drawA: the march's first test; 5f1: and the gap between floors (RGBA32F). */
 	winrt::com_ptr<ID3D11Texture2D> cellTop;
 	winrt::com_ptr<ID3D11ShaderResourceView> cellTopSRV;
 	winrt::com_ptr<ID3D11UnorderedAccessView> cellTopUAV;

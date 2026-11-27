@@ -78,7 +78,7 @@ Texture2DArray<float4> DrawA CELL_SLOT(t19);         // Per cell and level, toro
 Texture2DArray<float4> DrawB : register(t21);        // Likewise: x churn, y share that carries fog, z settled depth, w light (PackLight)
 Texture2D<float2> LightFar : register(t20);          // Sun and sky visibility per TOP_TEXEL past the grid, toroidal as FogTop
 Texture2DArray<float2> DrawFloor CELL_SLOT(t22);     // The solver's per-level mean floor and carrying share (FogBedCS), for TOP 3
-Texture2D<float2> CellTop : register(t30);           // 2b: the highest fog top a sample blending the cells from a texel on can find; 5a4: y the height under which a lower level applies (TOP 4)
+Texture2D<float4> CellTop : register(t30);           // 2b: the highest fog top a sample blending the cells from a texel on can find; 5a4: y the height under which a lower level applies; 5f1: z, w the gap (TOP 4)
 Texture2DArray<float3> CellLight : register(t28);    // 4l: per cell and level, as DrawA: Light Limit Fix's lights and SSGI's bounce (4s) (TOP 3)
 Texture2D<float2> Carry : register(t26);             // How far the stir carried the fog (FogCarryCS, 9a), round the grid's middle
 Texture2D<float2> BlueNoiseTexture : register(t35);  // 4x6: SSGI's spatiotemporal blue noise: 128 x 128, 64 frames stacked down
@@ -497,21 +497,29 @@ static const float INDOOR_BELOW = 22.0;
 
 /** A mean floor this low: the level has none there. */
 static const float NO_FLOOR = -1.0e6;
+/** 5f1: the gap test's bounds kept this far inside, so float rounding never lets it stop a sample CellFog would not. */
+static const float GAP_MARGIN = 1.0;
 
 /**
  * 2b: the highest fog top a sample can find where it blends the cells at a_blend and one on (CellFog's 2 x 2), on
  * either level: FogAt gives no fog over the blended floor plus the blended depth times FLUFF_REACH, and a blend never
  * rises over its highest part (5a4: inside the grid no ground fix lifts it). y: under it one of the cells' lower level
- * can be the floor under a sample (its upper floor stands over the sample, or it has none).
+ * can be the floor under a sample (its upper floor stands over the sample, or it has none). 5f1, the gap: under z no
+ * upper floor votes (the lowest less half a level), so only lower levels can, and over w no lower level's fog reaches.
  */
-float2 CellTopOf(uint2 a_blend)
+float4 CellTopOf(uint2 a_blend)
 {
-	float2 top = -1.0e30;
+	float4 top = float4(-1.0e30, -1.0e30, 1.0e30, -1.0e30);
 	[unroll] for (uint k = 0; k < 8; k++)
 	{
 		const float4 a = DrawA[uint3((a_blend + uint2(k & 1, (k >> 1) & 1)) & (Resolution - 1), k >> 2)];
-		if (a.x > NO_FLOOR)
+		if (a.x > NO_FLOOR) {
 			top.x = max(top.x, a.x + a.y * FLUFF_REACH);
+			if (k < 4)
+				top.z = min(top.z, a.x - 0.5 * LEVEL_STEP - GAP_MARGIN);
+			else
+				top.w = max(top.w, a.x + a.y * FLUFF_REACH + GAP_MARGIN);
+		}
 	}
 	[unroll] for (uint n = 0; n < 4; n++)
 	{
@@ -578,7 +586,9 @@ float4 CellFog(float3 position, out bool o_inside, out float o_ground, out float
 #if defined(CELL_TOP_CHECK)
 	overCellTop = position.z > CellTopOf(blend).x;
 #else
-	if (position.z > CellTop[blend].x)
+	// 5f1: nor in the gap between a lower level's fog and the floors over it
+	const float4 cellTop = CellTop[blend];
+	if (position.z > cellTop.x || (position.z < cellTop.z && position.z > cellTop.w))
 		return 0.0;
 #endif
 	// 5a4: one rule indoors and out. Each of the 2 x 2 cells answers from its floor under the sample: its upper level, or
@@ -1094,7 +1104,7 @@ Texture2D<float> TopIn : register(t16);  // TOP 0: CellFogTopOf per cell (5e3, T
 	TopOut[id.xy] = top;
 }
 #	elif TOP == 4
-RWTexture2D<float2> CellTopOut : register(u0);
+RWTexture2D<float4> CellTopOut : register(u0);
 RWTexture2D<float> CellFogTopOut : register(u1);  // 5e3: TOP 0's input
 
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
