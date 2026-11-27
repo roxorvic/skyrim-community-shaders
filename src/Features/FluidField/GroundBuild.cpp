@@ -40,6 +40,9 @@ namespace FluidFieldSim::GroundBuild
 		 * over it, if that is no more than this many times as far (where two bracket a floor, the lower decides); with none,
 		 * it is a sunken floor and counts. Placeholder. */
 		constexpr float BRACKET = 2.0f;
+		/** @brief 5d4: indoors, a floor more than RAISED over the lowest navmesh within this many texels (128 u) of it is raised (a
+		 * gallery's, a platform's edge); floors joined within a level keep fog only with one that is not. */
+		constexpr int32_t GALLERY_REACH = 16;
 		/** @brief Under a navmesh triangle where no floor counts, the navmesh's own height is the floor, grown in from a floor
 		 * beside it within this (a level) each texel, in at most GROW_PASSES passes (the job's margin). */
 		constexpr float GROW_STEP = 24.0f;
@@ -413,6 +416,78 @@ namespace FluidFieldSim::GroundBuild
 				upper[i] = navUnder[i];
 				const auto over = std::ranges::find_if(stacks[i], [&](const Surface& a_surface) { return a_surface.z > navUnder[i] + 0.01f; });
 				upperCeiling[i] = over != stacks[i].end() ? over->z : NONE;
+			}
+		}
+		// 5d4: indoors, a gallery or platform keeps fog only if it connects to a floor that is not raised. The floors, joined where
+		// neighbours lie within a level (GROW_STEP), form parts; a part whose every floor is raised, and that stays inside the
+		// job (past its edge is unknown), is dropped: an upper floor leaves the floor under it, a single one becomes an obstacle
+		// (its deck draws the fog's edge)
+		if (a_input.interior && !nav.empty()) {
+			// The lowest navmesh layer within GALLERY_REACH of each texel: a separable minimum over the widened layers
+			std::vector<float> lowest(static_cast<std::size_t>(M) * M, NONE), spread(lowest.size(), NONE), reach(COUNT, NONE);
+			for (std::size_t c = 0; c < lowest.size(); c++)
+				for (int k = 0; k < layerCount[c]; k++)
+					lowest[c] = std::min(lowest[c], layers[c * NAVMESH_LAYERS + k]);
+			for (int32_t y = 0; y < M; y++)
+				for (int32_t x = 0; x < M; x++)
+					for (int32_t d = std::max(0, x - GALLERY_REACH); d <= std::min(M - 1, x + GALLERY_REACH); d++)
+						spread[static_cast<std::size_t>(y) * M + x] = std::min(spread[static_cast<std::size_t>(y) * M + x], lowest[static_cast<std::size_t>(y) * M + d]);
+			for (int32_t y = 0; y < N; y++)
+				for (int32_t x = 0; x < N; x++)
+					for (int32_t d = std::max(0, y + W - GALLERY_REACH); d <= std::min(M - 1, y + W + GALLERY_REACH); d++)
+						reach[static_cast<std::size_t>(y) * N + x] = std::min(reach[static_cast<std::size_t>(y) * N + x], spread[static_cast<std::size_t>(d) * M + x + W]);
+			// A node is a texel's floor: 2 i its upper one (not an obstacle), 2 i + 1 its lower one
+			const auto height = [&](std::size_t a_node) {
+				if (a_node & 1)
+					return lower[a_node >> 1];
+				return (upperFlags[a_node >> 1] & ROCK) ? NO_GROUND : upper[a_node >> 1];
+			};
+			std::vector<uint8_t> seen(COUNT * 2, 0), dropped(COUNT * 2, 0);
+			std::vector<std::size_t> queue, part;
+			for (std::size_t seed = 0; seed < COUNT * 2; seed++) {
+				if (seen[seed] || height(seed) <= NO_GROUND)
+					continue;
+				bool keep = false;
+				part.clear();
+				queue.assign(1, seed);
+				seen[seed] = 1;
+				while (!queue.empty()) {
+					const std::size_t node = queue.back();
+					queue.pop_back();
+					part.push_back(node);
+					const std::size_t i = node >> 1;
+					const int32_t x = static_cast<int32_t>(i % N), y = static_cast<int32_t>(i / N);
+					const float z = height(node);
+					keep = keep || x == 0 || y == 0 || x == N - 1 || y == N - 1 || z - reach[i] <= RAISED;
+					for (const auto& [dx, dy] : { std::pair{ 1, 0 }, std::pair{ -1, 0 }, std::pair{ 0, 1 }, std::pair{ 0, -1 } }) {
+						if (x + dx < 0 || y + dy < 0 || x + dx >= N || y + dy >= N)
+							continue;
+						for (std::size_t level = 0; level < 2; level++) {
+							const std::size_t other = (static_cast<std::size_t>(y + dy) * N + (x + dx)) * 2 + level;
+							if (!seen[other] && height(other) > NO_GROUND && std::abs(height(other) - z) <= GROW_STEP) {
+								seen[other] = 1;
+								queue.push_back(other);
+							}
+						}
+					}
+				}
+				if (!keep)
+					for (const std::size_t node : part)
+						dropped[node] = 1;
+			}
+			for (std::size_t i = 0; i < COUNT; i++) {
+				if (dropped[i * 2 + 1])
+					lower[i] = NO_GROUND;
+				if (!dropped[i * 2])
+					continue;
+				if (lower[i] > NO_GROUND) {
+					upper[i] = lower[i];
+					upperCeiling[i] = lowerCeiling[i];
+					upperFlags[i] = lowerFlags[i];
+					steepUpper[i] = steepLower[i];
+					lower[i] = NO_GROUND;
+				} else
+					upperFlags[i] = ROCK;
 			}
 		}
 		// Indoors, an obstacle level with ground beside it is a step's edge: ground. Outdoors left as tuned

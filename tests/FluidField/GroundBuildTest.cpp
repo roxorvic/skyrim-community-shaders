@@ -122,8 +122,9 @@ namespace
 			{ "ceiling piece alone, navmesh beside at 520", { { 1283, 'u', false } }, true, {}, { 520 }, {}, 0 },
 			{ "pit 300 u under the navmeshed floor", { { 220, 'u', false } }, true, {}, { 520 }, { 220 }, 0 },
 			{ "cell with no navmesh at all", { { 0, 'u', false }, { 280, 'd', false }, { 300, 'u', false } }, true, {}, {}, { 0 }, 0 },
-			{ "gallery over a hall, both navmeshed", { { 0, 'u', false }, { 280, 'd', false }, { 300, 'u', false }, { 900, 'd', false } }, true, { 2, 303 }, {}, { 0, 300 }, 280 },
-			{ "three navmeshed floors", { { 0, 'u', false }, { 280, 'd', false }, { 300, 'u', false }, { 580, 'd', false }, { 600, 'u', false } }, true, { 2, 303, 602 }, {}, { 0, 300 }, 280 },
+			// 5d4: a gallery joined to no floor that is not raised keeps no fog (test 6 joins one)
+			{ "gallery over a hall, both navmeshed", { { 0, 'u', false }, { 280, 'd', false }, { 300, 'u', false }, { 900, 'd', false } }, true, { 2, 303 }, {}, { 0 }, 0 },
+			{ "three navmeshed floors", { { 0, 'u', false }, { 280, 'd', false }, { 300, 'u', false }, { 580, 'd', false }, { 600, 'u', false } }, true, { 2, 303, 602 }, {}, { 0 }, 0 },
 			{ "low platform 57 u over the navmesh", { { 0, 'u', false }, { 1, 'd', false }, { 60, 'u', false } }, true, { 3 }, {}, {}, 0 },
 			{ "a step 27 u over the navmesh", { { 0, 'u', false }, { 1, 'd', false }, { 30, 'u', false } }, true, { 3 }, {}, { 30 }, 0 },
 			{ "a floor 28 u over the navmesh beside it", { { 548, 'u', false } }, true, {}, { 520 }, { 548 }, 0 },
@@ -199,6 +200,26 @@ namespace
 		const float* wet = TexelAt(texels, 64, 64);
 		const uint32_t wetFlags = static_cast<uint32_t>(wet[1]) & 31;
 		pass &= Check("5. a water plane is ground of the water kind", wet[0] == 20.0f && (wetFlags & WATER) && !(wetFlags & FOG_MAY_FORM) && wet[2] <= NO_GROUND, std::format("top {:.1f} flags {}, lower {:.0f}", wet[0], wetFlags, wet[2]));
+		// 5d4: a gallery 300 u over a hall (both navmeshed) keeps its fog only when a ramp joins it to the hall
+		for (const bool joined : { false, true }) {
+			Input hall{ .x = 0, .y = 0, .settled = true, .interior = true };
+			hall.land.assign(static_cast<std::size_t>(JOB_TEXELS) * JOB_TEXELS * 2, NO_GROUND);
+			Square(hall.triangles, -256.0f, -256.0f, 1280.0f, 1280.0f, 0.0f, Kind::Ground);
+			Square(hall.navmesh, -256.0f, -256.0f, 1280.0f, 1280.0f, 2.0f, Kind::Ground);
+			Square(hall.triangles, 128.0f, 256.0f, 512.0f, 768.0f, 280.0f, Kind::Underside);
+			Square(hall.triangles, 128.0f, 256.0f, 512.0f, 768.0f, 300.0f, Kind::Ground);
+			Square(hall.navmesh, 128.0f, 256.0f, 512.0f, 768.0f, 302.0f, Kind::Ground);
+			if (joined)
+				for (auto* list : { &hall.triangles, &hall.navmesh }) {
+					const float lift = list == &hall.navmesh ? 2.0f : 0.0f;
+					list->push_back(Triangle{ .a = { 512.0f, 256.0f, 300.0f + lift }, .b = { 812.0f, 256.0f, lift }, .c = { 812.0f, 768.0f, lift }, .kind = Kind::Ground });
+					list->push_back(Triangle{ .a = { 512.0f, 256.0f, 300.0f + lift }, .b = { 812.0f, 768.0f, lift }, .c = { 512.0f, 768.0f, 300.0f + lift }, .kind = Kind::Ground });
+				}
+			Build(hall, texels);
+			const float* deck = TexelAt(texels, 40, 64);
+			const bool kept = deck[0] == 300.0f && deck[2] == 0.0f;
+			pass &= Check(joined ? "6. a gallery joined to the hall keeps its fog" : "6. a gallery joined to nothing keeps none", kept == joined, std::format("top {:.0f}, lower {:.0f}", deck[0], deck[2]));
+		}
 		std::printf("%s\n", pass ? "All cases passed" : "Some cases FAILED");
 		return pass ? 0 : 1;
 	}
