@@ -1583,13 +1583,13 @@ static const float BLUR_SPREAD = 1.2;
 
 [numthreads(8, 8, 1)] void main(uint3 dispatchID : SV_DispatchThreadID) {
 	const uint2 size = uint2(SharedData::BufferDim.xy);
-	if (any(dispatchID.xy >= size))
+	if (any(dispatchID.xy >= (size + 1) / 2))
 		return;
 
-	// The nearest 3 x 3 half-resolution texels; all clear (most of the screen): nothing to lay over, nothing more read
+	// 5e2: a thread per 2 x 2 pixels: the four share the nearest 3 x 3 half-resolution texels; all clear (most of the
+	// screen): nothing to lay over, nothing more read
 	const int2 halfMax = int2((size + 1) / 2) - 1;
-	const float2 position = (float2(dispatchID.xy) + 0.5) * 0.5 - 0.5;
-	const int2 centre = int2(floor(position + 0.5));
+	const int2 centre = int2(dispatchID.xy);
 	float4 samples[9];
 	float clearest = 1.0;
 	[unroll] for (int n = 0; n < 9; n++)
@@ -1599,51 +1599,64 @@ static const float BLUR_SPREAD = 1.2;
 	}
 	if (clearest >= 0.999)
 		return;
-
-	float2 uv = float2(dispatchID.xy + 0.5) * SharedData::BufferDim.zw;
-	uv *= FrameBuffer::DynamicResolutionParams2.xy;
-	const float distance = SurfaceDistance(DepthTexture[dispatchID.xy], uv);
-
-	// A 3 x 3 Gaussian over them (the march's jitter averages out), each weighed down by how far its surface lies from this
-	// pixel's
-	float4 fog = 0.0;
-	float weights = 0.0;
-	float nearestGap = 1e30;
-	float4 nearest = float4(0.0, 0.0, 0.0, 1.0);
-	[unroll] for (int dy = -1; dy <= 1; dy++)
-	{
-		[unroll] for (int dx = -1; dx <= 1; dx++)
-		{
-			const int2 texel = clamp(centre + int2(dx, dy), 0, halfMax);
-			const float4 sample = samples[(dy + 1) * 3 + dx + 1];
-			const float gap = abs(FogHalfDistanceIn[texel] - distance) / max(distance, 1.0);
-			const float2 offset = float2(centre + int2(dx, dy)) - position;
-			const float w = exp(-dot(offset, offset) / BLUR_SPREAD) * saturate(1.0 - gap / EDGE_TOLERANCE);
-			fog += sample * w;
-			weights += w;
-			if (gap < nearestGap) {
-				nearestGap = gap;
-				nearest = sample;
-			}
-		}
-	}
-	// No texel on this pixel's surface (a thin edge): the closest in distance
-	fog = weights > 1e-3 ? fog / weights : nearest;
-	if (fog.a >= 0.999)
-		return;
-	const float4 scene = MainRW[dispatchID.xy];
+	float distances[9];
+	[unroll] for (int m = 0; m < 9; m++)
+		distances[m] = FogHalfDistanceIn[clamp(centre + int2(m % 3 - 1, m / 3 - 1), 0, halfMax)];
 	// 4z4: right after the haze composite (t39 bound) the scene holds the haze to its surface: the fog's light dims through
-	// the haze in front of it, at the fog's own distance, and that haze stays in front
-	float3 light = fog.rgb;
+	// the haze in front of it, at the fog's own distance, and that haze stays in front. 5e2: once per block, at its middle
 	uint2 hazeSize;
 	FogHalfDistanceNow.GetDimensions(hazeSize.x, hazeSize.y);
+	float3 hazeTransmittance = 1.0, hazeLight = 0.0;
 	if (hazeSize.x > 0) {
-		const float4 farPoint = mul(FrameBuffer::CameraViewProjInverse, float4(2 * float2(uv.x, -uv.y + 1) - 1, 1.0, 1));
+		float2 blockUV = float2(dispatchID.xy * 2 + 1) * SharedData::BufferDim.zw * FrameBuffer::DynamicResolutionParams2.xy;
+		const float4 farPoint = mul(FrameBuffer::CameraViewProjInverse, float4(2 * float2(blockUV.x, -blockUV.y + 1) - 1, 1.0, 1));
 		const float3 fogPoint = normalize(farPoint.xyz / farPoint.w) * FogHalfDistanceNow[clamp(centre, 0, halfMax)].y;
-		const ViewAtmosphere::Medium haze = ViewMedium::SampleViewMedium(fogPoint, uv, LinearSampler);
-		light = fog.rgb * haze.transmittance + (1.0 - fog.a) * ColorManagement::LinearToScene(haze.luminance);
+		const ViewAtmosphere::Medium haze = ViewMedium::SampleViewMedium(fogPoint, blockUV, LinearSampler);
+		hazeTransmittance = haze.transmittance;
+		hazeLight = ColorManagement::LinearToScene(haze.luminance);
 	}
-	// The scene is stored pre-exposed (Linear Lighting); the fog is lit in plain radiance
-	MainRW[dispatchID.xy] = float4(scene.rgb * fog.a + PreExposure::Encode(light), scene.a);
+	[loop] for (uint corner = 0; corner < 4; corner++)
+	{
+		const uint2 pixel = dispatchID.xy * 2 + uint2(corner & 1, corner >> 1);
+		if (any(pixel >= size))
+			continue;
+		const float2 position = (float2(pixel) + 0.5) * 0.5 - 0.5;
+		float2 uv = float2(pixel + 0.5) * SharedData::BufferDim.zw;
+		uv *= FrameBuffer::DynamicResolutionParams2.xy;
+		const float distance = SurfaceDistance(DepthTexture[pixel], uv);
+
+		// A 3 x 3 Gaussian over them (the march's jitter averages out), each weighed down by how far its surface lies from
+		// this pixel's
+		float4 fog = 0.0;
+		float weights = 0.0;
+		float nearestGap = 1e30;
+		float4 nearest = float4(0.0, 0.0, 0.0, 1.0);
+		[unroll] for (int dy = -1; dy <= 1; dy++)
+		{
+			[unroll] for (int dx = -1; dx <= 1; dx++)
+			{
+				const float4 sample = samples[(dy + 1) * 3 + dx + 1];
+				const float gap = abs(distances[(dy + 1) * 3 + dx + 1] - distance) / max(distance, 1.0);
+				const float2 offset = float2(centre + int2(dx, dy)) - position;
+				const float w = exp(-dot(offset, offset) / BLUR_SPREAD) * saturate(1.0 - gap / EDGE_TOLERANCE);
+				fog += sample * w;
+				weights += w;
+				if (gap < nearestGap) {
+					nearestGap = gap;
+					nearest = sample;
+				}
+			}
+		}
+		// No texel on this pixel's surface (a thin edge): the closest in distance
+		fog = weights > 1e-3 ? fog / weights : nearest;
+		if (fog.a >= 0.999)
+			continue;
+		const float4 scene = MainRW[pixel];
+		float3 light = fog.rgb;
+		if (hazeSize.x > 0)
+			light = fog.rgb * hazeTransmittance + (1.0 - fog.a) * hazeLight;
+		// The scene is stored pre-exposed (Linear Lighting); the fog is lit in plain radiance
+		MainRW[pixel] = float4(scene.rgb * fog.a + PreExposure::Encode(light), scene.a);
+	}
 }
 #endif

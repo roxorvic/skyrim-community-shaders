@@ -1135,7 +1135,8 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 		globals::features::viewAtmosphere.Bind(true);
 	}
 	context->CSSetShader(groundFogCompositeCS.get(), nullptr, 0);
-	context->Dispatch(dispatch.x, dispatch.y, 1);
+	// 5e2: a thread per 2 x 2 pixels
+	context->Dispatch((dispatch.x + 1) / 2, (dispatch.y + 1) / 2, 1);
 	UnbindAll(context);
 	if (a_afterHaze) {
 		ID3D11ShaderResourceView* none[4]{};
