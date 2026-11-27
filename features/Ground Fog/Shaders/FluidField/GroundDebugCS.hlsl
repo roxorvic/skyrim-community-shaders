@@ -16,7 +16,7 @@ cbuffer GroundDebugCB : register(b0)
 	uint Resolution;      // The fog grid: cells per side, world units a cell, Pool Depth, world cell of logical texel (0, 0)
 	float CellSize;
 	float PoolDepth;
-	float Pad0;
+	uint DrawnCells;  // 5d6: 1 colours the drawn cells (DrawA) over the fog instead
 	int2 GridMin;
 	float2 Pad;
 };
@@ -25,6 +25,7 @@ Texture2D<float> DepthTexture : register(t0);
 Texture2D<float4> GroundTiles : register(t1);  // x top height, y flags (GroundTiles::Flag), z lower height, w flags
 Texture2D<float2> LandMap : register(t2);
 Texture2DArray<float4> Column : register(t3);  // Per level: x fog depth, toroidal
+Texture2DArray<float4> DrawA : register(t4);   // 5d6: per level, as the march reads it: x floor, y drawn depth
 RWTexture2D<float4> MainRW : register(u0);
 
 static const float TEXEL = 8.0;
@@ -66,6 +67,26 @@ float3 GroundColour(float3 world, uint2 pixel)
 	return colour;
 }
 
+/** 5d6: the cell the fog's draw reads at a surface, at the level the march takes there. Green fog (brighter: deeper);
+ * magenta drawn under 70% of the sim's depth (a ceiling or an edge holds it); red no vote (rock, a wall, nothing); grey out of
+ * the fog's reach; blue outside the grid. */
+float3 DrawnColour(float3 world)
+{
+	const int2 cell = int2(floor(world.xy / CellSize));
+	if (any(cell < GridMin) || any(cell >= GridMin + int(Resolution)))
+		return float3(0.05, 0.05, 0.35);
+	const uint2 texel = uint2(cell) & (Resolution - 1);
+	const float4 upper = DrawA[uint3(texel, 0)], lower = DrawA[uint3(texel, 1)];
+	const uint level = lower.x > -1e6 && world.z < upper.x - ON_GROUND ? 1 : 0;
+	const float4 drawn = level == 1 ? lower : upper;
+	if (drawn.x < -1e6)
+		return float3(0.9, 0.15, 0.1);
+	if (world.z > drawn.x + max(drawn.y * 2.4, ON_GROUND))
+		return float3(0.45, 0.45, 0.45);
+	const float3 colour = drawn.y < 0.7 * Column[uint3(texel, level)].x ? float3(0.85, 0.1, 0.85) : float3(0.2, 0.8, 0.2);
+	return lerp(colour, 1.0, 0.8 * saturate(drawn.y / PoolDepth));
+}
+
 [numthreads(8, 8, 1)] void main(uint3 dispatchID : SV_DispatchThreadID) {
 	const uint2 size = uint2(SharedData::BufferDim.xy);
 	const float depth = DepthTexture[dispatchID.xy];
@@ -76,5 +97,6 @@ float3 GroundColour(float3 world, uint2 pixel)
 	const float4 positionCS = mul(FrameBuffer::CameraViewProjInverse, float4(2 * float2(uv.x, -uv.y + 1) - 1, depth, 1));
 	const float3 world = FrameBuffer::CameraPosAdjust.xyz + positionCS.xyz / positionCS.w;
 	const float4 scene = MainRW[dispatchID.xy];
-	MainRW[dispatchID.xy] = float4(lerp(scene.rgb, GroundColour(world, dispatchID.xy) * max(dot(scene.rgb, 0.333), 0.15) * 2.0, 0.6), scene.a);
+	const float3 colour = DrawnCells != 0 ? DrawnColour(world) : GroundColour(world, dispatchID.xy);
+	MainRW[dispatchID.xy] = float4(lerp(scene.rgb, colour * max(dot(scene.rgb, 0.333), 0.15) * 2.0, 0.6), scene.a);
 }

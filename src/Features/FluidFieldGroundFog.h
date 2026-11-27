@@ -61,6 +61,8 @@ struct FluidFieldGroundFog : Feature
 	bool showNavmesh = false;
 	/** @brief Debug: colours every surface by what the fog's ground takes it for. Not saved. */
 	bool showGround = false;
+	/** @brief 5d6: debug: colours every surface by the drawn cell under it (DrawA), over the fog. Not saved. */
+	bool showDrawnCells = false;
 	/** @brief Tuning sliders for the clump noise (GroundFogCS NoiseFlow, NoiseContrast). Not saved. */
 	float noiseFlow = 1.0f, noiseContrast = 1.0f;
 
@@ -135,7 +137,7 @@ private:
 	FluidFieldSim::FogLayerParams MakeLayer() const;
 
 	void DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11UnorderedAccessView* a_main, ID3D11ShaderResourceView* a_depth, bool a_afterHaze);
-	void DrawDebug(ID3D11UnorderedAccessView* a_main, ID3D11ShaderResourceView* a_depth);
+	void DrawDebug(ID3D11UnorderedAccessView* a_main, ID3D11ShaderResourceView* a_depth, bool a_drawnCells);
 
 	/** @brief Matches GroundFogCB in GroundFogCS.hlsl. */
 	struct alignas(16) GroundFogConstants
@@ -187,7 +189,7 @@ private:
 		uint32_t resolution;
 		float cellSize;
 		float poolDepth;
-		float pad0;
+		uint32_t drawnCells;
 		int32_t gridMin[2];
 		float pad[2];
 	};

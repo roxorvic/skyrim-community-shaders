@@ -1339,6 +1339,8 @@
     "feature.extended_translucency.transparency_increase": "Transparency Increase",
     "feature.extended_translucency.transparency_increase_tooltip": "Translucent material will make the material more opaque on average, which could be different from the intent. Reduce the alpha to counter this effect and increase the dynamic range of the output.",
     "feature.fluid_field_ground_fog.actors": "Actors",
+    "feature.fluid_field_ground_fog.debug_drawn": "Show Drawn Fog Cells",
+    "feature.fluid_field_ground_fog.debug_drawn_tooltip": "Over the fog, colours every surface by the cell the fog's draw reads there: green fog (brighter: deeper), magenta drawn under 70% of the simulated depth (a ceiling or an edge holds it), red no vote (rock, a wall, nothing), grey out of the fog's reach.",
     "feature.fluid_field_ground_fog.debug_ground": "Show Ground Map",
     "feature.fluid_field_ground_fog.debug_ground_tooltip": "Colours every surface by what the fog takes it for: green ground fog may form on, red rock, yellow too steep, cyan water, grey not ground, blue not built yet (the loaded landscape). Striped: still being built. Brighter: fog lying there.",
     "feature.fluid_field_ground_fog.debug_navmesh": "Show Navmesh",

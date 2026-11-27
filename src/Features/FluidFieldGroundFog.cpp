@@ -120,6 +120,8 @@ void FluidFieldGroundFog::DrawDebugSection()
 	}
 	ImGui::Checkbox(T(TKEY("debug_ground"), "Show Ground Map"), &showGround);
 	Tooltip(T(TKEY("debug_ground_tooltip"), "Colours every surface by what the fog takes it for: green ground fog may form on, red rock, yellow too steep, cyan water, grey not ground, blue not built yet (the loaded landscape). Striped: still being built. Brighter: fog lying there."));
+	ImGui::Checkbox(T(TKEY("debug_drawn"), "Show Drawn Fog Cells"), &showDrawnCells);
+	Tooltip(T(TKEY("debug_drawn_tooltip"), "Over the fog, colours every surface by the cell the fog's draw reads there: green fog (brighter: deeper), magenta drawn under 70% of the simulated depth (a ceiling or an edge holds it), red no vote (rock, a wall, nothing), grey out of the fog's reach."));
 	ImGui::Checkbox(T(TKEY("debug_navmesh"), "Show Navmesh"), &showNavmesh);
 	Tooltip(T(TKEY("debug_navmesh_tooltip"), "Indoors, draws the cell's navmesh round you as lines (seen through walls): green level with your feet, blue below, yellow above. Fog lies on it."));
 	if (Util::Button(T(TKEY("reset_field"), "Reset Field")))
@@ -642,9 +644,12 @@ void FluidFieldGroundFog::DrawAfterWorld(bool a_afterHaze)
 	if (a_afterHaze)
 		hazeFrame = globals::state->frameCount;
 	if (showGround)
-		DrawDebug(main.UAV, depth.depthSRV);
-	else
+		DrawDebug(main.UAV, depth.depthSRV, false);
+	else {
 		DrawFog(main.texture, main.UAV, depth.depthSRV, a_afterHaze);
+		if (showDrawnCells)
+			DrawDebug(main.UAV, depth.depthSRV, true);
+	}
 	globals::game::shadowState->GetRuntimeData().stateUpdateFlags.set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);
 }
 
@@ -1199,7 +1204,7 @@ uint32_t FluidFieldGroundFog::PickCellLights(bool a_engineShadows, bool a_shadow
 	return cellLightCount;
 }
 
-void FluidFieldGroundFog::DrawDebug(ID3D11UnorderedAccessView* a_main, ID3D11ShaderResourceView* a_depth)
+void FluidFieldGroundFog::DrawDebug(ID3D11UnorderedAccessView* a_main, ID3D11ShaderResourceView* a_depth, bool a_drawnCells)
 {
 	if (drawFailed)
 		return;
@@ -1224,6 +1229,7 @@ void FluidFieldGroundFog::DrawDebug(ID3D11UnorderedAccessView* a_main, ID3D11Sha
 	constants.poolDepth = std::max(ActiveSettings().PoolDepth, ActiveSettings().GroundThickness);
 	constants.gridMin[0] = gridMin[0];
 	constants.gridMin[1] = gridMin[1];
+	constants.drawnCells = a_drawnCells ? 1 : 0;
 	if (!Upload(context, groundDebugCB, constants))
 		return;
 
@@ -1231,7 +1237,7 @@ void FluidFieldGroundFog::DrawDebug(ID3D11UnorderedAccessView* a_main, ID3D11Sha
 	ID3D11Buffer* cb = groundDebugCB.get();
 	context->CSSetConstantBuffers(0, 1, &cb);
 	BindFrameBuffers(context);
-	ID3D11ShaderResourceView* srvs[] = { a_depth, ground.GetSRV(), ground.GetLandSRV(), solver.GetColumnSRV() };
+	ID3D11ShaderResourceView* srvs[] = { a_depth, ground.GetSRV(), ground.GetLandSRV(), solver.GetColumnSRV(), drawASRV.get() };
 	context->CSSetShaderResources(0, static_cast<UINT>(std::size(srvs)), srvs);
 	context->CSSetUnorderedAccessViews(0, 1, &a_main, nullptr);
 	context->CSSetShader(groundDebugCS.get(), nullptr, 0);
