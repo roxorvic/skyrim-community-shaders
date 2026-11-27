@@ -250,7 +250,7 @@ namespace FluidFieldSim
 			return;
 		ID3D11ShaderResourceView* srvs[] = { pushers.srv.get(), bed.srv.get() };
 		ID3D11UnorderedAccessView* uavs[] = { force.uav.get() };
-		Dispatch(context, splatCS.get(), srvs, uavs, pusherCount, 1);
+		Dispatch(context, splatCS.get(), srvs, uavs, pusherCount * 64, 1);  // 5e4: FogSplatCS's SUB_TILES a mover
 	}
 
 	void FogSolver::Drift(ID3D11DeviceContext* context, const StepParams& grid, const FogLayerParams& layer)
