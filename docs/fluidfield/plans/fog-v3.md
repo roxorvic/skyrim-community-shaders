@@ -1390,6 +1390,17 @@ Plan and checks: `C:/dev/cs-deploy/tools/fog-issues/steps-5g-plan.md`; source: t
   used first); `CACHE_VERSION` 25.
 - Open (not in this round): fog forms on cold tiles before their statics are read; the land map is not cleared on load.
 
+### 5h. Fog Quality presets (added 2026-11-27)
+
+Plan and checks: `C:/dev/cs-deploy/tools/fog-issues/steps-5h-plan.md`.
+
+- **5h1. March Resolution "Native".** A ray every pixel with twice the steps; the temporal pass and the composite at full
+  resolution (`MARCH_NATIVE`). For screenshots and comparisons: several times the march's cost.
+- **5h2. Fog Quality dropdown** (Ground Fog > Quality): Low (Quarter, cheaper noise, both splits), Performance
+  (Checkerboard, cheaper noise, both splits), Balanced (Full, both splits: the defaults), High (Full, nothing split: the
+  look before 5f), Reference (Native, nothing split); Samples 24 in all. Not stored: the dropdown shows the preset the
+  settings match, else Custom.
+
 ### 4m. Wisps fade out within the fog's reach (added 2026-11-24, march review)
 
 **Why:** wisps fade out from the fog's top to twice its top, which with full billow and lift is 3.6 times the depth; the
