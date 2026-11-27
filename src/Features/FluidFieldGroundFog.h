@@ -48,6 +48,7 @@ struct FluidFieldGroundFog : Feature
 		float DistantReach = 0.9f;      ///< How far the distant fog reaches, as a share of the LOD terrain's reach
 		uint Samples = 24;              ///< Samples along each view ray (more: finer shadow edges, more cost)
 		bool SimSplit = true;           ///< 5f2: the stir and the flow on alternate frames (at 57 fps and over)
+		bool CellsSplit = true;         ///< 5f3: TOP 3 every other band of rows of cells a frame
 		// Indoors (dungeons), their own tuning; GroundFogPlaces.json's per-kind multipliers apply on top
 		float InteriorFogDensity = 0.04f;
 		float InteriorGroundThickness = 13.0f;
@@ -274,6 +275,8 @@ private:
 	std::array<winrt::com_ptr<ID3D11ShaderResourceView>, TOP_MIPS> fogTopMipSRVs;
 	std::array<winrt::com_ptr<ID3D11UnorderedAccessView>, TOP_MIPS> fogTopMipUAVs;
 	std::array<winrt::com_ptr<ID3D11ComputeShader>, 5> fogTopCS;  ///< TOP 0 to 4
+	winrt::com_ptr<ID3D11ComputeShader> fogTop3HalfCS;            ///< 5f3: TOP 3 every other band of rows a frame
+	bool lastPerCell = false;                                     ///< 5f3: the last draw's per-cell light path
 	/** @brief Items 3 and 4 (TOP 3): per cell and level (as the column), all the march reads there: drawA (floor, depth,
 	 * velocity) and drawB (churn, carrying share, settled depth, sun and sky visibility packed), both RGBA32F; and the light per top map
 	 * texel past the grid (lightFar, RG8). */

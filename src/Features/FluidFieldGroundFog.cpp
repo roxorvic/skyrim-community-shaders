@@ -40,6 +40,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	DistantReach,
 	Samples,
 	SimSplit,
+	CellsSplit,
 	InteriorFogDensity,
 	InteriorGroundThickness,
 	InteriorPoolDepth,
@@ -108,6 +109,8 @@ void FluidFieldGroundFog::DrawSettings()
 	Tooltip(T(TKEY("samples_tooltip"), "Samples along each view ray through the fog. More: finer shadow edges and wakes, but the fog costs more, roughly in proportion."));
 	ImGui::Checkbox(T(TKEY("sim_split"), "Sim Over Two Frames"), &settings.SimSplit);
 	Tooltip(T(TKEY("sim_split_tooltip"), "At 57 fps and over, the fog's swirl and its flow each step every other frame, over both frames' time: about 0.09 ms less a frame. The fog's body moves in 30 Hz steps; its clumps, the cuts round legs and the draw stay at the frame rate."));
+	ImGui::Checkbox(T(TKEY("cells_split"), "Cells Over Two Frames"), &settings.CellsSplit);
+	Tooltip(T(TKEY("cells_split_tooltip"), "The fog's cells (their depth and light for the draw) are updated in every other band of rows a frame: about 0.03 ms less a frame. Half of them are a frame older."));
 }
 
 void FluidFieldGroundFog::DrawDebugSection()
@@ -324,6 +327,7 @@ void FluidFieldGroundFog::ClearShaderCache()
 	groundFogTemporalCS = nullptr;
 	groundDebugCS = nullptr;
 	fogTopCS = {};
+	fogTop3HalfCS = nullptr;
 	drawFailed = false;
 }
 
@@ -361,6 +365,7 @@ void FluidFieldGroundFog::Release()
 void FluidFieldGroundFog::ReleaseFogTop()
 {
 	fogTopCS = {};
+	fogTop3HalfCS = nullptr;
 	drawAUAV = nullptr;
 	drawBUAV = nullptr;
 	lightFarUAV = nullptr;
@@ -887,6 +892,10 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 			if (i == 3 && globals::features::screenSpaceGI.loaded)
 				defines.emplace_back("SCREEN_SPACE_GI", "");
 			fogTopCS[i].attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\FluidField\\GroundFogCS.hlsl", defines, "cs_5_0")));
+			if (i == 3) {
+				defines.emplace_back("HALF_ROWS", "");
+				fogTop3HalfCS.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\FluidField\\GroundFogCS.hlsl", defines, "cs_5_0")));
+			}
 		}
 		if (!groundFogCS || !groundFogCompositeCS || !groundFogTemporalCS || !fogTopCS[0] || !fogTopCS[1] || !fogTopCS[2] || !fogTopCS[3] || !fogTopCS[4] || !EnsureFogTop()) {
 			logger::error("[Fluid Field] Ground fog shader failed to compile; the ground fog stays off");
@@ -1058,8 +1067,12 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 	context->PSSetShaderResources(107, 1, &noSunShadow);
 	ID3D11UnorderedAccessView* cellUAVs[] = { drawAUAV.get(), lightFarUAV.get(), drawBUAV.get(), perCell ? cellLightUAV.get() : nullptr };
 	context->CSSetUnorderedAccessViews(0, 4, cellUAVs, nullptr);
-	context->CSSetShader(fogTopCS[3].get(), nullptr, 0);
-	context->Dispatch((GRID_RESOLUTION + 7) / 8, (GRID_RESOLUTION + 7) / 8, 1);
+	// 5f3: every other band of 8 rows of cells a frame, but all of them where the rows not written would be stale: the
+	// first draw, a cut or a resize, a frame not drawn, the per-cell light switched on or off
+	const bool halfRows = settings.CellsSplit && fogTop3HalfCS && historyValid && globals::state->frameCount - fogDrawFrame <= 1 && perCell == lastPerCell;
+	lastPerCell = perCell;
+	context->CSSetShader(halfRows ? fogTop3HalfCS.get() : fogTopCS[3].get(), nullptr, 0);
+	context->Dispatch((GRID_RESOLUTION + 7) / 8, (GRID_RESOLUTION + 7) / 8 / (halfRows ? 2 : 1), 1);
 	if (!sunShadowGrid) {
 		sunShadowGrid = std::make_unique<StructuredBuffer>(StructuredBufferDesc<std::array<float, 4>>(1u), 1u, "FluidField::FogSunGrid");
 		sunShadowGrid->CreateSRV();

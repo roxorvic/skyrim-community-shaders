@@ -1384,7 +1384,14 @@ float CellLightPacked(uint3 texel, int2 cell, float3 lightPoint, float floorHeig
 }
 
 // One thread a cell and a far texel (the grid and the top map are both 512 a side)
-[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
+[numthreads(8, 8, 1)] void main(uint3 dispatchID : SV_DispatchThreadID) {
+#		if defined(HALF_ROWS)
+	// 5f3: every other band of 8 rows of cells a frame, from half the dispatch (rows interleaved one by one ran slower than
+	// the whole grid: measured)
+	const uint3 id = uint3(dispatchID.x, ((dispatchID.y >> 3) * 2 + (SharedData::FrameCount & 1)) * 8 + (dispatchID.y & 7), 0);
+#		else
+	const uint3 id = dispatchID;
+#		endif
 	if (any(id.xy >= Resolution) || any(id.xy >= uint(TOP_TEXELS)))
 		return;
 	const int2 cell = GridMin + ((int2(id.xy) - GridMin) & int(Resolution - 1));
