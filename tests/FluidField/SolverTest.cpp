@@ -160,6 +160,32 @@ namespace
 		/** @brief A level's depth per cell. */
 		std::vector<float> Depth(std::uint32_t a_level = 0) const { return Read(solver.GetDepthTexture(), 1, a_level); }
 
+		/** @brief Every slice's texels as bytes (a_texelBytes each), for bit-for-bit comparisons. */
+		std::vector<std::uint8_t> Bytes(ID3D11Resource* a_texture, std::uint32_t a_texelBytes) const
+		{
+			winrt::com_ptr<ID3D11Texture2D> texture;
+			winrt::check_hresult(a_texture->QueryInterface(texture.put()));
+			D3D11_TEXTURE2D_DESC desc{};
+			texture->GetDesc(&desc);
+			desc.Usage = D3D11_USAGE_STAGING;
+			desc.BindFlags = 0;
+			desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+			winrt::com_ptr<ID3D11Texture2D> staging;
+			winrt::check_hresult(gpu.device->CreateTexture2D(&desc, nullptr, staging.put()));
+			gpu.context->CopyResource(staging.get(), a_texture);
+			std::vector<std::uint8_t> out;
+			for (std::uint32_t slice = 0; slice < desc.ArraySize; slice++) {
+				D3D11_MAPPED_SUBRESOURCE mapped{};
+				winrt::check_hresult(gpu.context->Map(staging.get(), slice, D3D11_MAP_READ, 0, &mapped));
+				for (std::uint32_t y = 0; y < desc.Height; y++) {
+					const auto* row = static_cast<const std::uint8_t*>(mapped.pData) + y * mapped.RowPitch;
+					out.insert(out.end(), row, row + desc.Width * a_texelBytes);
+				}
+				gpu.context->Unmap(staging.get(), slice);
+			}
+			return out;
+		}
+
 		/** @brief The texture's first channel per cell (a_channels floats a texel) in one array slice. */
 		std::vector<float> Read(ID3D11Texture2D* a_texture, std::uint32_t a_channels, std::uint32_t a_slice) const
 		{
@@ -592,6 +618,29 @@ int main(int argc, char** argv)
 		pass &= Check("11. deeper at a wall's foot, most in a corner", corner > foot && foot > out1 && out1 > open && foot - open > 0.4f * pool && foot - open < 0.8f * pool,
 			std::format("corner {:.2f}, foot {:.2f}, a cell out {:.2f}, open floor {:.2f}", corner, foot, out1, open));
 		pass &= Check("11. soft (no spike), none on the tops", sharpest < 0.5f * pool && onTop < 1e-4f, std::format("sharpest {:.3f}, most on top {:.5f}", sharpest, onTop));
+	}
+
+	// 12. 5f2: the stir and the flow on alternate frames, each over the step's time, end where whole steps end, bit for bit
+	{
+		const Mover mover{ .from = { centre - 8.0f, centre }, .to = { centre + 8.0f, centre }, .radius = 24.0f, .shove = 150.0f, .velocity = { 200.0f, 0.0f }, .cut = 0.2f, .bottom = 0.0f, .top = 100.0f, .pad = 0.0f };
+		const auto ride = [&](bool a_split) {
+			Run run(gpu, solver, [&](float, float) { return std::pair{ 0.0f, std::uint32_t{ MAY_FORM } }; });
+			const StepParams grid{ .gridMin = { 0, 0 }, .cellSize = CELL, .deltaTime = DT };
+			const FogMovers movers{ .pushers = std::span(&mover, 1) };
+			for (int i = 0; i < 30; i++) {
+				if (!a_split)
+					solver.Step(gpu.context.get(), grid, Closed(), run.ground, movers);
+				else
+					for (const auto part : { FogSolver::Part::Stir, FogSolver::Part::Flow })
+						solver.Step(gpu.context.get(), grid, Closed(), run.ground, movers, [](const char*, auto&& a_run) { a_run(); }, part);
+			}
+			winrt::com_ptr<ID3D11Resource> carry;
+			solver.GetCarrySRV()->GetResource(carry.put());
+			return std::pair{ run.Bytes(solver.GetDepthTexture(), 4), run.Bytes(carry.get(), 4) };
+		};
+		const auto whole = ride(false), split = ride(true);
+		const auto carried = std::ranges::count_if(whole.second, [](std::uint8_t b) { return b != 0; });
+		pass &= Check("12. split steps end as whole ones", whole == split && carried > 0, std::format("depth {}, carry {} (carry bytes set {})", whole.first == split.first ? "equal" : "DIFFER", whole.second == split.second ? "equal" : "DIFFER", carried));
 	}
 
 	std::printf("%s\n", pass ? "All cases passed" : "Some cases FAILED");

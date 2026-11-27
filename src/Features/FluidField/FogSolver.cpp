@@ -110,7 +110,7 @@ namespace FluidFieldSim
 		resolution = 0;
 	}
 
-	void FogSolver::BeginStep(ID3D11DeviceContext* context, const StepParams& grid, const FogLayerParams& layer, const FogGround& ground, const FogMovers& movers)
+	void FogSolver::BeginStep(ID3D11DeviceContext* context, const StepParams& grid, const FogLayerParams& layer, const FogGround& ground, const FogMovers& movers, Part a_part)
 	{
 		if (!seeded) {
 			driftAge = DRIFT_INTERVAL;
@@ -144,7 +144,7 @@ namespace FluidFieldSim
 			       std::max(m.from[1], m.to[1]) + reach > windowLo[1] && std::min(m.from[1], m.to[1]) - reach < windowLo[1] + windowSize;
 		});
 		const bool wasAwake = stirIdle < STIR_SLEEP_SECONDS;
-		stirIdle = touched ? 0.0f : stirIdle + grid.deltaTime;
+		stirIdle = touched ? 0.0f : stirIdle + (a_part == Part::Flow ? 0.0f : grid.deltaTime);
 		if (wasAwake && stirIdle >= STIR_SLEEP_SECONDS)
 			ClearStir(context);
 
@@ -205,9 +205,34 @@ namespace FluidFieldSim
 		}
 		ID3D11Buffer* cb = constants.get();
 		context->CSSetConstantBuffers(0, 1, &cb);
+		stepConstants = c;
+		if (!seeded)
+			for (auto& part : partPrev)
+				std::copy_n(c.prevGridMin, 2, part);
 		prevGridMin[0] = grid.gridMin[0];
 		prevGridMin[1] = grid.gridMin[1];
 		seeded = true;
+	}
+
+	void FogSolver::UsePart(ID3D11DeviceContext* context, const StepParams& grid, Part a_part)
+	{
+		auto& last = partPrev[a_part == Part::Stir ? 0 : 1];
+		if (!std::equal(last, last + 2, stepConstants.prevGridMin)) {
+			std::copy_n(last, 2, stepConstants.prevGridMin);
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			if (SUCCEEDED(context->Map(constants.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+				std::memcpy(mapped.pData, &stepConstants, sizeof(stepConstants));
+				context->Unmap(constants.get(), 0);
+			}
+		}
+		std::copy_n(grid.gridMin, 2, last);
+	}
+
+	void FogSolver::ClearForce(ID3D11DeviceContext* context)
+	{
+		const UINT zero[4] = {};
+		if (pusherCount > 0)
+			context->ClearUnorderedAccessViewUint(force.uav.get(), zero);
 	}
 
 	void FogSolver::Dispatch(ID3D11DeviceContext* context, ID3D11ComputeShader* shader, std::span<ID3D11ShaderResourceView* const> srvs, std::span<ID3D11UnorderedAccessView* const> uavs, std::uint32_t a_groupsX, std::uint32_t a_slices)

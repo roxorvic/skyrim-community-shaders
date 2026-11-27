@@ -39,6 +39,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	Movers,
 	DistantReach,
 	Samples,
+	SimSplit,
 	InteriorFogDensity,
 	InteriorGroundThickness,
 	InteriorPoolDepth,
@@ -105,6 +106,8 @@ void FluidFieldGroundFog::DrawSettings()
 	static constexpr uint MIN_SAMPLES = 12, MAX_SAMPLES = 64;
 	ImGui::SliderScalar(T(TKEY("samples"), "Samples"), ImGuiDataType_U32, &settings.Samples, &MIN_SAMPLES, &MAX_SAMPLES, "%u", ImGuiSliderFlags_AlwaysClamp);
 	Tooltip(T(TKEY("samples_tooltip"), "Samples along each view ray through the fog. More: finer shadow edges and wakes, but the fog costs more, roughly in proportion."));
+	ImGui::Checkbox(T(TKEY("sim_split"), "Sim Over Two Frames"), &settings.SimSplit);
+	Tooltip(T(TKEY("sim_split_tooltip"), "At 57 fps and over, the fog's swirl and its flow each step every other frame, over both frames' time: about 0.09 ms less a frame. The fog's body moves in 30 Hz steps; its clumps, the cuts round legs and the draw stay at the frame rate."));
 }
 
 void FluidFieldGroundFog::DrawDebugSection()
@@ -587,7 +590,13 @@ void FluidFieldGroundFog::Prepass()
 	gridMin[1] = static_cast<int32_t>(std::floor(playerPos.y / cellSize)) - half;
 	const float step = std::min(deltaTime, 1.0f / 30.0f);
 	fogTime += step;
-	const FluidFieldSim::StepParams grid{ .gridMin = { gridMin[0], gridMin[1] }, .cellSize = cellSize, .deltaTime = step };
+	// 5f2: at 57 fps and over, the stir and the flow on alternate frames, each over both frames' time (capped as the step)
+	using Part = FluidFieldSim::FogSolver::Part;
+	const bool split = settings.SimSplit && step <= 1.0f / 57.0f;
+	if (split)
+		simParity = !simParity;
+	const Part part = !split ? Part::Both : (simParity ? Part::Stir : Part::Flow);
+	const FluidFieldSim::StepParams grid{ .gridMin = { gridMin[0], gridMin[1] }, .cellSize = cellSize, .deltaTime = split ? std::min(2.0f * step, 1.0f / 30.0f) : step };
 
 	// Moving actors push the fog; close by, their legs cut it (the contact map round the player)
 	globals::profiler->BeginPass("FluidField::Fog Movers");
@@ -600,11 +609,12 @@ void FluidFieldGroundFog::Prepass()
 	contactMin[0] = static_cast<int32_t>(std::floor(playerPos.x / FluidFieldSim::FogSolver::CONTACT_CELL)) - contactHalf;
 	contactMin[1] = static_cast<int32_t>(std::floor(playerPos.y / FluidFieldSim::FogSolver::CONTACT_CELL)) - contactHalf;
 	const FluidFieldSim::FogMovers movers{ .pushers = airSources.GetPushers(), .contacts = airSources.GetContacts(), .contactMin = { contactMin[0], contactMin[1] } };
-	solver.Step(context, grid, MakeLayer(), MakeGround(), movers, [&](const char* a_pass, auto&& a_run) {
+	const auto profiled = [&](const char* a_pass, auto&& a_run) {
 		globals::profiler->BeginPass(std::format("FluidField::{}", a_pass));
 		a_run();
 		globals::profiler->EndPass();
-	});
+	};
+	solver.Step(context, grid, MakeLayer(), MakeGround(), movers, profiled, part);
 	fogReady = true;
 }
 

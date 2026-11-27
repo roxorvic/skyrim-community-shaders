@@ -77,23 +77,41 @@ namespace FluidFieldSim
 		/** @brief The next step seeds every cell with the settled field. */
 		void Reset() { seeded = false; }
 
+		/** @brief 5f2: a step's two chains, which share only the movers' splat: the stir, and the flow (drift, inputs, flux,
+		 * depth). Either alone runs over the time given (both frames'); the beds, the splat and the contact map always run. */
+		enum class Part
+		{
+			Both,
+			Stir,
+			Flow
+		};
+
 		/**
 		 * @brief Runs one step.
 		 * @param wrap Called as `wrap(passName, runPass)` around each pass, for profiling zones.
 		 */
 		template <class Wrap>
-		void Step(ID3D11DeviceContext* context, const StepParams& grid, const FogLayerParams& layer, const FogGround& ground, const FogMovers& movers, Wrap&& wrap)
+		void Step(ID3D11DeviceContext* context, const StepParams& grid, const FogLayerParams& layer, const FogGround& ground, const FogMovers& movers, Wrap&& wrap, Part a_part = Part::Both)
 		{
-			BeginStep(context, grid, layer, ground, movers);
+			BeginStep(context, grid, layer, ground, movers, a_part);
 			wrap("Fog Bed", [&] { Bed(context, ground); });
 			wrap("Fog Targets", [&] { Targets(context); });
 			wrap("Fog Splat", [&] { Splat(context); });
-			wrap("Fog Drift", [&] { Drift(context, grid, layer); });
-			wrap("Fog Swirl", [&] { Swirl(context); });
-			wrap("Fog Carry", [&] { Carry(context); });
-			wrap("Fog Inputs", [&] { Inputs(context, layer); });
-			wrap("Fog Flux", [&] { Flux(context); });
-			wrap("Fog Depth", [&] { Depth(context); });
+			if (a_part != Part::Stir)
+				wrap("Fog Drift", [&] { Drift(context, grid, layer); });
+			if (a_part != Part::Flow) {
+				UsePart(context, grid, Part::Stir);
+				wrap("Fog Swirl", [&] { Swirl(context); });
+				wrap("Fog Carry", [&] { Carry(context); });
+			}
+			if (a_part == Part::Stir)
+				ClearForce(context);
+			if (a_part != Part::Stir) {
+				UsePart(context, grid, Part::Flow);
+				wrap("Fog Inputs", [&] { Inputs(context, layer); });
+				wrap("Fog Flux", [&] { Flux(context); });
+				wrap("Fog Depth", [&] { Depth(context); });
+			}
 			wrap("Fog Contact", [&] { Contact(context); });
 			EndStep(context);
 		}
@@ -156,7 +174,11 @@ namespace FluidFieldSim
 
 		static Layer CreateLayer(ID3D11Device* device, std::uint32_t resolution, std::uint32_t slices, DXGI_FORMAT format, const NameFn& name, const char* label);
 		static Buffer CreateMoverBuffer(ID3D11Device* device, const NameFn& name, const char* label);
-		void BeginStep(ID3D11DeviceContext* context, const StepParams& grid, const FogLayerParams& layer, const FogGround& ground, const FogMovers& movers);
+		void BeginStep(ID3D11DeviceContext* context, const StepParams& grid, const FogLayerParams& layer, const FogGround& ground, const FogMovers& movers, Part a_part);
+		/** @brief 5f2: the constants with the part's own last grid (cells new since it last ran are seeded), if not the beds'. */
+		void UsePart(ID3D11DeviceContext* context, const StepParams& grid, Part a_part);
+		/** @brief 5f2: a stir alone read this frame's splat; the flow next frame takes its own. */
+		void ClearForce(ID3D11DeviceContext* context);
 		void Bed(ID3D11DeviceContext* context, const FogGround& ground);
 		void Targets(ID3D11DeviceContext* context);
 		void Splat(ID3D11DeviceContext* context);
@@ -204,6 +226,9 @@ namespace FluidFieldSim
 		winrt::com_ptr<ID3D11SamplerState> sampler, wrapSampler;
 		winrt::com_ptr<ID3D11ComputeShader> bedCS, targetsCS, splatCS, driftCS, swirlCS, pressureCS, projectCS, carryCS, inputsCS, fluxCS, depthCS, contactCS;
 		std::int32_t prevGridMin[2]{};
+		/** @brief 5f2: the grid the stir and the flow last ran on, and the constants this step uploaded. */
+		std::int32_t partPrev[2][2]{};
+		Constants stepConstants{};
 		bool seeded = false;
 	};
 }

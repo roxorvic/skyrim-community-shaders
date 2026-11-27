@@ -47,6 +47,7 @@ struct FluidFieldGroundFog : Feature
 		uint Movers = 256;              ///< Most movers at once (64, 128 or 256); over it, the nearest to the player
 		float DistantReach = 0.9f;      ///< How far the distant fog reaches, as a share of the LOD terrain's reach
 		uint Samples = 24;              ///< Samples along each view ray (more: finer shadow edges, more cost)
+		bool SimSplit = true;           ///< 5f2: the stir and the flow on alternate frames (at 57 fps and over)
 		// Indoors (dungeons), their own tuning; GroundFogPlaces.json's per-kind multipliers apply on top
 		float InteriorFogDensity = 0.04f;
 		float InteriorGroundThickness = 13.0f;
@@ -219,6 +220,8 @@ private:
 	float cellSize = 0.0f;  ///< CELL_SIZE once stepped; 0 after a release, so the next step starts the grid again
 	bool fogReady = false;  ///< Stepped this frame
 	bool solverFailed = false;
+	/** @brief 5f2: the part the last split step ran (true: the stir). */
+	bool simParity = false;
 	/** @brief Main-thread milliseconds of the ground update, smoothed (the UI shows it). */
 	float groundMs = 0.0f;
 	float moversMs = 0.0f;  ///< Likewise, of gathering the movers

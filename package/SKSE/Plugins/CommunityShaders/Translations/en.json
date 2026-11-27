@@ -1388,6 +1388,8 @@
     "feature.fluid_field_ground_fog.samples": "Samples",
     "feature.fluid_field_ground_fog.samples_tooltip": "Samples along each view ray through the fog. More: finer shadow edges and wakes, but the fog costs more, roughly in proportion.",
     "feature.fluid_field_ground_fog.shader_compile_failed": "Ground Fog shaders failed to compile, so the fog is off. Check CommunityShaders.log.",
+    "feature.fluid_field_ground_fog.sim_split": "Sim Over Two Frames",
+    "feature.fluid_field_ground_fog.sim_split_tooltip": "At 57 fps and over, the fog's swirl and its flow each step every other frame, over both frames' time: about 0.09 ms less a frame. The fog's body moves in 30 Hz steps; its clumps, the cuts round legs and the draw stay at the frame rate.",
     "feature.fluid_field_ground_fog.tuning": "Tuning (not saved)",
     "feature.grass_collision.description": "Enables dynamic grass interactions where grass bends and moves in response to actors walking through it, creating more immersive environmental reactions.",
     "feature.grass_collision.enable": "Enable Grass Collision",
