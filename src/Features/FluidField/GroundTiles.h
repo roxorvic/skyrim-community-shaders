@@ -212,7 +212,7 @@ namespace FluidFieldSim
 		static Slot& SlotOf(std::array<Slot, SLOTS * SLOTS>& a_slots, int32_t a_x, int32_t a_y) { return a_slots[static_cast<std::size_t>(a_y & (SLOTS - 1)) * SLOTS + (a_x & (SLOTS - 1))]; }
 
 		/** @brief Worker: runs jobs nearest the player first until stopped. */
-		void Run(std::stop_token a_stop);
+		void Run(std::stop_token a_stop, unsigned a_index);
 		/** @brief Worker: rasterizes one tile's height and flags from its inputs (GroundBuild), and writes them to a_dump if given. */
 		static void Build(Job& a_job, std::vector<float>& o_texels, const std::filesystem::path& a_dump);
 		/** @brief Starts the cache folder for a worldspace. */
@@ -258,6 +258,6 @@ namespace FluidFieldSim
 		float playerPos[2]{}, travel[2]{};
 		std::filesystem::path workerCacheDir;  ///< This worldspace and load order's cache folder
 		uint64_t generation = 0;               ///< Bumped by Clear; the worker drops results from older generations
-		std::jthread worker;
+		std::vector<std::jthread> workers;
 	};
 }

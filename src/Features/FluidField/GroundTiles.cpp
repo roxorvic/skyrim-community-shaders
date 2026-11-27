@@ -59,6 +59,8 @@ namespace FluidFieldSim
 		constexpr int UPLOADS_PER_FRAME = 4;
 		/** @brief 5g: builds waiting for a worker at most (about twice the workers): inputs copied just before they are needed. */
 		constexpr std::size_t MAX_WAITING_BUILDS = 8;
+		/** @brief 5g: build workers at most (half the cores), below the game's threads. */
+		constexpr unsigned WORKERS = 4;
 		/** @brief A provisional tile is rebuilt at most this often, and looked at (settled yet?) this often. */
 		constexpr double REBUILD_SECONDS = 1.0;
 		constexpr double CHECK_SECONDS = 0.5;
@@ -403,10 +405,9 @@ namespace FluidFieldSim
 	void GroundTiles::Release()
 	{
 		Clear();
-		if (worker.joinable()) {
-			worker.request_stop();
-			worker.join();
-		}
+		for (auto& thread : workers)
+			thread.request_stop();
+		workers.clear();  // joins them
 		texture = nullptr;
 		srv = nullptr;
 		maxTexture = nullptr;
@@ -520,8 +521,9 @@ namespace FluidFieldSim
 			Clear();
 			EnterWorldspace(name);
 		}
-		if (!worker.joinable())
-			worker = std::jthread([this](std::stop_token a_stop) { Run(a_stop); });
+		if (workers.empty())
+			for (unsigned i = 0, count = std::clamp(std::thread::hardware_concurrency() / 2, 1u, WORKERS); i < count; i++)
+				SetThreadPriority(workers.emplace_back([this, i](std::stop_token a_stop) { Run(a_stop, i); }).native_handle(), THREAD_PRIORITY_BELOW_NORMAL);
 		if (!texture) {
 			const D3D11_TEXTURE2D_DESC desc{ .Width = RESIDENT_TEXELS, .Height = RESIDENT_TEXELS, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = { 1, 0 }, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE, .CPUAccessFlags = 0, .MiscFlags = 0 };
 			const D3D11_TEXTURE2D_DESC maxDesc{ .Width = SLOTS * MAX_PER_TILE, .Height = SLOTS * MAX_PER_TILE, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_FLOAT, .SampleDesc = { 1, 0 }, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE, .CPUAccessFlags = 0, .MiscFlags = 0 };
@@ -744,11 +746,11 @@ namespace FluidFieldSim
 				for (auto& job : fresh)
 					jobs.push_back(std::move(job));
 			}
-			wake.notify_one();
+			wake.notify_all();
 		}
 	}
 
-	void GroundTiles::Run(std::stop_token a_stop)
+	void GroundTiles::Run(std::stop_token a_stop, unsigned a_index)
 	{
 		std::vector<float> texels;
 		while (!a_stop.stop_requested()) {
@@ -784,7 +786,7 @@ namespace FluidFieldSim
 				if (job->settled && anyGround) {
 					std::error_code error;
 					std::filesystem::create_directories(path.parent_path(), error);
-					const auto temporary = std::filesystem::path(path).concat(".tmp");
+					const auto temporary = std::filesystem::path(path).concat(std::format(".{}.tmp", a_index));
 					std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
 					const uint32_t header[2] = { CACHE_MAGIC, CACHE_VERSION };
 					if (file.write(reinterpret_cast<const char*>(header), sizeof(header)) &&
