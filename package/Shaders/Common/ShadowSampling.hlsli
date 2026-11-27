@@ -14,6 +14,10 @@
 #	include "CloudShadows/CloudShadows.hlsli"
 #endif
 
+#if defined(GROUND_FOG)
+#	include "FluidField/FogSunShadow.hlsli"
+#endif
+
 #if defined(IBL)
 #	include "IBL/IBL.hlsli"
 #elif defined(SKYLIGHTING)
@@ -59,6 +63,11 @@ namespace ShadowSampling
 
 #if defined(CLOUD_SHADOWS)
 		worldShadow *= CloudShadows::GetCloudShadowMult(positionWS, LinearSampler);
+#endif
+
+#if defined(GROUND_FOG)
+		// Fluid Field's ground fog over the point, toward the sun
+		worldShadow *= GroundFog::SunTransmittance(positionWS + offset);
 #endif
 
 		return worldShadow;

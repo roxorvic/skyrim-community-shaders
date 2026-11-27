@@ -370,6 +370,7 @@ void FluidFieldGroundFog::ReleaseFogTop()
 	cellTopUAV = nullptr;
 	cellTopSRV = nullptr;
 	cellTop = nullptr;
+	sunShadowGrid.reset();
 	lightFar = nullptr;
 	fogTopMipSRVs = {};
 	fogTopMipUAVs = {};
@@ -514,6 +515,12 @@ FluidFieldSim::FogLayerParams FluidFieldGroundFog::MakeLayer() const
 void FluidFieldGroundFog::Prepass()
 {
 	auto& field = FluidFieldSim::Field::Get();
+	// 5c1: the fog's sun shade for the world's pixel shaders, from last frame's cells, only while they are in
+	const bool sunShadow = settings.Enabled && sunShadowGrid && drawASRV;
+	ID3D11ShaderResourceView* sunShadowCells = sunShadow ? drawASRV.get() : nullptr;
+	ID3D11ShaderResourceView* sunShadowGridSRV = sunShadow ? sunShadowGrid->SRV() : nullptr;
+	globals::d3d::context->PSSetShaderResources(104, 1, &sunShadowCells);
+	globals::d3d::context->PSSetShaderResources(107, 1, &sunShadowGridSRV);
 	if (!settings.Enabled) {
 		// Released once, so disabled costs nothing
 		if (!released) {
@@ -1027,10 +1034,20 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 		context->CSSetShaderResources(31, 4, giSRVs);
 		context->CSSetShaderResources(38, 1, &masksSRV);
 	}
+	// 5c1: drawA is written next: off the world's pixel shaders until the next Prepass binds it again
+	ID3D11ShaderResourceView* noSunShadow = nullptr;
+	context->PSSetShaderResources(104, 1, &noSunShadow);
+	context->PSSetShaderResources(107, 1, &noSunShadow);
 	ID3D11UnorderedAccessView* cellUAVs[] = { drawAUAV.get(), lightFarUAV.get(), drawBUAV.get(), perCell ? cellLightUAV.get() : nullptr };
 	context->CSSetUnorderedAccessViews(0, 4, cellUAVs, nullptr);
 	context->CSSetShader(fogTopCS[3].get(), nullptr, 0);
 	context->Dispatch((GRID_RESOLUTION + 7) / 8, (GRID_RESOLUTION + 7) / 8, 1);
+	if (!sunShadowGrid) {
+		sunShadowGrid = std::make_unique<StructuredBuffer>(StructuredBufferDesc<std::array<float, 4>>(1u), 1u, "FluidField::FogSunGrid");
+		sunShadowGrid->CreateSRV();
+	}
+	const std::array<float, 4> sunGrid{ static_cast<float>(gridMin[0]), static_cast<float>(gridMin[1]), cellSize, constants.density };
+	sunShadowGrid->Update(sunGrid.data(), sizeof(sunGrid));
 	ID3D11UnorderedAccessView* noUAVs[4]{};
 	context->CSSetUnorderedAccessViews(0, 4, noUAVs, nullptr);
 	if (bounce) {

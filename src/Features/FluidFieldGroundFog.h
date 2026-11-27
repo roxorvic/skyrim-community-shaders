@@ -89,6 +89,10 @@ struct FluidFieldGroundFog : Feature
 	/** @brief Brings the ground up to date and steps the fog. */
 	virtual void Prepass() override;
 
+	virtual inline std::string_view GetShaderDefineName() override { return "GROUND_FOG"; }
+	/** @brief 5c1: the lit world and the grass take the sun through the fog over them (FogSunShadow.hlsli). */
+	virtual bool HasShaderDefine(RE::BSShader::Type a_type) override { return a_type == RE::BSShader::Type::Lighting || a_type == RE::BSShader::Type::Grass; }
+
 	/** @brief Drops the shaders so they recompile. */
 	virtual void ClearShaderCache() override;
 
@@ -271,6 +275,9 @@ private:
 	winrt::com_ptr<ID3D11Texture2D> drawA, drawB, lightFar;
 	winrt::com_ptr<ID3D11ShaderResourceView> drawASRV, drawBSRV, lightFarSRV;
 	winrt::com_ptr<ID3D11UnorderedAccessView> drawAUAV, drawBUAV, lightFarUAV;
+	/** @brief 5c1: the grid drawA was last written for (x, y its first cell, z the cell size, w Density), with drawA bound
+	 * for the world's pixel shaders in Prepass (t104, t107: FogSunShadow.hlsli). */
+	std::unique_ptr<StructuredBuffer> sunShadowGrid;
 	/** @brief 4l: LLF's lights per cell and level (R11G11B10F, as drawA), written by TOP 3 on the cell-light path. */
 	/** @brief 2b: per cell, the highest fog top a march sample blending it and the next cells can find (R32F, as drawA),
 	 * written by TOP 4 from drawA: the march's first test. */
