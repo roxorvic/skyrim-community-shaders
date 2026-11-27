@@ -243,6 +243,9 @@ static const uint TILE_MAY_FORM = 1, TILE_ROCK = 2, TILE_STEEP = 4, TILE_WATER =
 static const float GAP_SCALE = 32.0;
 /** Fog under an overhang stays this far under its underside, fading over it. */
 static const float CEILING_MARGIN = 6.0;
+/** 5d5: toward a cell with no floor at all the drawn depth fades to nothing over this many cells, rounded (with that cell
+ * filled with no fog, the fog's edge there is a slope about two cells wide, not a wall). */
+static const float EDGE_FADE = 2.0;
 static const float NO_GROUND = -1.0e6;
 /** World units over which a contact cut fades at its top and bottom. */
 static const float CONTACT_SOFTNESS = 4.0;
@@ -1353,6 +1356,8 @@ float CellLightPacked(uint3 texel, int2 cell, float3 lightPoint, float floorHeig
 	const float2 centre = (float2(cell) + 0.5) * CellSize;
 	// 3a: every sample that reads a cell lies within its neighbours (the 2 x 2 blend) and the fog's height over its floor
 	const float viewReach = 3.0 * CellSize + MaxDepth * FLUFF_REACH + LEVEL_STEP + INDOOR_BELOW;
+	// 5d5: the squared distance, in cells, to the nearest cell round it with no floor at all (level 0 closed), from level 0
+	float edgeSquared = 4.0;
 	[unroll] for (uint level = 0; level < 2; level++)
 	{
 		// The march's cell (item 4); light only where fog lies (the march reads it only there)
@@ -1365,8 +1370,9 @@ float CellLightPacked(uint3 texel, int2 cell, float3 lightPoint, float floorHeig
 		// A top-level cell under a rock or log (the sim keeps fog out of it whole; floorless where wholly covered): filled
 		// from the ground cells round it, radially weighted, so the march's 2 x 2 blend never steps at a log's foot (its
 		// edge traced the cell grid); the log's own surface draws the edge. 5a1: only from the neighbours within a level of the
-		// lowest of them (a cell by a bridge's foot took the mean of the road and the deck)
-		if (level == 0 && bed.z != 2.0 && (bed.z == 1.0 || drawFloor.x <= NO_FLOOR)) {
+		// lowest of them (a cell by a bridge's foot took the mean of the road and the deck). 5d5: a cell with no floor at all
+		// (closed) beside fog too, with no fog: it votes no fog in the march, so the fog thins toward it, not a wall of it
+		if (level == 0 && (bed.z == 1.0 || bed.z == 2.0 || drawFloor.x <= NO_FLOOR)) {
 			float lowest = 1e30;
 			[unroll] for (int ly = -1; ly <= 1; ly++)
 			{
@@ -1403,7 +1409,7 @@ float CellLightPacked(uint3 texel, int2 cell, float3 lightPoint, float floorHeig
 				fill /= weights;
 				fillB /= weights;
 				floorFill /= weights;
-				DrawAOut[texel] = float4(open ? drawFloor.x : floorFill, fill.xyz);
+				DrawAOut[texel] = float4(open ? drawFloor.x : floorFill, bed.z == 2.0 ? 0.0 : fill.x, fill.yz);
 				const float3 fillPoint = float3(centre, floorFill + 0.5 * fill.x);
 				DrawBOut[texel] = float4(fill.w, fillB.x, fillB.y, CellLightPacked(texel, cell, fillPoint, floorFill, fill.x > 0.5, viewReach));
 				continue;
@@ -1422,6 +1428,8 @@ float CellLightPacked(uint3 texel, int2 cell, float3 lightPoint, float floorHeig
 				const uint3 otherTexel = uint3(uint2(other) & (Resolution - 1), level);
 				const float otherKind = Bed[otherTexel].z;
 				const float otherFloor = DrawFloor[otherTexel].x;
+				if (level == 0 && otherKind == 2.0 && all(other >= GridMin) && all(other < GridMin + int(Resolution)))
+					edgeSquared = min(edgeSquared, float(sx * sx + sy * sy));
 				if (any(other < GridMin) || any(other >= GridMin + int(Resolution)) || otherKind == 1.0 || otherKind == 2.0 || otherFloor <= NO_FLOOR || abs(otherFloor - drawFloor.x) >= LEVEL_STEP)
 					continue;
 				const float w = (sx == 0 ? 2.0 : 1.0) * (sy == 0 ? 2.0 : 1.0);
@@ -1433,7 +1441,7 @@ float CellLightPacked(uint3 texel, int2 cell, float3 lightPoint, float floorHeig
 		// 5a5: drawn no deeper than its fog's highest reach stays under the level's ceiling (a table, a low overhang); 5d1: by
 		// the share of its floors under it (Bed.w: floor(ceiling) + share / 2), so no single texel caps the cell
 		const float capped = 2.0 * frac(bed.w);
-		const float depth = lerp(smoothedColumn.x, min(smoothedColumn.x, max(floor(bed.w) - CEILING_MARGIN - drawFloor.x, 0.0) / FLUFF_REACH), capped);
+		const float depth = lerp(smoothedColumn.x, min(smoothedColumn.x, max(floor(bed.w) - CEILING_MARGIN - drawFloor.x, 0.0) / FLUFF_REACH), capped) * smoothstep(0.5, EDGE_FADE, sqrt(edgeSquared));
 		DrawAOut[texel] = float4(open ? drawFloor.x : -1.0e7, depth, smoothedColumn.yz);
 		const float3 lightPoint = float3(centre, bed.x + 0.5 * depth);
 		DrawBOut[texel] = float4(smoothedColumn.w, drawFloor.y, settled, CellLightPacked(texel, cell, lightPoint, drawFloor.x, open && depth > 0.5, viewReach));

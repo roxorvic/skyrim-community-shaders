@@ -303,6 +303,7 @@ namespace FluidFieldSim::GroundBuild
 		};
 		std::vector<float> upper(COUNT, NO_GROUND), upperCeiling(COUNT, NONE), lower(COUNT, NO_GROUND), lowerCeiling(COUNT, NONE);
 		std::vector<uint8_t> upperFlags(COUNT, 0), lowerFlags(COUNT, 0), steepUpper(COUNT, 0), steepLower(COUNT, 0);
+		std::vector<float> rejected(COUNT, NO_GROUND);  // 5d5: the lowest floor of a texel none of whose floors counts
 		std::vector<Floor> floors;
 		for (int32_t y = 0; y < N; y++) {
 			for (int32_t x = 0; x < N; x++) {
@@ -382,6 +383,8 @@ namespace FluidFieldSim::GroundBuild
 					upper[i] = obstacle;
 					upperFlags[i] = ROCK;
 				}
+				if (keptCount == 0 && !floors.empty())
+					rejected[i] = floors.front().z;
 				if (keptCount == 2) {
 					const Floor& base = floors[kept[0]];
 					lower[i] = base.z;
@@ -418,6 +421,15 @@ namespace FluidFieldSim::GroundBuild
 				upperCeiling[i] = over != stacks[i].end() ? over->z : NONE;
 			}
 		}
+		// 5d5: a texel none of whose floors counts (a ledge cut by RAISED, a wall's top) and that nothing grew into is an obstacle at
+		// the lowest of them, as a rock: the draw fills it from the floors round it and its own surfaces draw the fog's edge (as
+		// no floor it stopped the fog in a wall, stepped per texel); the step-edge rule below makes one level with ground beside
+		// it ground again
+		for (std::size_t i = 0; i < COUNT; i++)
+			if (upper[i] <= NO_GROUND && rejected[i] > NO_GROUND) {
+				upper[i] = rejected[i];
+				upperFlags[i] = ROCK;
+			}
 		// 5d4: indoors, a gallery or platform keeps fog only if it connects to a floor that is not raised. The floors, joined where
 		// neighbours lie within a level (GROW_STEP), form parts; a part whose every floor is raised, and that stays inside the
 		// job (past its edge is unknown), is dropped: an upper floor leaves the floor under it, a single one becomes an obstacle

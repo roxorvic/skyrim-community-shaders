@@ -43,7 +43,7 @@ namespace FluidFieldSim
 		constexpr float LEAN_FACING = -0.1f;
 
 		/** @brief Bump when the build changes: older cached tiles are ignored. */
-		constexpr uint32_t CACHE_VERSION = 23;
+		constexpr uint32_t CACHE_VERSION = 24;
 		/** @brief Indoors, seconds after entering before a tile may settle (outdoors the landscape's loading gives the
 		 * statics' 3D that time: indoors, tiles settled empty before the room had loaded, and were cached so). */
 		constexpr double INTERIOR_SETTLE_SECONDS = 5.0;

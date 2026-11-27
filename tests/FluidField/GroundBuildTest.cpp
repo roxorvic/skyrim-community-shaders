@@ -220,6 +220,9 @@ namespace
 			const bool kept = deck[0] == 300.0f && deck[2] == 0.0f;
 			pass &= Check(joined ? "6. a gallery joined to the hall keeps its fog" : "6. a gallery joined to nothing keeps none", kept == joined, std::format("top {:.0f}, lower {:.0f}", deck[0], deck[2]));
 		}
+		// 5d5: a floor 32 u over the navmesh beside it (cut by RAISED) is an obstacle at its own height, not a hole
+		const auto cut = Stack({ { 552, 'u', false } }, true, {}, { 520 });
+		pass &= Check("7. a cut floor is an obstacle at its height", cut[0] == 552.0f && (static_cast<uint32_t>(cut[1]) & ROCK), std::format("top {:.1f} flags {:.0f}", cut[0], cut[1]));
 		std::printf("%s\n", pass ? "All cases passed" : "Some cases FAILED");
 		return pass ? 0 : 1;
 	}
