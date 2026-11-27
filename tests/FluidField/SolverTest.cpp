@@ -486,7 +486,7 @@ int main(int argc, char** argv)
 		};
 		const auto matches = [&] {
 			return same(solver.GetBedTexture(), reference.GetBedTexture(), 16) && same(solver.GetDrawFloorTexture(), reference.GetDrawFloorTexture(), 8) &&
-			       same(solver.GetTargetsTexture(), reference.GetTargetsTexture(), 2);
+			       same(solver.GetTargetsTexture(), reference.GetTargetsTexture(), 4);
 		};
 		const auto step = [&](FogSolver& a_solver, std::int32_t a_x, std::int32_t a_y) {
 			a_solver.Step(gpu.context.get(), StepParams{ .gridMin = { a_x, a_y }, .cellSize = CELL, .deltaTime = DT }, Closed(), run.ground);
@@ -563,6 +563,35 @@ int main(int argc, char** argv)
 		const auto [shedSharpest, shedLopsided] = ride(true);
 		pass &= Check("10. a shedding wake is lopsided", shedLopsided > 1.5f * steadyLopsided, std::format("lopsided {:.3f} steady, {:.3f} shedding", steadyLopsided, shedLopsided));
 		pass &= Check("10. shedding sharpens nothing", shedSharpest <= steadySharpest, std::format("sharpest {:.3f} steady, {:.3f} shedding", steadySharpest, shedSharpest));
+	}
+
+	// 11. 5c4: fog pools at the feet of walls and deepest in an inner corner, conserved, softly (no spike), and none climbs
+	//     onto the walls' tops. Walls 100 high along x < 160 and y < 160 round a flat floor
+	{
+		FogLayerParams layer = Closed();
+		layer.gravity = 300.0f;  // Stiffer than the game's, so it settles within the run (as case 2)
+		layer.fluxDamping = 1.5f;
+		Run run(gpu, solver, [&](float x, float y) { return x < 160.0f || y < 160.0f ? std::pair{ 100.0f, std::uint32_t{ 0 } } : std::pair{ 0.0f, std::uint32_t{ MAY_FORM } }; });
+		run.Step(layer, 1);
+		const float before = Sum(run.Depth());
+		run.Step(layer, 1500);
+		const auto depth = run.Depth();
+		const float after = Sum(depth);
+		// Cells 10..: the floor; along y = 40 the wall at x 9 and the open floor from x 20
+		const float corner = depth[At(10, 10)], foot = depth[At(10, 40)], out1 = depth[At(11, 40)], open = depth[At(30, 40)];
+		float onTop = 0.0f, sharpest = 0.0f;
+		for (int y = 0; y < static_cast<int>(N); y++)
+			for (int x = 0; x < static_cast<int>(N); x++) {
+				if (x < 10 || y < 10)
+					onTop = std::max(onTop, depth[At(x, y)]);
+				else if (x > 10 && y > 10 && x < static_cast<int>(N) - 1 && y < static_cast<int>(N) - 1)
+					sharpest = std::max(sharpest, std::abs(4.0f * depth[At(x, y)] - depth[At(x + 1, y)] - depth[At(x - 1, y)] - depth[At(x, y + 1)] - depth[At(x, y - 1)]));
+			}
+		const float pool = 0.5f * layer.groundThickness;  // FogFluxCS WALL_POOL
+		pass &= Check("11. pooling at walls conserves fog", std::abs(after - before) <= 1e-3f * before, std::format("{:.2f} -> {:.2f}", before, after));
+		pass &= Check("11. deeper at a wall's foot, most in a corner", corner > foot && foot > out1 && out1 > open && foot - open > 0.4f * pool && foot - open < 0.8f * pool,
+			std::format("corner {:.2f}, foot {:.2f}, a cell out {:.2f}, open floor {:.2f}", corner, foot, out1, open));
+		pass &= Check("11. soft (no spike), none on the tops", sharpest < 0.5f * pool && onTop < 1e-4f, std::format("sharpest {:.3f}, most on top {:.5f}", sharpest, onTop));
 	}
 
 	std::printf("%s\n", pass ? "All cases passed" : "Some cases FAILED");

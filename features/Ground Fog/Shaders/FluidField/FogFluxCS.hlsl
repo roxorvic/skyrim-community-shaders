@@ -13,6 +13,15 @@ RWTexture2DArray<float4> Flux : register(u0);
 
 /** Seconds of wind speed taken as surface tilt: at 80 units a second, 16 units a cell (climbs about 15 degrees). */
 static const float WIND_HEAD = 0.2;
+/** 5c4: how much lower a wholly sheltered cell (an inner corner) stands to the flow, times Ground Thickness: its fog stands
+ * that much deeper at rest (a straight wall's foot 0.63 of it). Only moves fog. */
+static const float WALL_POOL = 0.5;
+
+/** 5c4: a level's shelter (FogTargetsCS Shelter); the lower level has none. */
+float ShelterOf(int2 cell, uint level)
+{
+	return level == 0 ? float((Targets[TexelOf(cell)] >> 16) & 255) / 255.0 : 0.0;
+}
 
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
 	if (any(id.xy >= Resolution))
@@ -26,6 +35,7 @@ static const float WIND_HEAD = 0.2;
 		return;
 	}
 	const float surface = bed.x + depth;
+	const float shelter = ShelterOf(cell, level);
 	const float4 old = FluxIn[id] * exp(-FluxDamping * DeltaTime);
 	float outflow[4] = { old.x, old.y, old.z, old.w };
 	[unroll] for (int d = 0; d < 4; d++)
@@ -38,7 +48,8 @@ static const float WIND_HEAD = 0.2;
 			const float4 otherBed = Bed[there];
 			open = !(otherBed.z == KIND_ROCK && (bed.z == KIND_ROCK ? bed.x < otherBed.x : bed.x <= otherBed.x));
 			// The weather's wind as pressure: as if the fog's surface tilted downwind, so it climbs windward slopes, slips off ridges
-			fall = surface - otherBed.x - DepthIn[there] + dot(float2(WindX, WindY), float2(DIRECTIONS[d])) * WIND_HEAD;
+			// 5c4: and toward shelter, as if the sheltered cell stood lower
+			fall = surface - otherBed.x - DepthIn[there] + dot(float2(WindX, WindY), float2(DIRECTIONS[d])) * WIND_HEAD + WALL_POOL * GroundThickness * (ShelterOf(cell + DIRECTIONS[d], uint(target)) - shelter);
 		}
 		outflow[d] = open ? max(outflow[d] + DeltaTime * Gravity * fall / CellSize, 0.0) : 0.0;
 	}

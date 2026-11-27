@@ -51,7 +51,7 @@ namespace FluidFieldSim
 		carry[0] = CreateLayer(device, CARRY_TEXELS, 1, DXGI_FORMAT_R16G16_FLOAT, name, "Carry A");
 		carry[1] = CreateLayer(device, CARRY_TEXELS, 1, DXGI_FORMAT_R16G16_FLOAT, name, "Carry B");
 		drawFloor = CreateLayer(device, a_resolution, LEVELS, DXGI_FORMAT_R32G32_FLOAT, name, "Draw Floor");
-		targets = CreateLayer(device, a_resolution, 1, DXGI_FORMAT_R16_UINT, name, "Targets");
+		targets = CreateLayer(device, a_resolution, 1, DXGI_FORMAT_R32_UINT, name, "Targets");  // 5c4: the shelter in bits 16-23
 		depth = CreateLayer(device, a_resolution, LEVELS, DXGI_FORMAT_R32_FLOAT, name, "Depth");
 		velocity = CreateLayer(device, a_resolution, LEVELS, DXGI_FORMAT_R16G16_FLOAT, name, "Velocity");
 		column = CreateLayer(device, a_resolution, LEVELS, DXGI_FORMAT_R16G16B16A16_FLOAT, name, "Column");
