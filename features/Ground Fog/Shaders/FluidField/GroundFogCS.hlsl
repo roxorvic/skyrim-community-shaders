@@ -190,11 +190,12 @@ static const float LOWEST_SUN = 0.35;
 /** First step length from each end of a ray, world units: finer than the layer is thick. */
 static const float FIRST_STEP = 4.0;
 /** A ray takes a step per this much of its band, world units, up to StepCount (2a: short rays cost less). 5f5: the
- * reduced marches take 1.5 (checkerboard) or 2 (quarter) times the steps. */
+ * reduced marches take 1.5 (checkerboard) or 2 (quarter) times the steps. 5h: Native (MARCH_NATIVE), a ray a pixel, twice
+ * the steps; the march, its temporal pass and the composite on full-size textures. */
 #if MARCH_SPLIT == 2
 static const float STEP_SPAN = 11.0;
 #	define MARCH_STEPS(n) ((n) * 3u / 2u)
-#elif MARCH_SPLIT == 4
+#elif MARCH_SPLIT == 4 || defined(MARCH_NATIVE)
 static const float STEP_SPAN = 8.0;
 #	define MARCH_STEPS(n) ((n) * 2u)
 #else
@@ -1556,7 +1557,11 @@ static const float BLEND_NEW = 0.15;
 #	if !defined(MARCH_SPLIT)
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
 	const uint2 size = uint2(SharedData::BufferDim.xy);
+#		if defined(MARCH_NATIVE)
+	const uint2 halfSize = size;
+#		else
 	const uint2 halfSize = (size + 1) / 2;
+#		endif
 	if (any(id.xy >= halfSize))
 		return;
 	const float4 now = FogNow[id.xy];
@@ -1566,7 +1571,11 @@ static const float BLEND_NEW = 0.15;
 	float4 result = now;
 	if (HasHistory != 0) {
 		// The fog this texel shows, camera-relative, and where it was on screen last frame
+#		if defined(MARCH_NATIVE)
+		float2 uv = (float2(id.xy) + 0.5) * SharedData::BufferDim.zw * FrameBuffer::DynamicResolutionParams2.xy;
+#		else
 		float2 uv = (float2(id.xy * 2) + 1.0) * SharedData::BufferDim.zw * FrameBuffer::DynamicResolutionParams2.xy;
+#		endif
 		const float4 farPoint = mul(FrameBuffer::CameraViewProjInverse, float4(2 * float2(uv.x, -uv.y + 1) - 1, 1.0, 1));
 		const float3 direction = normalize(farPoint.xyz / farPoint.w);
 		const float3 moved = FrameBuffer::CameraPosAdjust.xyz - FrameBuffer::CameraPreviousPosAdjust.xyz;
@@ -1806,7 +1815,11 @@ float3 LandscapePoint(uint2 pixel, uint2 size)
 
 [numthreads(8, 8, 1)] void main(uint3 threadID : SV_DispatchThreadID) {
 	const uint2 size = uint2(SharedData::BufferDim.xy);
+#	if defined(MARCH_NATIVE)
+	const uint2 halfSize = size;
+#	else
 	const uint2 halfSize = (size + 1) / 2;
+#	endif
 #	if MARCH_SPLIT == 2
 	// 5f5: a checkerboard of the texels a frame, alternating, from half the threads (so whole waves are idle, not every
 	// other ray); the temporal pass rebuilds the rest
@@ -1819,6 +1832,10 @@ float3 LandscapePoint(uint2 pixel, uint2 size)
 	if (any(dispatchID.xy >= halfSize))
 		return;
 
+#	if defined(MARCH_NATIVE)
+	const uint2 pixel = dispatchID.xy;
+	const float depth = DepthTexture[pixel];
+#	else
 	// The nearest of its four pixels: fog marched to a far surface would spill over a near one's edge
 	uint2 pixel = min(dispatchID.xy * 2, size - 1);
 	float depth = DepthTexture[pixel];
@@ -1831,6 +1848,7 @@ float3 LandscapePoint(uint2 pixel, uint2 size)
 			pixel = other;
 		}
 	}
+#	endif
 
 	float2 uv = float2(pixel + 0.5) * SharedData::BufferDim.zw;
 	uv *= FrameBuffer::DynamicResolutionParams2.xy;
@@ -1857,12 +1875,21 @@ static const float BLUR_SPREAD = 1.2;
 
 [numthreads(8, 8, 1)] void main(uint3 dispatchID : SV_DispatchThreadID) {
 	const uint2 size = uint2(SharedData::BufferDim.xy);
+#	if defined(MARCH_NATIVE)
+	if (any(dispatchID.xy >= size))
+		return;
+#	else
 	if (any(dispatchID.xy >= (size + 1) / 2))
 		return;
+#	endif
 
 	// 5e2: a thread per 2 x 2 pixels: the four share the nearest 3 x 3 half-resolution texels; all clear (most of the
 	// screen): nothing to lay over, nothing more read
+#	if defined(MARCH_NATIVE)
+	const int2 halfMax = int2(size) - 1;
+#	else
 	const int2 halfMax = int2((size + 1) / 2) - 1;
+#	endif
 	const int2 centre = int2(dispatchID.xy);
 	float4 samples[9];
 	float clearest = 1.0;
@@ -1882,19 +1909,30 @@ static const float BLUR_SPREAD = 1.2;
 	FogHalfDistanceNow.GetDimensions(hazeSize.x, hazeSize.y);
 	float3 hazeTransmittance = 1.0, hazeLight = 0.0;
 	if (hazeSize.x > 0) {
+#	if defined(MARCH_NATIVE)
+		float2 blockUV = (float2(dispatchID.xy) + 0.5) * SharedData::BufferDim.zw * FrameBuffer::DynamicResolutionParams2.xy;
+#	else
 		float2 blockUV = float2(dispatchID.xy * 2 + 1) * SharedData::BufferDim.zw * FrameBuffer::DynamicResolutionParams2.xy;
+#	endif
 		const float4 farPoint = mul(FrameBuffer::CameraViewProjInverse, float4(2 * float2(blockUV.x, -blockUV.y + 1) - 1, 1.0, 1));
 		const float3 fogPoint = normalize(farPoint.xyz / farPoint.w) * FogHalfDistanceNow[clamp(centre, 0, halfMax)].y;
 		const ViewAtmosphere::Medium haze = ViewMedium::SampleViewMedium(fogPoint, blockUV, LinearSampler);
 		hazeTransmittance = haze.transmittance;
 		hazeLight = ColorManagement::LinearToScene(haze.luminance);
 	}
+#	if defined(MARCH_NATIVE)
+	[loop] for (uint corner = 0; corner < 1; corner++)
+	{
+		const uint2 pixel = dispatchID.xy;
+		const float2 position = float2(pixel);
+#	else
 	[loop] for (uint corner = 0; corner < 4; corner++)
 	{
 		const uint2 pixel = dispatchID.xy * 2 + uint2(corner & 1, corner >> 1);
 		if (any(pixel >= size))
 			continue;
 		const float2 position = (float2(pixel) + 0.5) * 0.5 - 0.5;
+#	endif
 		float2 uv = float2(pixel + 0.5) * SharedData::BufferDim.zw;
 		uv *= FrameBuffer::DynamicResolutionParams2.xy;
 		const float distance = SurfaceDistance(DepthTexture[pixel], uv);

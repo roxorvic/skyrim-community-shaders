@@ -50,7 +50,7 @@ struct FluidFieldGroundFog : Feature
 		bool SimSplit = true;           ///< 5f2: the stir and the flow on alternate frames (at 57 fps and over)
 		bool CellsSplit = true;         ///< 5f3: TOP 3 every other band of rows of cells a frame
 		bool NoiseOneFetch = false;     ///< 5f4: both noise octaves in one texture, two fetches a sample
-		uint MarchResolution = 0;       ///< 5f5: the rays marched a frame: 0 all, 1 a checkerboard, 2 a quarter (rebuilt)
+		uint MarchResolution = 0;       ///< 5f5: the rays marched a frame: 0 all, 1 a checkerboard, 2 a quarter (rebuilt), 3 every pixel (5h)
 		// Indoors (dungeons), their own tuning; GroundFogPlaces.json's per-kind multipliers apply on top
 		float InteriorFogDensity = 0.04f;
 		float InteriorGroundThickness = 13.0f;
@@ -232,7 +232,8 @@ private:
 	float groundMs = 0.0f;
 	float moversMs = 0.0f;  ///< Likewise, of gathering the movers
 	winrt::com_ptr<ID3D11ComputeShader> groundFogCS;
-	winrt::com_ptr<ID3D11ComputeShader> groundFogCompositeCS;  ///< Lays the half-resolution fog over the scene
+	winrt::com_ptr<ID3D11ComputeShader> groundFogCompositeCS;        ///< Lays the half-resolution fog over the scene
+	winrt::com_ptr<ID3D11ComputeShader> groundFogCompositeNativeCS;  ///< 5h: the same for Native, compiled on first use
 	winrt::com_ptr<ID3D11ComputeShader> groundDebugCS;
 	winrt::com_ptr<ID3D11Buffer> groundFogCB;
 	winrt::com_ptr<ID3D11Buffer> groundDebugCB;
@@ -240,9 +241,9 @@ private:
 	/** @brief Tiling noise for the fog (GroundFogCS), built once, kept in memory, and its wrapping sampler. */
 	std::array<winrt::com_ptr<ID3D11ShaderResourceView>, 4> noiseSRVs;  ///< Detail and clumps (3D), banks (2D), 5f4: both (3D)
 	/** @brief 5f4, 5f5: the march by resolution (x 2) and noise (+ 1), compiled on first use (0 is groundFogCS); the
-	 * temporal pass for the checkerboard and the quarter, which rebuilds the rays not marched. */
-	std::array<winrt::com_ptr<ID3D11ComputeShader>, 6> marchCS;
-	std::array<winrt::com_ptr<ID3D11ComputeShader>, 2> temporalSplitCS;
+	 * temporal pass for the checkerboard and the quarter, which rebuilds the rays not marched, and 5h Native's. */
+	std::array<winrt::com_ptr<ID3D11ComputeShader>, 8> marchCS;
+	std::array<winrt::com_ptr<ID3D11ComputeShader>, 3> temporalSplitCS;
 	winrt::com_ptr<ID3D11SamplerState> wrapSampler;
 	winrt::com_ptr<ID3D11SamplerState> shadowSampler;  ///< Comparison, for the game's sun shadow cascades (4d)
 	bool EnsureNoise();
