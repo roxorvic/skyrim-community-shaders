@@ -178,7 +178,8 @@ namespace FluidFieldSim::GroundBuild
 			bool rock, steep, water;
 		};
 		// Flat stacks per texel: a counting pass, then the same pass filling them (each texel's surfaces in the old order)
-		const int32_t lo = 0, hi = N - 1;
+		// Outdoors nothing past the tile and the texel round it is read (the margin feeds only the navmesh passes)
+		const int32_t lo = a_input.interior ? 0 : JOB_MARGIN - 1, hi = a_input.interior ? N - 1 : JOB_MARGIN + static_cast<int32_t>(TILE_TEXELS);
 		const auto forEach = [&](auto&& a_push) {
 			for (int32_t y = lo; y <= hi; y++)
 				for (int32_t x = lo; x <= hi; x++)
@@ -339,8 +340,8 @@ namespace FluidFieldSim::GroundBuild
 		std::vector<uint8_t> upperFlags(COUNT, 0), lowerFlags(COUNT, 0), steepUpper(COUNT, 0), steepLower(COUNT, 0);
 		std::vector<float> rejected(COUNT, NO_GROUND);  // 5d5: the lowest floor of a texel none of whose floors counts
 		std::vector<Floor> floors;
-		for (int32_t y = 0; y < N; y++) {
-			for (int32_t x = 0; x < N; x++) {
+		for (int32_t y = lo; y <= hi; y++) {
+			for (int32_t x = lo; x <= hi; x++) {
 				const std::size_t i = static_cast<std::size_t>(y) * N + x;
 				const auto stack = stackOf(i);
 				std::ranges::sort(stack, {}, &Surface::z);

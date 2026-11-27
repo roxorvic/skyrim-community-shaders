@@ -21,7 +21,7 @@ namespace FluidFieldSim::GroundBuild
 	/** @brief The disk cache's tile files (GroundTiles): a header of these, then EncodeTile's bytes. Bump the version when the
 	 * build or the format changes: older tiles are ignored, and their folders' tiles removed (TrimCache). */
 	constexpr uint32_t CACHE_MAGIC = 0x31544746;  // "FGT1"
-	constexpr uint32_t CACHE_VERSION = 25;
+	constexpr uint32_t CACHE_VERSION = 26;
 
 	/** @brief Flags (texture channel y), as GroundDebugCS reads them. */
 	enum Flag : uint32_t
