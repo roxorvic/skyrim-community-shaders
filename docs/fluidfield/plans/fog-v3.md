@@ -1401,6 +1401,26 @@ Plan and checks: `C:/dev/cs-deploy/tools/fog-issues/steps-5h-plan.md`.
   look before 5f), Reference (Native, nothing split); Samples 24 in all. Not stored: the dropdown shows the preset the
   settings match, else Custom.
 
+### 5i. Ground build: ~5x faster tiles, statics off the main thread (added 2026-11-27)
+
+source: tools/fog-issues/ground-build-study.md (the study calls these steps 5h1-5h7; here 5i1-5i7, contents unchanged).
+
+- **5i1 (study 5h1). Value-safe floats in GroundBuild.cpp** (`float_control(precise)`, `fp_contract(off)`): tiles no
+  longer depend on codegen, so GroundBuildTest equals the game. Interior navmesh-edge texels may differ from today's tiles.
+- **5i2 (5h2). Span rasterizer, flat stacks:** each row's span from the edges with the old per-texel test; one stack
+  array. Same tiles, ~2.5x faster.
+- **5i3 (5h3). Outdoor tiles built over the tile ±1 texel** (the margin feeds only indoor passes); cache version + 1.
+- **5i4 (5h4, optional). SSE2 rows in Cover**, same operations; committed only if faster in 3 timing rounds.
+- **5i5 (5h5). Jobs take shared bucket chunks:** no triangle copies on the main thread; the worker drops outdoor
+  triangles that cannot reach a built texel.
+- **5i6 (5h6). Statics classified and bucketed on a read thread:** the main thread copies each shape's raw data.
+- **5i7 (5h7). Settled tiles from their provisional build** when the inputs hash the same (flag 16 off), no rebuild.
+
+Not in 5i: the study's option 8 (sort tie order: a look decision) and 9 (interiors: needs real interior jobs).
+Open (study section 6): no in-game numbers for the statics read and job copy (emulated); real interiors never dumped;
+5i1's interior look impact for Victor to check; Tamriel content proven only by generated jobs, the stress test and the
+9 Tamriel jobs round (9,-52); DevFast timings are /Od, not representative.
+
 ### 4m. Wisps fade out within the fog's reach (added 2026-11-24, march review)
 
 **Why:** wisps fade out from the fog's top to twice its top, which with full billow and lift is 3.6 times the depth; the
