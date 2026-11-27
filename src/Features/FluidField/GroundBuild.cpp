@@ -29,6 +29,10 @@ namespace FluidFieldSim::GroundBuild
 		constexpr int32_t NAVMESH_WIDEN = 6;
 		/** @brief Navmesh layers kept a texel (a fourth storey's is dropped). */
 		constexpr int NAVMESH_LAYERS = 4;
+		/** @brief 5d2: indoors, a navmesh triangle facing up less than this (sloping over 7.5 deg) is a stair's or a ramp's: the
+		 * floors near it take its height (BFB01, measured: the floors' spread round their navmesh grows from 2.5 deg and levels
+		 * off from 7.5). */
+		constexpr float RAMP_FACING = 0.9914f;
 		/** @brief 5a3 (Victor, 2026-11-26): indoors, a floor with no navmesh on it counts only up to this over the navigable
 		 * floor beside it (the nearest point of the navmesh's surface), however far away that is. */
 		constexpr float RAISED = 30.0f;
@@ -171,12 +175,16 @@ namespace FluidFieldSim::GroundBuild
 			float min[3], max[3];
 		};
 		std::vector<NavTriangle> nav;
+		// 5d2: the sloped layers over each texel itself (not widened: a stair's ramp ends at its sides)
+		std::vector<float> ramps(COUNT * NAVMESH_LAYERS, NONE);
+		std::vector<uint8_t> rampCount(COUNT, 0);
 		if (a_input.interior) {
 			const float gridX = originX - W * TEXEL, gridY = originY - W * TEXEL;
 			for (const auto& triangle : a_input.navmesh) {
 				const float area = Area2(triangle.a, triangle.b, triangle.c);
 				const float e1[3] = { triangle.b[0] - triangle.a[0], triangle.b[1] - triangle.a[1], triangle.b[2] - triangle.a[2] }, e2[3] = { triangle.c[0] - triangle.a[0], triangle.c[1] - triangle.a[1], triangle.c[2] - triangle.a[2] };
 				const float cross[3] = { e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };
+				const bool ramp = std::abs(cross[2]) < RAMP_FACING * std::sqrt(Dot(cross, cross));
 				if (Dot(cross, cross) > 1e-6f)
 					nav.push_back({ &triangle, { std::min({ triangle.a[0], triangle.b[0], triangle.c[0] }), std::min({ triangle.a[1], triangle.b[1], triangle.c[1] }), std::min({ triangle.a[2], triangle.b[2], triangle.c[2] }) },
 						{ std::max({ triangle.a[0], triangle.b[0], triangle.c[0] }), std::max({ triangle.a[1], triangle.b[1], triangle.c[1] }), std::max({ triangle.a[2], triangle.b[2], triangle.c[2] }) } });
@@ -190,8 +198,12 @@ namespace FluidFieldSim::GroundBuild
 					for (int32_t x = x0; x <= x1; x++) {
 						const float p[2] = { gridX + (x + 0.5f) * TEXEL, gridY + (y + 0.5f) * TEXEL };
 						const float wa = Area2(triangle.b, triangle.c, p) / area, wb = Area2(triangle.c, triangle.a, p) / area, wc = 1.0f - wa - wb;
-						if (wa >= 0.0f && wb >= 0.0f && wc >= 0.0f)
-							addLayer(layers, layerCount, static_cast<std::size_t>(y) * M + x, wa * triangle.a[2] + wb * triangle.b[2] + wc * triangle.c[2]);
+						if (wa >= 0.0f && wb >= 0.0f && wc >= 0.0f) {
+							const float z = wa * triangle.a[2] + wb * triangle.b[2] + wc * triangle.c[2];
+							addLayer(layers, layerCount, static_cast<std::size_t>(y) * M + x, z);
+							if (ramp && x >= W && x < W + N && y >= W && y < W + N)
+								addLayer(ramps, rampCount, static_cast<std::size_t>(y - W) * N + (x - W), z);
+						}
 					}
 			}
 		}
@@ -315,6 +327,19 @@ namespace FluidFieldSim::GroundBuild
 					}
 					if (!buried)
 						floors.push_back({ surface.z, ceiling, surface.steep, surface.water });
+				}
+				// 5d2: a stair as a ramp: the floors within NAVMESH_REACH of each sloped navmesh layer over the texel become one at its
+				// height (the treads round it); where none is that near but a surface lies that far under it (a tread the next one
+				// buries), the layer is a floor too. Its ceiling: the first surface a headroom over it
+				for (int r = 0; r < rampCount[i]; r++) {
+					const float z = ramps[i * NAVMESH_LAYERS + r];
+					const auto onRamp = [&](const Floor& a_floor) { return std::abs(a_floor.z - z) < NAVMESH_REACH; };
+					if (std::ranges::none_of(floors, onRamp) && std::ranges::none_of(stack, [&](const Surface& a_surface) { return a_surface.face == UP && a_surface.z <= z && z - a_surface.z < NAVMESH_REACH; }))
+						continue;
+					std::erase_if(floors, onRamp);
+					const auto over = std::ranges::find_if(stack, [&](const Surface& a_surface) { return a_surface.z > z + HEADROOM; });
+					floors.push_back({ z, over != stack.end() ? over->z : NONE, false, false });
+					std::ranges::sort(floors, {}, &Floor::z);
 				}
 				std::size_t kept[2];
 				int keptCount = 0;

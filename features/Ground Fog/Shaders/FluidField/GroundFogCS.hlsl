@@ -488,8 +488,9 @@ static float3 rayEndPoint = 0.0;
 static float groundError = 0.0;
 
 /** Inside the grid the fog reaches down to the geometry, but at most this far under its layer's bottom, fading out: treads
- * under the stairs' ramp keep it, a drop's face does not get a curtain of it. */
-static const float INDOOR_BELOW = 24.0;
+ * under the stairs' ramp keep it, a drop's face does not get a curtain of it. 5d2: a stair's rise (indoors the floor is
+ * the navmesh's ramp there; BFB01's risers, measured: mostly 18 to 24 u). */
+static const float INDOOR_BELOW = 22.0;
 
 /** A mean floor this low: the level has none there. */
 static const float NO_FLOOR = -1.0e6;

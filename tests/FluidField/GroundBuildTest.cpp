@@ -166,6 +166,28 @@ namespace
 		Build(hole, texels);
 		const float near = TexelAt(texels, 64 + 31, 64)[0], far = TexelAt(texels, 64 + 33, 64)[0];
 		pass &= Check("3. holes under the navmesh grow in from floors", near == 2.0f && far <= NO_GROUND, std::format("32 texels in {:.1f}, 34 in {:.0f}", near, far));
+		// 5d2: a straight stair (8 treads 32 u deep, 20 u rise) up from a landing, its navmesh a ramp over the nosings, over a
+		// pit floor 200 u below (navmeshed too): every tread texel's floor is the ramp's height, one level over the pit's floor
+		Input stair{ .x = 0, .y = 0, .settled = true, .interior = true };
+		stair.land.assign(static_cast<std::size_t>(JOB_TEXELS) * JOB_TEXELS * 2, NO_GROUND);
+		Square(stair.triangles, -256.0f, -256.0f, 256.0f, 1280.0f, 0.0f, Kind::Ground);
+		Square(stair.navmesh, -256.0f, -256.0f, 256.0f, 1280.0f, 2.0f, Kind::Ground);
+		Square(stair.triangles, 256.0f, -256.0f, 1280.0f, 1280.0f, -200.0f, Kind::Ground);
+		Square(stair.navmesh, 256.0f, -256.0f, 1280.0f, 1280.0f, -198.0f, Kind::Ground);
+		for (int k = 0; k < 8; k++)
+			Square(stair.triangles, 256.0f + 32.0f * k, 256.0f, 288.0f + 32.0f * k, 768.0f, 20.0f * (k + 1), Kind::Ground);
+		const auto ramp = [](float a_x) { return 20.0f + 20.0f * (a_x - 256.0f) / 32.0f; };
+		stair.navmesh.push_back(Triangle{ .a = { 256.0f, 256.0f, ramp(256.0f) }, .b = { 512.0f, 256.0f, ramp(512.0f) }, .c = { 512.0f, 768.0f, ramp(512.0f) }, .kind = Kind::Ground });
+		stair.navmesh.push_back(Triangle{ .a = { 256.0f, 256.0f, ramp(256.0f) }, .b = { 512.0f, 768.0f, ramp(512.0f) }, .c = { 256.0f, 768.0f, ramp(256.0f) }, .kind = Kind::Ground });
+		Build(stair, texels);
+		float offRamp = 0.0f;
+		bool floorBelow = true;
+		for (uint32_t x = 33; x < 64; x++) {
+			const float* tread = TexelAt(texels, x, 64);
+			offRamp = std::fmax(offRamp, std::abs(tread[0] - ramp((x + 0.5f) * TEXEL)));
+			floorBelow = floorBelow && tread[2] == -200.0f;
+		}
+		pass &= Check("4. a stair's floors follow its navmesh ramp", offRamp < 0.5f && floorBelow, std::format("most off the ramp {:.2f}, the floor below kept {}", offRamp, floorBelow ? "everywhere" : "NOT everywhere"));
 		std::printf("%s\n", pass ? "All cases passed" : "Some cases FAILED");
 		return pass ? 0 : 1;
 	}
