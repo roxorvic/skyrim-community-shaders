@@ -1308,6 +1308,38 @@ Victor approved four items to make the fog sit in the scene. Plan, measurements,
   a share of Ground Thickness times how sheltered it is (walls round it within 5 cells, 1 in an inner corner, 0 on any
   top). The fog only moves (conserved); rock, water and tops never gain.
 
+### 5d. Placement fixes from the evening captures (added 2026-11-26)
+
+From the replays of the evening captures (`C:/dev/cs-deploy/tools/fog-issues/captures-1126-evening.md`). Victor approved
+five fixes; three more the replays found wait for his go. Plan, measurements, exact edits and checks:
+`C:/dev/cs-deploy/tools/fog-issues/steps-5d-plan.md`. After 5c. One item, one commit, one check each.
+
+- **5d1. A ceiling only counts over the whole cluster.** Under a road mesh the land and the road chain into one cluster:
+  the land's ceiling (the road) held the road's fog under the road, and the land 25 u under it pulled the draw floor 12 u
+  down (the Riverwood road holes). In the bed, a texel's lower floor in the same cluster as its own upper one is hidden
+  and counts for nothing; a ceiling counts only over its cluster's top (+ 12 u); the clamp is by the share of the floors
+  capped, at their mean ceiling (Bed.w: floor(ceiling) + share / 2), so no single texel caps a cell.
+- **5d2. Stairs as a ramp.** Indoors, the floors within 48 u of a navmesh layer sloping over 7.5 deg take its height (and a
+  tread the next one buries gets it too): a stair is one sloped floor, not a pool on each tread. The march's draw-down
+  under the floor is a stair's rise, 22 u (was 24). Cache 21.
+- **5d3. Water planes are water.** Placed water's models (`water\`, activators too) and fake creeks (`fxcreekflat`) are
+  read whatever their shader: their up-facing faces are ground of the water kind, and water buries what lies under it.
+  Cache 22.
+- **5d4. Galleries keep fog only when they connect to a fogged floor.** Indoors, the floors joined where neighbours lie
+  within a level form parts; a part whose every floor stands more than 30 u over the lowest navmesh within 128 u, and that
+  stays inside the build's window, is dropped (an upper floor leaves the floor under it, a single one becomes an
+  obstacle). Cache 23.
+- **5d5. No hard steps where the fog starts or stops.** A texel whose floors all failed (a ledge cut by the 30 u rule, a
+  wall's top) is an obstacle at its height, as a rock: the draw fills it and its surfaces draw the edge. TOP 3 fills a
+  cell with no floor at all beside fog with no fog (it votes no fog in the march) and fades the drawn depth over two cells
+  toward it (smoothstep). Cache 24.
+- **5d6. Debug: Show Drawn Fog Cells.** Over the fog, every surface coloured by the cell the draw reads there (DrawA).
+
+Waiting for Victor's go (each its own commit, on 5d6): **5d7** stairs excluded from the ground instead of the ramp (his
+pick after seeing 5d2); **5d8** fog pours over a drop as over a weir, its head its own depth and not the drop, easing off
+as the level below fills (the room over the spiral shaft drained into it); **5d9** the per-light readout of why local light misses the fog (no commit; its fix is
+planned from it); **5d10** a pool piled against a low edge spills over it.
+
 ### 4m. Wisps fade out within the fog's reach (added 2026-11-24, march review)
 
 **Why:** wisps fade out from the fog's top to twice its top, which with full billow and lift is 3.6 times the depth; the
