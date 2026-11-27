@@ -1269,6 +1269,30 @@ bool InView(float3 world, float radius)
 	return true;
 }
 
+/** 5b1: a cell's light where it is lit (fog over it, in view), the unlit defaults elsewhere, in real branches: HLSL's &&
+ * and ?: evaluate both sides, so the light was computed for every cell and dropped. Writes CellLight; returns DrawB.w. */
+float CellLightPacked(uint3 texel, int2 cell, float3 lightPoint, float floorHeight, bool fog, float viewReach)
+{
+	bool lit = fog;
+	[branch] if (lit)
+		lit = InView(lightPoint, viewReach);
+	float2 light = 1.0;
+	float3 local = 0.0;
+	[branch] if (lit)
+	{
+		light = LightAt(lightPoint) * float2(1.0, Openness(cell, lightPoint));
+#		if defined(LIGHT_LIMIT_FIX) || defined(SCREEN_SPACE_GI)
+		if (LocalLights != 0)
+			local = CellLightAt(lightPoint, floorHeight);
+#		endif
+	}
+#		if defined(LIGHT_LIMIT_FIX) || defined(SCREEN_SPACE_GI)
+	if (LocalLights != 0)
+		CellLightOut[texel] = local;
+#		endif
+	return PackLight(light);
+}
+
 // One thread a cell and a far texel (the grid and the top map are both 512 a side)
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
 	if (any(id.xy >= Resolution) || any(id.xy >= uint(TOP_TEXELS)))
@@ -1329,12 +1353,7 @@ bool InView(float3 world, float radius)
 				floorFill /= weights;
 				DrawAOut[texel] = float4(open ? drawFloor.x : floorFill, fill.xyz);
 				const float3 fillPoint = float3(centre, floorFill + 0.5 * fill.x);
-				const bool fillLit = fill.x > 0.5 && InView(fillPoint, viewReach);
-				DrawBOut[texel] = float4(fill.w, fillB.x, fillB.y, PackLight(fillLit ? LightAt(fillPoint) * float2(1.0, Openness(cell, fillPoint)) : 1.0));
-#		if defined(LIGHT_LIMIT_FIX) || defined(SCREEN_SPACE_GI)
-				if (LocalLights != 0)
-					CellLightOut[texel] = fillLit ? CellLightAt(fillPoint, floorFill) : 0.0;
-#		endif
+				DrawBOut[texel] = float4(fill.w, fillB.x, fillB.y, CellLightPacked(texel, cell, fillPoint, floorFill, fill.x > 0.5, viewReach));
 				continue;
 			}
 		}
@@ -1363,12 +1382,7 @@ bool InView(float3 world, float radius)
 		const float depth = min(smoothedColumn.x, max(bed.w - CEILING_MARGIN - drawFloor.x, 0.0) / FLUFF_REACH);
 		DrawAOut[texel] = float4(open ? drawFloor.x : -1.0e7, depth, smoothedColumn.yz);
 		const float3 lightPoint = float3(centre, bed.x + 0.5 * depth);
-		const bool lit = open && depth > 0.5 && InView(lightPoint, viewReach);
-		DrawBOut[texel] = float4(smoothedColumn.w, drawFloor.y, settled, PackLight(lit ? LightAt(lightPoint) * float2(1.0, Openness(cell, lightPoint)) : 1.0));
-#		if defined(LIGHT_LIMIT_FIX) || defined(SCREEN_SPACE_GI)
-		if (LocalLights != 0)
-			CellLightOut[texel] = lit ? CellLightAt(lightPoint, drawFloor.x) : 0.0;
-#		endif
+		DrawBOut[texel] = float4(smoothedColumn.w, drawFloor.y, settled, CellLightPacked(texel, cell, lightPoint, drawFloor.x, open && depth > 0.5, viewReach));
 	}
 	const int2 topMin = TopMin();
 	const int2 world = topMin + ((int2(id.xy) - topMin) & (TOP_TEXELS - 1));
@@ -1383,7 +1397,7 @@ bool InView(float3 world, float radius)
 		const float ground = Ground(float3(farCentre, 1e30), forming, carries, ceiling);
 		// 3a: the far fog's bilinear reach (two texels) and its height
 		const float3 farPoint = float3(farCentre, ground + 0.5 * FarDepth);
-		if (ground > NO_GROUND && InView(farPoint, 2.0 * TOP_TEXEL + FarDepth * BANK_RANGE.y * FLUFF_REACH + LEVEL_STEP + GROUND_FIX))
+		[branch] if (ground > NO_GROUND && InView(farPoint, 2.0 * TOP_TEXEL + FarDepth * BANK_RANGE.y * FLUFF_REACH + LEVEL_STEP + GROUND_FIX))
 			farLight = LightAt(farPoint);
 	}
 	LightFarOut[id.xy] = farLight;
