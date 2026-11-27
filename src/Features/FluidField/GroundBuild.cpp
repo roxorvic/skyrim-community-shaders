@@ -13,6 +13,10 @@
 #include <fstream>
 #include <limits>
 
+// Value-safe floats under the plugin's /fp:fast: the output must not depend on codegen (GroundBuildTest compares bytes)
+#pragma float_control(precise, on)
+#pragma fp_contract(off)
+
 namespace FluidFieldSim::GroundBuild
 {
 	namespace
