@@ -789,7 +789,8 @@ float FogAt(float3 position, out float shading, out float upInLayer, out float2 
 	const float fog = max(body, wisps) * carries;
 	if (fog <= 0.0)
 		return 0.0;
-	return Density * fog * below * Uncut(position) * Banks(position.xy) * RainHoles(position, ground);
+	// 5g: thin fog fades in over its first units (the early-outs at 0.5 stay, for the cost)
+	return Density * fog * below * Uncut(position) * Banks(position.xy) * RainHoles(position, ground) * smoothstep(0.5, 2.0, depth);
 }
 
 /** The sun reaching a point: Volumetric Shadows' shadow map, times the terrain's and the clouds' shadows (4i); 1 for
