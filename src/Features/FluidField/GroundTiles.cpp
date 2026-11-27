@@ -7,6 +7,7 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <fstream>
 #include <string>
 #include <string_view>
@@ -43,12 +44,9 @@ namespace FluidFieldSim
 		constexpr float UNDERSIDE_FACING = -0.3f;
 		constexpr float LEAN_FACING = -0.1f;
 
-		/** @brief Bump when the build changes: older cached tiles are ignored. */
-		constexpr uint32_t CACHE_VERSION = 24;
 		/** @brief Indoors, seconds after entering before a tile may settle (outdoors the landscape's loading gives the
 		 * statics' 3D that time: indoors, tiles settled empty before the room had loaded, and were cached so). */
 		constexpr double INTERIOR_SETTLE_SECONDS = 5.0;
-		constexpr uint32_t CACHE_MAGIC = 0x31544746;  // "FGT1"
 
 		/** @brief Read budgets on the main thread, ms: in play, and just after a load (the screen is still fading in). */
 		constexpr double READ_BUDGET_MS = 0.08;
@@ -62,6 +60,8 @@ namespace FluidFieldSim
 		constexpr std::size_t MAX_WAITING_BUILDS = 8;
 		/** @brief 5g: build workers at most (half the cores), below the game's threads. */
 		constexpr unsigned WORKERS = 4;
+		/** @brief 5g: the disk cache is kept under this (about 13,000 tiles at ~19 KiB). */
+		constexpr std::uintmax_t CACHE_CAP_BYTES = 256ull << 20;
 		/** @brief A provisional tile is rebuilt at most this often, and looked at (settled yet?) this often. */
 		constexpr double REBUILD_SECONDS = 1.0;
 		constexpr double CHECK_SECONDS = 0.5;
@@ -135,7 +135,7 @@ namespace FluidFieldSim
 				for (std::size_t i = 0; i < a_size; i++)
 					hash = (hash ^ static_cast<const uint8_t*>(a_data)[i]) * 1099511628211ull;
 			};
-			add(&CACHE_VERSION, sizeof(CACHE_VERSION));
+			add(&GroundBuild::CACHE_VERSION, sizeof(GroundBuild::CACHE_VERSION));
 			if (auto* data = RE::TESDataHandler::GetSingleton()) {
 				if (const auto mods = data->GetLoadedMods())
 					for (uint32_t i = 0; i < data->GetLoadedModCount(); i++)
@@ -409,6 +409,8 @@ namespace FluidFieldSim
 		for (auto& thread : workers)
 			thread.request_stop();
 		workers.clear();  // joins them
+		if (trimmer.joinable())
+			trimmer.join();
 		texture = nullptr;
 		srv = nullptr;
 		maxTexture = nullptr;
@@ -504,6 +506,14 @@ namespace FluidFieldSim
 			if (it->path().extension() == ".bin" && dot != std::string::npos && std::from_chars(stem.data(), stem.data() + dot, x).ptr == stem.data() + dot &&
 				std::from_chars(stem.data() + dot + 1, stem.data() + stem.size(), y).ptr == stem.data() + stem.size())
 				cached.insert(Key(x, y));
+		}
+		if (!trimmer.joinable()) {
+			trimmer = std::jthread([root = workerCacheDir.parent_path().parent_path(), before = std::filesystem::file_time_type::clock::now()] {
+				const auto [tiles, bytes] = GroundBuild::TrimCache(root, CACHE_CAP_BYTES, before);
+				if (tiles > 0)
+					logger::info("[Fluid Field] Ground fog cache: removed {} old tiles ({} MB)", tiles, bytes >> 20);
+			});
+			SetThreadPriority(trimmer.native_handle(), THREAD_PRIORITY_BELOW_NORMAL);
 		}
 	}
 
@@ -776,10 +786,22 @@ namespace FluidFieldSim
 			Result result{ .x = job->x, .y = job->y, .miss = false, .settled = job->settled || job->loadOnly };
 			result.texels.resize(static_cast<std::size_t>(TILE_TEXELS) * TILE_TEXELS * 4);
 			if (job->loadOnly) {
-				std::ifstream file(path, std::ios::binary);
+				std::error_code error;
+				const auto size = std::filesystem::file_size(path, error);
+				std::vector<uint8_t> bytes;
+				if (!error && size > 8) {
+					bytes.resize(static_cast<std::size_t>(size));
+					std::ifstream file(path, std::ios::binary);
+					if (!file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())))
+						bytes.clear();
+				}
 				uint32_t header[2]{};
-				result.miss = !file || !file.read(reinterpret_cast<char*>(header), sizeof(header)) || header[0] != CACHE_MAGIC || header[1] != CACHE_VERSION ||
-				              !file.read(reinterpret_cast<char*>(result.texels.data()), static_cast<std::streamsize>(result.texels.size() * sizeof(float)));
+				if (bytes.size() > 8)
+					std::memcpy(header, bytes.data(), sizeof(header));
+				result.miss = bytes.size() <= 8 || header[0] != GroundBuild::CACHE_MAGIC || header[1] != GroundBuild::CACHE_VERSION ||
+				              !GroundBuild::DecodeTile(bytes.data() + 8, bytes.size() - 8, result.texels);
+				if (!result.miss)
+					std::filesystem::last_write_time(path, std::filesystem::file_time_type::clock::now(), error);  // 5g: least recently used goes first (TrimCache)
 			} else {
 				Build(*job, result.texels, job->dump ? std::filesystem::path(path).replace_extension(".job") : std::filesystem::path());
 				// A tile with no ground at all is never cached (an interior read before its room loaded)
@@ -789,9 +811,10 @@ namespace FluidFieldSim
 					std::filesystem::create_directories(path.parent_path(), error);
 					const auto temporary = std::filesystem::path(path).concat(std::format(".{}.tmp", a_index));
 					std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
-					const uint32_t header[2] = { CACHE_MAGIC, CACHE_VERSION };
-					if (file.write(reinterpret_cast<const char*>(header), sizeof(header)) &&
-						file.write(reinterpret_cast<const char*>(result.texels.data()), static_cast<std::streamsize>(result.texels.size() * sizeof(float)))) {
+					const uint32_t header[2] = { GroundBuild::CACHE_MAGIC, GroundBuild::CACHE_VERSION };
+					const auto packed = GroundBuild::EncodeTile(result.texels);
+					if (!packed.empty() && file.write(reinterpret_cast<const char*>(header), sizeof(header)) &&
+						file.write(reinterpret_cast<const char*>(packed.data()), static_cast<std::streamsize>(packed.size()))) {
 						file.close();
 						std::filesystem::rename(temporary, path, error);
 					}

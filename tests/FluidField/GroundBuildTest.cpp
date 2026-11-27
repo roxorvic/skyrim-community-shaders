@@ -2,10 +2,18 @@
 // ground cache): builds it, writes the tile as the cache does, and with the game's cached tile says whether the texels are
 // the same byte for byte. With no arguments: built-in checks (5a3: placement-overhaul's stacks).
 // usage: GroundBuildTest [<x.y.job> <out.bin> [<the cache's x.y.bin>]]
+//        GroundBuildTest --codec <outdir> <cachedir>...  (5g: every old raw tile of each cache folder through EncodeTile and
+//                                                          DecodeTile; writes only under outdir)
+//        GroundBuildTest --trim <root> <capMiB>          (5g: TrimCache on a FogGround folder, the result printed)
+
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_PNG
+#include <stb_image.h>
 
 #include "FluidField/GroundBuild.h"
 
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -19,7 +27,83 @@ using namespace FluidFieldSim::GroundBuild;
 
 namespace
 {
-	constexpr uint32_t CACHE_MAGIC = 0x31544746;  // "FGT1", as GroundTiles writes it
+	/** @brief 5g: a cache tile's texels: the old raw format (exactly a header and the floats) or the compressed one. */
+	bool ReadTile(const std::filesystem::path& a_path, std::vector<float>& o_texels, uint32_t& o_version)
+	{
+		std::ifstream file(a_path, std::ios::binary | std::ios::ate);
+		if (!file)
+			return false;
+		std::vector<uint8_t> bytes(static_cast<std::size_t>(file.tellg()));
+		file.seekg(0);
+		uint32_t header[2]{};
+		if (!file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())) || bytes.size() <= 8)
+			return false;
+		std::memcpy(header, bytes.data(), sizeof(header));
+		o_version = header[1];
+		if (header[0] != CACHE_MAGIC)
+			return false;
+		if (bytes.size() == 8 + static_cast<std::size_t>(TILE_TEXELS) * TILE_TEXELS * 4 * sizeof(float)) {
+			o_texels.resize(static_cast<std::size_t>(TILE_TEXELS) * TILE_TEXELS * 4);
+			std::memcpy(o_texels.data(), bytes.data() + 8, o_texels.size() * sizeof(float));
+			return true;
+		}
+		return DecodeTile(bytes.data() + 8, bytes.size() - 8, o_texels);
+	}
+
+	bool WriteTile(const std::filesystem::path& a_path, const std::vector<float>& a_texels)
+	{
+		const auto packed = EncodeTile(a_texels);
+		std::ofstream out(a_path, std::ios::binary | std::ios::trunc);
+		const uint32_t header[2] = { CACHE_MAGIC, CACHE_VERSION };
+		out.write(reinterpret_cast<const char*>(header), sizeof(header));
+		out.write(reinterpret_cast<const char*>(packed.data()), static_cast<std::streamsize>(packed.size()));
+		return static_cast<bool>(out);
+	}
+
+	int Codec(const std::filesystem::path& a_out, int a_count, char** a_folders)
+	{
+		namespace fs = std::filesystem;
+		using Clock = std::chrono::steady_clock;
+		constexpr std::size_t RAW_FILE = 8 + static_cast<std::size_t>(TILE_TEXELS) * TILE_TEXELS * 4 * sizeof(float);
+		std::size_t allFailures = 0;
+		for (int f = 0; f < a_count; f++) {
+			const fs::path folder = a_folders[f];
+			const fs::path outFolder = a_out / folder.filename();
+			fs::create_directories(outFolder);
+			std::size_t tiles = 0, failures = 0, rawBytes = 0, packedBytes = 0;
+			double encodeMs = 0.0, decodeMs = 0.0;
+			for (const auto& entry : fs::directory_iterator(folder)) {
+				if (entry.path().extension() != ".bin" || entry.file_size() != RAW_FILE)
+					continue;
+				std::vector<float> raw;
+				uint32_t version = 0;
+				if (!ReadTile(entry.path(), raw, version)) {
+					failures++;
+					continue;
+				}
+				const auto t0 = Clock::now();
+				const auto packed = EncodeTile(raw);
+				encodeMs += std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+				const auto target = outFolder / entry.path().filename();
+				std::vector<float> back;
+				const auto t1 = Clock::now();
+				DecodeTile(packed.data(), packed.size(), back);
+				decodeMs += std::chrono::duration<double, std::milli>(Clock::now() - t1).count();
+				back.clear();
+				const bool ok = WriteTile(target, raw) && ReadTile(target, back, version);
+				tiles++;
+				rawBytes += raw.size() * sizeof(float);
+				packedBytes += packed.size();
+				if (!ok || back.size() != raw.size() || std::memcmp(back.data(), raw.data(), raw.size() * sizeof(float)) != 0)
+					failures++;
+			}
+			std::printf("%s: %zu tiles, %zu failures, %.1f KiB a tile, %.1fx, encode %.2f ms, decode %.2f ms\n", folder.filename().string().c_str(), tiles, failures,
+				tiles ? static_cast<double>(packedBytes) / 1024.0 / static_cast<double>(tiles) : 0.0, packedBytes ? static_cast<double>(rawBytes) / static_cast<double>(packedBytes) : 0.0,
+				tiles ? encodeMs / static_cast<double>(tiles) : 0.0, tiles ? decodeMs / static_cast<double>(tiles) : 0.0);
+			allFailures += failures;
+		}
+		return allFailures ? 1 : 0;
+	}
 
 	bool Check(const char* a_case, bool a_pass, const std::string& a_detail)
 	{
@@ -230,6 +314,13 @@ namespace
 
 int main(int argc, char** argv)
 {
+	if (argc >= 4 && std::string(argv[1]) == "--codec")
+		return Codec(argv[2], argc - 3, argv + 3);
+	if (argc == 4 && std::string(argv[1]) == "--trim") {
+		const auto [tiles, bytes] = TrimCache(argv[2], static_cast<std::uintmax_t>(std::atof(argv[3]) * 1048576.0), std::filesystem::file_time_type::clock::now());
+		std::printf("trim: %zu tiles, %ju bytes removed\n", tiles, bytes);
+		return 0;
+	}
 	if (argc < 3)
 		return SelfTest();
 	Input input;
@@ -239,23 +330,20 @@ int main(int argc, char** argv)
 	}
 	std::vector<float> texels(static_cast<std::size_t>(TILE_TEXELS) * TILE_TEXELS * 4);
 	Build(input, texels);
-	std::ofstream out(argv[2], std::ios::binary | std::ios::trunc);
-	const uint32_t header[2] = { CACHE_MAGIC, 0 };
-	out.write(reinterpret_cast<const char*>(header), sizeof(header));
-	out.write(reinterpret_cast<const char*>(texels.data()), static_cast<std::streamsize>(texels.size() * sizeof(float)));
+	if (!WriteTile(argv[2], texels))
+		std::fprintf(stderr, "Could not write %s\n", argv[2]);
 	std::printf("tile (%d, %d), %s, %s: %zu triangles, %zu navmesh triangles\n", input.x, input.y, input.interior ? "interior" : "exterior", input.settled ? "settled" : "provisional", input.triangles.size(), input.navmesh.size());
 	if (argc < 4)
 		return 0;
-	std::ifstream cached(argv[3], std::ios::binary);
-	uint32_t cachedHeader[2]{};
-	std::vector<float> theirs(texels.size());
-	if (!cached.read(reinterpret_cast<char*>(cachedHeader), sizeof(cachedHeader)) || !cached.read(reinterpret_cast<char*>(theirs.data()), static_cast<std::streamsize>(theirs.size() * sizeof(float)))) {
+	uint32_t cachedVersion = 0;
+	std::vector<float> theirs;
+	if (!ReadTile(argv[3], theirs, cachedVersion) || theirs.size() != texels.size()) {
 		std::fprintf(stderr, "Could not read the cached tile %s\n", argv[3]);
 		return 2;
 	}
 	std::size_t differ = 0;
 	for (std::size_t i = 0; i < texels.size() / 4; i++)
 		differ += std::memcmp(&texels[i * 4], &theirs[i * 4], 4 * sizeof(float)) != 0;
-	std::printf("against the cache (version %u): %s, %zu of %u texels differ\n", cachedHeader[1], differ ? "DIFFER" : "identical", differ, TILE_TEXELS * TILE_TEXELS);
+	std::printf("against the cache (version %u): %s, %zu of %u texels differ\n", cachedVersion, differ ? "DIFFER" : "identical", differ, TILE_TEXELS * TILE_TEXELS);
 	return differ ? 1 : 0;
 }

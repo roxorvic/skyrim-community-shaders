@@ -1,7 +1,14 @@
 #include "GroundBuild.h"
 
+// 5g: stb's zlib (stb_image's own implementation lives in Utils/UI.cpp; the test defines it)
+#include <stb_image.h>
+#define STBI_WRITE_NO_STDIO
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include <stb_image_write.h>
+
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <fstream>
 #include <limits>
@@ -588,5 +595,113 @@ namespace FluidFieldSim::GroundBuild
 				return false;
 		}
 		return true;
+	}
+
+	std::vector<uint8_t> EncodeTile(const std::vector<float>& a_texels)
+	{
+		constexpr std::size_t N = TILE_TEXELS, COUNT = N * N;
+		std::vector<uint8_t> planes(COUNT * 16);
+		for (std::size_t c = 0; c < 4; c++)
+			for (std::size_t i = 0; i < COUNT; i++) {
+				const uint32_t v = std::bit_cast<uint32_t>(a_texels[i * 4 + c]) - (i % N ? std::bit_cast<uint32_t>(a_texels[(i - 1) * 4 + c]) : 0u);
+				for (std::size_t b = 0; b < 4; b++)
+					planes[(c * 4 + b) * COUNT + i] = static_cast<uint8_t>(v >> (8 * b));
+			}
+		int length = 0;
+		unsigned char* packed = stbi_zlib_compress(planes.data(), static_cast<int>(planes.size()), &length, 5);
+		std::vector<uint8_t> out(packed, packed + (packed ? length : 0));
+		STBIW_FREE(packed);
+		return out;
+	}
+
+	bool DecodeTile(const uint8_t* a_data, std::size_t a_size, std::vector<float>& o_texels)
+	{
+		constexpr std::size_t N = TILE_TEXELS, COUNT = N * N;
+		std::vector<uint8_t> planes(COUNT * 16);
+		if (stbi_zlib_decode_buffer(reinterpret_cast<char*>(planes.data()), static_cast<int>(planes.size()), reinterpret_cast<const char*>(a_data), static_cast<int>(a_size)) != static_cast<int>(planes.size()))
+			return false;
+		o_texels.resize(COUNT * 4);
+		for (std::size_t c = 0; c < 4; c++)
+			for (std::size_t i = 0; i < COUNT; i++) {
+				uint32_t v = 0;
+				for (std::size_t b = 0; b < 4; b++)
+					v |= static_cast<uint32_t>(planes[(c * 4 + b) * COUNT + i]) << (8 * b);
+				o_texels[i * 4 + c] = std::bit_cast<float>(v + (i % N ? std::bit_cast<uint32_t>(o_texels[(i - 1) * 4 + c]) : 0u));
+			}
+		return true;
+	}
+
+	std::pair<std::size_t, std::uintmax_t> TrimCache(const std::filesystem::path& a_root, std::uintmax_t a_capBytes, std::filesystem::file_time_type a_before)
+	{
+		namespace fs = std::filesystem;
+		if (a_root.filename() != "FogGround")
+			return {};
+		std::error_code error;
+		std::size_t tiles = 0;
+		std::uintmax_t bytes = 0;
+		const auto list = [&](const fs::path& a_dir, bool a_directories) {
+			std::vector<fs::directory_entry> entries;
+			for (auto it = fs::directory_iterator(a_dir, error); !error && it != fs::directory_iterator(); it.increment(error))
+				if (it->is_directory(error) == a_directories)
+					entries.push_back(*it);
+			error.clear();
+			return entries;
+		};
+		const auto remove = [&](const fs::path& a_path, std::uintmax_t a_size) {
+			if (fs::remove(a_path, error) && !error) {
+				tiles++;
+				bytes += a_size;
+			}
+			error.clear();
+		};
+		struct Tile
+		{
+			fs::path path;
+			std::uintmax_t size;
+			fs::file_time_type time;
+		};
+		std::vector<Tile> kept;
+		std::vector<fs::path> folders;
+		for (const auto& place : list(a_root, true))
+			for (const auto& folder : list(place.path(), true)) {
+				folders.push_back(folder.path());
+				const auto files = list(folder.path(), false);
+				// Another version's folder: every tile and leftover goes. Unknown magic: left alone
+				bool stale = false;
+				for (const auto& file : files)
+					if (file.path().extension() == ".bin") {
+						uint32_t header[2]{};
+						std::ifstream in(file.path(), std::ios::binary);
+						stale = in.read(reinterpret_cast<char*>(header), sizeof(header)) && header[0] == CACHE_MAGIC && header[1] != CACHE_VERSION;
+						break;
+					}
+				for (const auto& file : files) {
+					const auto extension = file.path().extension();
+					if (extension != ".bin" && extension != ".tmp")
+						continue;
+					const auto size = file.file_size(error);
+					const auto time = file.last_write_time(error);
+					if (error) {
+						error.clear();
+						continue;
+					}
+					if (stale || (extension == ".tmp" && time < a_before))
+						remove(file.path(), size);
+					else if (extension == ".bin")
+						kept.push_back({ file.path(), size, time });
+				}
+			}
+		std::ranges::sort(kept, std::ranges::greater{}, &Tile::time);
+		std::uintmax_t sum = 0;
+		for (const auto& tile : kept) {
+			sum += tile.size;
+			if (sum > a_capBytes && tile.time < a_before)
+				remove(tile.path, tile.size);
+		}
+		for (const auto& folder : folders)
+			fs::remove(folder, error);
+		for (const auto& place : list(a_root, true))
+			fs::remove(place.path(), error);
+		return { tiles, bytes };
 	}
 }

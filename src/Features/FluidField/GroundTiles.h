@@ -259,5 +259,6 @@ namespace FluidFieldSim
 		std::filesystem::path workerCacheDir;  ///< This worldspace and load order's cache folder
 		uint64_t generation = 0;               ///< Bumped by Clear; the worker drops results from older generations
 		std::vector<std::jthread> workers;
+		std::jthread trimmer;  ///< 5g: TrimCache, once a session
 	};
 }

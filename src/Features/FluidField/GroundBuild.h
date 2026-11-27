@@ -3,8 +3,10 @@
 // 5a2: the ground tile build's core, free of plugin headers (no PCH, globals or CommonLib), so tests/FluidField's
 // GroundBuildTest runs it on a job the game dumped.
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <utility>
 #include <vector>
 
 namespace FluidFieldSim::GroundBuild
@@ -15,6 +17,11 @@ namespace FluidFieldSim::GroundBuild
 	/** @brief Texels of input round the tile a job carries; the build reads what it needs of them. */
 	constexpr int32_t JOB_MARGIN = 32;
 	constexpr int32_t JOB_TEXELS = TILE_TEXELS + 2 * JOB_MARGIN;
+
+	/** @brief The disk cache's tile files (GroundTiles): a header of these, then EncodeTile's bytes. Bump the version when the
+	 * build or the format changes: older tiles are ignored, and their folders' tiles removed (TrimCache). */
+	constexpr uint32_t CACHE_MAGIC = 0x31544746;  // "FGT1"
+	constexpr uint32_t CACHE_VERSION = 25;
 
 	/** @brief Flags (texture channel y), as GroundDebugCS reads them. */
 	enum Flag : uint32_t
@@ -63,4 +70,11 @@ namespace FluidFieldSim::GroundBuild
 	/** @brief A job as a file (TEMP dumps, the offline harness). */
 	bool Save(const std::filesystem::path& a_path, const Input& a_input);
 	bool Load(const std::filesystem::path& a_path, Input& o_input);
+
+	/** @brief 5g: a tile's texels, lossless: each channel's float bits as differences along its row, in byte planes, zlib'd. */
+	std::vector<uint8_t> EncodeTile(const std::vector<float>& a_texels);
+	bool DecodeTile(const uint8_t* a_data, std::size_t a_size, std::vector<float>& o_texels);
+	/** @brief 5g: under a_root (the FogGround folder): removes the tiles of folders written by another CACHE_VERSION, then the
+	 * least recently used tiles over a_capBytes that are older than a_before; .job files are kept. Returns tiles and bytes removed. */
+	std::pair<std::size_t, std::uintmax_t> TrimCache(const std::filesystem::path& a_root, std::uintmax_t a_capBytes, std::filesystem::file_time_type a_before);
 }

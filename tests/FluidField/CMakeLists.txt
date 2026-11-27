@@ -32,6 +32,14 @@ target_compile_definitions(
 target_link_libraries(FluidFieldSolverTest PRIVATE d3d11 d3dcompiler windowsapp)
 
 # 5a2: the ground tile build offline (GroundBuild), on built-in cases or a job the game dumped
+# 5g: GroundBuildTest takes stb's headers from the plugin build's vcpkg tree (build/ALL)
+find_path(
+    STB_INCLUDE_DIR
+    stb_image_write.h
+    HINTS
+        "${REPO_ROOT}/build/ALL/vcpkg_installed/x64-windows-static-md-release/include"
+    REQUIRED
+)
 add_executable(
     GroundBuildTest
     GroundBuildTest.cpp
@@ -39,7 +47,10 @@ add_executable(
 )
 target_compile_features(GroundBuildTest PRIVATE cxx_std_23)
 target_compile_options(GroundBuildTest PRIVATE /W4 /permissive- /EHsc)
-target_include_directories(GroundBuildTest PRIVATE ${REPO_ROOT}/src/Features)
+target_include_directories(
+    GroundBuildTest
+    PRIVATE ${REPO_ROOT}/src/Features ${STB_INCLUDE_DIR}
+)
 target_compile_definitions(GroundBuildTest PRIVATE NOMINMAX)
 
 enable_testing()
