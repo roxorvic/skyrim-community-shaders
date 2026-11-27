@@ -55,6 +55,31 @@ namespace
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::Text("%s", a_text);
 	}
+
+	// 5h: Low, Performance, Balanced (the defaults), High (the look before 5f's savings), Reference
+	struct FogQuality
+	{
+		uint marchResolution;
+		bool simSplit, cellsSplit, noiseOneFetch;
+	};
+	constexpr FogQuality FOG_QUALITIES[] = { { 2, true, true, true }, { 1, true, true, true }, { 0, true, true, false }, { 0, false, false, false }, { 3, false, false, false } };
+	constexpr uint FOG_QUALITY_SAMPLES = 24;
+	constexpr int FOG_QUALITY_COUNT = static_cast<int>(std::size(FOG_QUALITIES));
+
+	constexpr bool IsFogQuality(const FluidFieldGroundFog::Settings& a_settings, const FogQuality& a_quality)
+	{
+		return a_settings.MarchResolution == a_quality.marchResolution && a_settings.SimSplit == a_quality.simSplit && a_settings.CellsSplit == a_quality.cellsSplit && a_settings.NoiseOneFetch == a_quality.noiseOneFetch && a_settings.Samples == FOG_QUALITY_SAMPLES;
+	}
+	static_assert(IsFogQuality(FluidFieldGroundFog::Settings{}, FOG_QUALITIES[2]), "the default settings are the Balanced preset");
+
+	/** The preset the settings match, or FOG_QUALITY_COUNT (Custom). */
+	int MatchFogQuality(const FluidFieldGroundFog::Settings& a_settings)
+	{
+		int i = 0;
+		while (i < FOG_QUALITY_COUNT && !IsFogQuality(a_settings, FOG_QUALITIES[i]))
+			i++;
+		return i;
+	}
 }
 
 void FluidFieldGroundFog::DrawSettings()
@@ -100,6 +125,24 @@ void FluidFieldGroundFog::DrawSettings()
 	Tooltip(T(TKEY("movers_tooltip"), "The most things moving the fog at once: actors' legs and bodies, weapons, projectiles, explosions, shouts and fires. Over it, the nearest to you count."));
 
 	ImGui::SeparatorText(T(TKEY("quality"), "Quality"));
+	const char* const qualities[] = { T(TKEY("fog_quality_low"), "Low"), T(TKEY("fog_quality_performance"), "Performance"), T(TKEY("fog_quality_balanced"), "Balanced"), T(TKEY("fog_quality_high"), "High"), T(TKEY("fog_quality_reference"), "Reference"), T(TKEY("fog_quality_custom"), "Custom") };
+	const int quality = MatchFogQuality(settings);
+	if (ImGui::BeginCombo(T(TKEY("fog_quality"), "Fog Quality"), qualities[quality])) {
+		for (int i = 0; i < FOG_QUALITY_COUNT; i++) {
+			if (ImGui::Selectable(qualities[i], i == quality)) {
+				const FogQuality& preset = FOG_QUALITIES[i];
+				settings.MarchResolution = preset.marchResolution;
+				settings.SimSplit = preset.simSplit;
+				settings.CellsSplit = preset.cellsSplit;
+				settings.NoiseOneFetch = preset.noiseOneFetch;
+				settings.Samples = FOG_QUALITY_SAMPLES;
+			}
+			if (i == quality)
+				ImGui::SetItemDefaultFocus();
+		}
+		ImGui::EndCombo();
+	}
+	Tooltip(T(TKEY("fog_quality_tooltip"), "Sets the settings below together. Low and Performance march a quarter or half of the rays (grainier, and it shimmers more) with the cheaper noise; Balanced marches all of them, with the sim and the cells each over two frames; High runs every pass every frame; Reference marches every pixel's own ray with twice the samples, at several times the cost. Changing one below shows Custom."));
 	float reach = settings.DistantReach * 100.0f;
 	if (ImGui::SliderFloat(T(TKEY("distant_reach"), "Distant Fog Reach"), &reach, 30.0f, 100.0f, "%.0f%%", ImGuiSliderFlags_AlwaysClamp))
 		settings.DistantReach = reach / 100.0f;
