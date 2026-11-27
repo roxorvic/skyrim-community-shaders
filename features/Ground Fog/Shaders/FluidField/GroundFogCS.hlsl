@@ -523,6 +523,21 @@ float2 CellTopOf(uint2 a_blend)
 	return top;
 }
 
+/** 5e3: a cell's highest fog top on either level where it holds fog (FogAt draws none at a depth of 0.5 or less), for
+ * TOP 0. Fog a sample finds blending cells lies under one of their tops plus LEVEL_STEP (CellFog keeps the floors
+ * within a level of the highest). */
+float CellFogTopOf(uint2 a_texel)
+{
+	float top = TOP_NONE;
+	[unroll] for (uint level = 0; level < 2; level++)
+	{
+		const float4 a = DrawA[uint3(a_texel, level)];
+		if (a.x > NO_FLOOR && a.y > 0.5)
+			top = max(top, a.x + a.y * FLUFF_REACH);
+	}
+	return top;
+}
+
 /** 5a4: past the grid's edge band, where the march reads the cells. */
 bool InsideGrid(float2 xy)
 {
@@ -989,7 +1004,7 @@ float SurfaceDistance(float depth, float2 uv)
 // with Light Limit Fix on All, its lights per cell and level too; 4s: and Screen Space GI's bounce. TOP 4 (2b): the cells' highest fog top, from TOP 3's.
 #	if TOP < 3
 RWTexture2D<float> TopOut : register(u0);
-Texture2D<float> TopIn : register(t16);
+Texture2D<float> TopIn : register(t16);  // TOP 0: CellFogTopOf per cell (5e3, TOP 4); else the map before
 #	endif
 
 #	if TOP == 0
@@ -1006,23 +1021,29 @@ Texture2D<float> TopIn : register(t16);
 	}
 	float top = TOP_NONE;
 	const int2 cell0 = int2(floor(lo / CellSize)), cell1 = int2(floor((hi - 0.01) / CellSize));
+	// Wholly inside the edge band (FogColumn's fromEdge), only the simulated fog lies here
+	const int edge = int(EDGE_BAND) + 1;
+	const bool band = any(cell0 < GridMin + edge) || any(cell1 > GridMin + int(Resolution) - 1 - edge);
 	[loop] for (int y = max(cell0.y, GridMin.y); y <= min(cell1.y, GridMin.y + int(Resolution) - 1); y++)
 	{
 		[loop] for (int x = max(cell0.x, GridMin.x); x <= min(cell1.x, GridMin.x + int(Resolution) - 1); x++)
 		{
 			const uint2 texel = uint2(int2(x, y)) & (Resolution - 1);
-			[unroll] for (uint level = 0; level < 2; level++)
+			// 5e3: the cells' own fog tops, from what the march reads; the beds' too where the exact path reads them
+			top = max(top, TopIn[texel]);
+			[branch] if (band)
 			{
-				const float4 bed = Bed[uint3(texel, level)];
-				const float depth = Column[uint3(texel, level)].x;
-				if (bed.z != 2.0 && depth > 0.5)
-					top = max(top, bed.x + depth * FLUFF_REACH);
+				[unroll] for (uint level = 0; level < 2; level++)
+				{
+					const float4 bed = Bed[uint3(texel, level)];
+					const float depth = Column[uint3(texel, level)].x;
+					if (bed.z != 2.0 && depth > 0.5)
+						top = max(top, bed.x + depth * FLUFF_REACH);
+				}
 			}
 		}
 	}
-	// Wholly inside the edge band (FogColumn's fromEdge), only the simulated fog lies here
-	const int edge = int(EDGE_BAND) + 1;
-	if (any(cell0 < GridMin + edge) || any(cell1 > GridMin + int(Resolution) - 1 - edge)) {
+	if (band) {
 		// A texel lies in one ground tile
 		float ground = TOP_NONE;
 		const int2 tile = world >> 4;
@@ -1074,11 +1095,13 @@ Texture2D<float> TopIn : register(t16);
 }
 #	elif TOP == 4
 RWTexture2D<float2> CellTopOut : register(u0);
+RWTexture2D<float> CellFogTopOut : register(u1);  // 5e3: TOP 0's input
 
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
 	if (any(id.xy >= Resolution))
 		return;
 	CellTopOut[id.xy] = CellTopOf(id.xy);
+	CellFogTopOut[id.xy] = CellFogTopOf(id.xy);
 }
 #	else
 RWTexture2DArray<float4> DrawAOut : register(u0);

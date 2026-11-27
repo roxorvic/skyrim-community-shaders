@@ -286,6 +286,10 @@ private:
 	winrt::com_ptr<ID3D11Texture2D> cellTop;
 	winrt::com_ptr<ID3D11ShaderResourceView> cellTopSRV;
 	winrt::com_ptr<ID3D11UnorderedAccessView> cellTopUAV;
+	/** @brief 5e3: per cell, its own highest fog top where it holds fog (R32F), written by TOP 4 for TOP 0. */
+	winrt::com_ptr<ID3D11Texture2D> cellFogTop;
+	winrt::com_ptr<ID3D11ShaderResourceView> cellFogTopSRV;
+	winrt::com_ptr<ID3D11UnorderedAccessView> cellFogTopUAV;
 	winrt::com_ptr<ID3D11Texture2D> cellLight;
 	winrt::com_ptr<ID3D11ShaderResourceView> cellLightSRV;
 	winrt::com_ptr<ID3D11UnorderedAccessView> cellLightUAV;

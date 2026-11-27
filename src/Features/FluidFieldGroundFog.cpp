@@ -372,6 +372,9 @@ void FluidFieldGroundFog::ReleaseFogTop()
 	cellTopUAV = nullptr;
 	cellTopSRV = nullptr;
 	cellTop = nullptr;
+	cellFogTopUAV = nullptr;
+	cellFogTopSRV = nullptr;
+	cellFogTop = nullptr;
 	sunShadowGrid.reset();
 	lightFar = nullptr;
 	fogTopMipSRVs = {};
@@ -405,6 +408,8 @@ bool FluidFieldGroundFog::EnsureFogTop()
 	lightDesc.ArraySize = 1;
 	lightDesc.Format = DXGI_FORMAT_R32G32_FLOAT;  // 5a4: y the height under which a lower level applies
 	ok = ok && SUCCEEDED(device->CreateTexture2D(&lightDesc, nullptr, cellTop.put())) && SUCCEEDED(device->CreateShaderResourceView(cellTop.get(), nullptr, cellTopSRV.put())) && SUCCEEDED(device->CreateUnorderedAccessView(cellTop.get(), nullptr, cellTopUAV.put()));
+	lightDesc.Format = DXGI_FORMAT_R32_FLOAT;
+	ok = ok && SUCCEEDED(device->CreateTexture2D(&lightDesc, nullptr, cellFogTop.put())) && SUCCEEDED(device->CreateShaderResourceView(cellFogTop.get(), nullptr, cellFogTopSRV.put())) && SUCCEEDED(device->CreateUnorderedAccessView(cellFogTop.get(), nullptr, cellFogTopUAV.put()));
 	lightDesc.Width = lightDesc.Height = TOP_TEXELS;
 	lightDesc.Format = DXGI_FORMAT_R8G8_UNORM;
 	ok = ok && SUCCEEDED(device->CreateTexture2D(&lightDesc, nullptr, lightFar.put())) && SUCCEEDED(device->CreateShaderResourceView(lightFar.get(), nullptr, lightFarSRV.put())) && SUCCEEDED(device->CreateUnorderedAccessView(lightFar.get(), nullptr, lightFarUAV.put()));
@@ -418,6 +423,7 @@ bool FluidFieldGroundFog::EnsureFogTop()
 	Util::SetResourceName(drawB.get(), "FluidField::FogDrawB");
 	Util::SetResourceName(cellLight.get(), "FluidField::FogCellLight");
 	Util::SetResourceName(cellTop.get(), "FluidField::FogCellTop");
+	Util::SetResourceName(cellFogTop.get(), "FluidField::FogCellFogTop");
 	Util::SetResourceName(lightFar.get(), "FluidField::FogLightFar");
 	return true;
 }
@@ -434,7 +440,7 @@ void FluidFieldGroundFog::BuildFogTop(ID3D11DeviceContext* a_context)
 		a_context->CSSetShaderResources(16, 1, &nullSRV);
 		a_context->CSSetUnorderedAccessViews(0, 1, &nullUAV, nullptr);
 	};
-	pass(fogTopCS[0].get(), nullptr, fogTopRawUAV.get(), TOP_TEXELS);
+	pass(fogTopCS[0].get(), cellFogTopSRV.get(), fogTopRawUAV.get(), TOP_TEXELS);
 	pass(fogTopCS[1].get(), fogTopRawSRV.get(), fogTopMipUAVs[0].get(), TOP_TEXELS);
 	for (uint32_t m = 1; m < TOP_MIPS; m++)
 		pass(fogTopCS[2].get(), fogTopMipSRVs[m - 1].get(), fogTopMipUAVs[m].get(), TOP_TEXELS >> m);
@@ -1011,9 +1017,6 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 	context->CSSetShaderResources(14, 1, &skySRV);
 	context->CSSetShaderResources(18, 1, &sunShadowSRV);
 	context->CSSetShaderResources(98, 1, &directionalShadowSRV);
-	globals::profiler->BeginPass("FluidField::Fog Top");
-	BuildFogTop(context);
-	globals::profiler->EndPass();
 	globals::profiler->BeginPass("FluidField::Fog Cells");
 	ID3D11ShaderResourceView* drawFloorSRV = solver.GetDrawFloorSRV();
 	context->CSSetShaderResources(22, 1, &drawFloorSRV);
@@ -1070,11 +1073,15 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 	// 2b: the cells' highest fog top, from what TOP 3 just wrote
 	ID3D11ShaderResourceView* cellSRVs[] = { drawASRV.get(), lightFarSRV.get(), drawBSRV.get() };
 	context->CSSetShaderResources(19, 3, cellSRVs);
-	ID3D11UnorderedAccessView* cellTopOut = cellTopUAV.get();
-	context->CSSetUnorderedAccessViews(0, 1, &cellTopOut, nullptr);
+	ID3D11UnorderedAccessView* cellTopOuts[] = { cellTopUAV.get(), cellFogTopUAV.get() };
+	context->CSSetUnorderedAccessViews(0, 2, cellTopOuts, nullptr);
 	context->CSSetShader(fogTopCS[4].get(), nullptr, 0);
 	context->Dispatch((GRID_RESOLUTION + 7) / 8, (GRID_RESOLUTION + 7) / 8, 1);
-	context->CSSetUnorderedAccessViews(0, 1, noUAVs, nullptr);
+	context->CSSetUnorderedAccessViews(0, 2, noUAVs, nullptr);
+	globals::profiler->EndPass();
+	// 5e3: the fog top map from the cells' fog tops TOP 4 just wrote
+	globals::profiler->BeginPass("FluidField::Fog Top");
+	BuildFogTop(context);
 	globals::profiler->EndPass();
 	globals::profiler->BeginPass("FluidField::Ground Fog");
 	ID3D11ShaderResourceView* topSRV = fogTopSRV.get();
