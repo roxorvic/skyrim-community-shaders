@@ -762,7 +762,9 @@ float SunVisibility(float3 positionCR)
  */
 float SceneSunVisibility(float3 positionCR, float a_spread)
 {
-	const DirectionalShadowLightData data = DirectionalShadowLights[0];
+	// 5e1: indexed by what fxc cannot fold (always 0), so its loads stay in this branch: lifted, they were held through
+	// both march loops in every scene (13% of the march)
+	const DirectionalShadowLightData data = DirectionalShadowLights[positionCR.x < -1.0e30 ? 1 : 0];
 	const float shadowDepth = SharedData::GetScreenDepth(FrameBuffer::GetShadowDepth(positionCR));
 	if (shadowDepth >= data.EndSplitDistances.y)
 		return 1.0;
@@ -771,7 +773,7 @@ float SceneSunVisibility(float3 positionCR, float a_spread)
 	if (any(positionLS.xy < 0.0) || any(positionLS.xy > 1.0))
 		return 1.0;
 	uint width, height, slices;
-	SunShadowMap.GetDimensions(width, height, slices);
+	SunShadowMap.GetDimensions(positionCR.x < -1.0e30 ? 1 : 0, width, height, slices, slices);
 	// The taps spread over a_spread world units (the march's step there), at least a texel: a sparse march's samples each
 	// stand for their whole step, so a shadow's edge fades across it instead of striping (seen moving: TAA can't hide it)
 	const float3 across = mul(data.ShadowProj[cascade], float4(positionCR + FrameBuffer::CameraPosAdjust.xyz + float3(a_spread, a_spread, 0.0), 1.0)).xyz;
