@@ -36,6 +36,7 @@ float ShelterOf(int2 cell, uint level)
 	}
 	const float surface = bed.x + depth;
 	const float shelter = ShelterOf(cell, level);
+	const float2 wind = WindAt((float2(cell) + 0.5) * CellSize);  // 5j: with its gusts
 	const float4 old = FluxIn[id] * exp(-FluxDamping * DeltaTime);
 	float outflow[4] = { old.x, old.y, old.z, old.w };
 	[unroll] for (int d = 0; d < 4; d++)
@@ -49,7 +50,7 @@ float ShelterOf(int2 cell, uint level)
 			open = !(otherBed.z == KIND_ROCK && (bed.z == KIND_ROCK ? bed.x < otherBed.x : bed.x <= otherBed.x));
 			// The weather's wind as pressure: as if the fog's surface tilted downwind, so it climbs windward slopes, slips off ridges
 			// 5c4: and toward shelter, as if the sheltered cell stood lower
-			fall = surface - otherBed.x - DepthIn[there] + dot(float2(WindX, WindY), float2(DIRECTIONS[d])) * WIND_HEAD + WALL_POOL * GroundThickness * (ShelterOf(cell + DIRECTIONS[d], uint(target)) - shelter);
+			fall = surface - otherBed.x - DepthIn[there] + dot(wind, float2(DIRECTIONS[d])) * WIND_HEAD + WALL_POOL * GroundThickness * (ShelterOf(cell + DIRECTIONS[d], uint(target)) - shelter);
 		}
 		outflow[d] = open ? max(outflow[d] + DeltaTime * Gravity * fall / CellSize, 0.0) : 0.0;
 	}

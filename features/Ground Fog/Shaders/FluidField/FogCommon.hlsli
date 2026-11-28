@@ -39,6 +39,8 @@ cbuffer FogCB : register(b0)
 	float4 SlotYouth[64];  // 5g: per resident slot, how new its tile is (GroundYouth.hlsli)
 	float4 LandYouth[7];   // 5g: per land map cell, 5 x 5 round LandCell row by row (25 used)
 	uint AnyYoung;         // 5g: any youth between 0 and 1
+	float WindPhase;       // 5j: the wind's clock (Tree Wind's), for its gusts (WindAt)
+	float Storminess;      // 5j: 0 to 1 (Tree Wind's): stronger, more frequent gusts
 };
 
 /** Bed kinds (FogBed z). */
@@ -120,6 +122,19 @@ bool BedChanged(int2 cell)
 		}
 	}
 	return false;
+}
+
+/** 5j: the wind at a world point: the weather's, swept by Tree Wind's gust fronts (TreeWind.hlsli Sway and its rare
+ * pulse, on the same clock and frequencies), GUST_SHARE of its speed either way; zero where there is no wind. */
+static const float GUST_SHARE = 0.5;
+float2 WindAt(float2 xy)
+{
+	const float p = dot(xy, float2(0.00177, -0.00049));  // TreeWind: dot(xy, (0.00047, 0.00061)) + dot(xy, (0.0013, -0.0011))
+	const float gust = sin(WindPhase * 1.10 + p) + 0.35 * sin(WindPhase * 2.70 + p * 1.7);
+	const float side = 0.30 * sin(WindPhase * 1.90 + p * 1.3);
+	const float pulse = pow(saturate(sin(WindPhase * 0.23 + dot(xy, float2(0.00031, 0.00027)))), lerp(40.0, 4.0, Storminess));
+	const float2 wind = float2(WindX, WindY);
+	return (wind * max(1.0 + GUST_SHARE * gust, 0.0) + float2(-wind.y, wind.x) * GUST_SHARE * side) * (1.0 + lerp(0.25, 1.0, Storminess) * pulse);
 }
 
 /** Outflow directions, as Flux's channels: east, west, north, south. */

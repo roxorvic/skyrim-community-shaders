@@ -220,6 +220,9 @@ private:
 	/** @brief How far the LOD fog (past the simulated fog) reaches, world units. */
 	static constexpr float FAR_DISTANCE = 30000.0f;
 	float fogTime = 0.0f;  ///< Seconds stepped, for the ambient drift
+	/** @brief 5j: the wind's gust clock and storminess (Tree Wind's, our own copy: TreeWind::Reset), stepped in Prepass. */
+	float windPhase = 0.0f, storminess = 0.0f;
+	void UpdateWind(float a_deltaTime);
 	/** @brief World units per second a running actor shoves the fog aside, at Stir 1. */
 	static constexpr float SHOVE_SPEED = 150.0f;
 	int32_t gridMin[2]{};

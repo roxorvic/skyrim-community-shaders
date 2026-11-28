@@ -175,6 +175,12 @@ void FluidFieldGroundFog::DrawDebugSection()
 		ImGui::Text(T(TKEY("ground_status"), "Ground: %zu tiles queued, %u provisional, %.3f ms a frame"), ground.GetQueued(), ground.GetProvisional(), groundMs);
 		ImGui::Text(T(TKEY("draw_status"), "Fog draw: %s; %u a frame, into render target %u"), drawSkipped ? drawSkipped : "drawn", drawsAFrame, drawTarget);
 		ImGui::Text(T(TKEY("movers_status"), "Movers: %zu pushing and %zu cutting found, %zu and %zu kept, %.3f ms a frame"), airSources.GetGathered()[0], airSources.GetGathered()[1], airSources.GetPushers().size(), airSources.GetContacts().size(), moversMs);
+		if (const auto* sky = RE::Sky::GetSingleton(); sky && sky->currentWeather) {
+			// 5j: where the fog's wind blows toward (degrees clockwise from north); TEMP (5j7): the weather record's direction, for the check
+			const float toward = std::fmod(810.0f - std::fmod(sky->windAngle * 180.0f / std::numbers::pi_v<float>, 360.0f), 360.0f);
+			const float recordToward = std::fmod(static_cast<float>(sky->currentWeather->data.windDirection) / 256.0f * 360.0f + 180.0f, 360.0f);
+			ImGui::Text(T(TKEY("wind_status"), "Wind %.2f (its weather's %.2f), blowing toward %.0f deg from north, storminess %.2f; TEMP: by its weather's direction %.0f deg"), sky->windSpeed, sky->currentWeather->data.windSpeed / 255.0f, toward, storminess, recordToward);
+		}
 	}
 	ImGui::Checkbox(T(TKEY("debug_ground"), "Show Ground Map"), &showGround);
 	Tooltip(T(TKEY("debug_ground_tooltip"), "Colours every surface by what the fog takes it for: green ground fog may form on, red rock, yellow too steep, cyan water, grey not ground, blue not built yet (the loaded landscape). Striped: still being built. Brighter: fog lying there."));
@@ -555,6 +561,34 @@ FluidFieldSim::FogGround FluidFieldGroundFog::MakeGround() const
 	return out;
 }
 
+namespace
+{
+	/** @brief 5j: TreeWind::GetStorminess at Tree Wind's defaults: the weather's type or its wind, whichever is stormier. */
+	float Storminess(const RE::TESWeather* a_weather)
+	{
+		if (!a_weather)
+			return 0.0f;
+		using Flag = RE::TESWeather::WeatherDataFlag;
+		const auto& flags = a_weather->data.flags;
+		const float type = flags.any(Flag::kRainy) ? 1.0f : flags.any(Flag::kSnow) ? 0.85f :
+		                                                flags.any(Flag::kCloudy)   ? 0.35f :
+		                                                                             0.0f;
+		const float wind = static_cast<float>(a_weather->data.windSpeed) / 255.0f;
+		return std::clamp(std::max(type, (wind - 0.15f) / (0.6f - 0.15f)), 0.0f, 1.0f);
+	}
+}
+
+void FluidFieldGroundFog::UpdateWind(float a_deltaTime)
+{
+	const auto* sky = RE::Sky::GetSingleton();
+	if (!sky)
+		return;
+	// Tree Wind's clock (BaseSpeed 0.6, WindSpeedGain 1.4), wrapped at 200 pi: whole cycles of every gust frequency
+	windPhase = std::fmod(windPhase + a_deltaTime * (0.6f + 1.4f * std::clamp(sky->windSpeed, 0.0f, 1.0f)), 200.0f * std::numbers::pi_v<float>);
+	const float pct = std::clamp(sky->currentWeatherPct, 0.0f, 1.0f);
+	storminess = sky->lastWeather ? std::lerp(Storminess(sky->lastWeather), Storminess(sky->currentWeather), pct) : Storminess(sky->currentWeather);
+}
+
 FluidFieldSim::FogLayerParams FluidFieldGroundFog::MakeLayer() const
 {
 	FluidFieldSim::FogLayerParams layer;
@@ -563,14 +597,16 @@ FluidFieldSim::FogLayerParams FluidFieldGroundFog::MakeLayer() const
 	layer.groundThickness = active.GroundThickness * amount;
 	layer.poolDepth = std::max(active.PoolDepth, layer.groundThickness);
 	layer.sourceRate = 1.0f / active.EaseIn;
-	// The weather's wind: speed and direction stored as 0-255; direction 0 blows from the north
-	if (const auto* sky = RE::Sky::GetSingleton(); sky && sky->currentWeather && !currentPlace) {
+	// 5j: the engine's live wind, blended across weather changes as the sky is: Sky::windSpeed 0 to 1, Sky::windAngle
+	// counter-clockwise from +x, the way rain and snow drift (TreeWind.hlsli)
+	if (const auto* sky = RE::Sky::GetSingleton(); sky && !currentPlace) {
 		// Any real wind carries it visibly (square root, from a floor); only a near calm leaves it still
-		const float wind = static_cast<float>(sky->currentWeather->data.windSpeed) / 255.0f;
+		const float wind = std::clamp(sky->windSpeed, 0.0f, 1.0f);
 		const float speed = wind < CALM_WIND ? 0.0f : std::lerp(MIN_WIND_DRIFT, MAX_WIND_DRIFT, std::sqrt(wind));
-		const float heading = static_cast<float>(sky->currentWeather->data.windDirection) / 256.0f * 2.0f * std::numbers::pi_v<float>;
-		layer.wind[0] = -std::sin(heading) * speed;
-		layer.wind[1] = -std::cos(heading) * speed;
+		layer.wind[0] = std::cos(sky->windAngle) * speed;
+		layer.wind[1] = std::sin(sky->windAngle) * speed;
+		layer.windPhase = windPhase;
+		layer.storminess = storminess;
 	}
 	layer.time = fogTime;
 	// How hard it rains, from Wetness Effects (its puddle ripples read the same)
@@ -658,6 +694,7 @@ void FluidFieldGroundFog::Prepass()
 	gridMin[1] = static_cast<int32_t>(std::floor(playerPos.y / cellSize)) - half;
 	const float step = std::min(deltaTime, 1.0f / 30.0f);
 	fogTime += step;
+	UpdateWind(step);
 	// 5f2: at 57 fps and over, the stir and the flow on alternate frames, each over both frames' time (capped as the step)
 	using Part = FluidFieldSim::FogSolver::Part;
 	const bool split = settings.SimSplit && step <= 1.0f / 57.0f;

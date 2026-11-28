@@ -39,6 +39,8 @@ namespace FluidFieldSim
 		float confinement = 2.0f;
 		float hollowGain = 0.5f;  ///< Settled depth per unit of hollowness
 		float wind[2]{};          ///< The weather's wind carrying the fog, world units per second
+		float windPhase = 0.0f;   ///< 5j: the wind's clock (Tree Wind's), for its gusts
+		float storminess = 0.0f;  ///< 5j: 0 to 1, Tree Wind's: stronger, more frequent gusts
 		float drift = 25.0f;      ///< Ambient drift (slow eddies the fog wanders in), world units per second
 		float time = 0.0f;        ///< Seconds, for the ambient drift
 		float rain = 0.0f;        ///< How hard it rains, 0 to 1
@@ -175,7 +177,8 @@ namespace FluidFieldSim
 			std::uint32_t hasOcclusion;
 			float slotYouth[256];  ///< 5g: FogCommon.hlsli SlotYouth, LandYouth, AnyYoung
 			float landYouth[28];
-			std::uint32_t anyYoung, pad[3];
+			std::uint32_t anyYoung;
+			float windPhase, storminess, pad;  ///< 5j: FogCommon.hlsli WindPhase, Storminess
 		};
 		static_assert(sizeof(Constants) == 1232 + 192 * 16 + 72 * 16);
 

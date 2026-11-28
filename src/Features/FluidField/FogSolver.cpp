@@ -167,6 +167,8 @@ namespace FluidFieldSim
 		c.hollowGain = layer.hollowGain;
 		c.windX = layer.wind[0];
 		c.windY = layer.wind[1];
+		c.windPhase = layer.windPhase;
+		c.storminess = layer.storminess;
 		c.drift = layer.drift;
 		c.time = layer.time;
 		c.rain = layer.rain;
