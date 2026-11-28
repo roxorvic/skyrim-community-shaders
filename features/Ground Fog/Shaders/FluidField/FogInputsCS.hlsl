@@ -12,6 +12,7 @@ Texture2DArray<float2> Velocity : register(t1);  // Last step's
 Texture2DArray<float4> FluxIn : register(t2);
 Texture2D<float> PrecipOcclusion : register(t3);  // Depth from above; HasOcclusion 0: none
 Texture2D<float> DriftField : register(t4);       // FogDriftCS's stream function, already times Drift
+Texture2D<float4> SunLight : register(t6);        // 5l13: GroundFogCS's LightFar, w the sun on the ground; toroidal, 64 u a texel
 SamplerState LinearSampler : register(s0);
 RWTexture2DArray<float> Depth : register(u0);
 RWTexture2DArray<float4> Flux : register(u1);  // Ping-pong: typed loads of RGBA16F are optional on D3D11
@@ -22,6 +23,27 @@ static const float CUT_RATE = 45.0;
 
 /** 5l4: the most of the fog the mean wind takes (its rate grows without bound toward 1). */
 static const float WIND_STRIP_MOST = 0.95;
+
+/** 5l13: SunLight's texels (GroundFogCS TOP_TEXEL, TOP_TEXELS). */
+static const float SUN_TEXEL = 64.0;
+static const int SUN_TEXELS = 512;
+
+/** 5l13: the sun on the ground at a world point, bilinear over SunLight's toroidal texels; 0 where it is not bound. */
+float SunOnGround(float2 xy)
+{
+	if (HasSunLight == 0)
+		return 0.0;
+	const float2 t = xy / SUN_TEXEL - 0.5;
+	const int2 base = int2(floor(t));
+	const float2 f = t - float2(base);
+	float sun = 0.0;
+	[unroll] for (uint k = 0; k < 4; k++)
+	{
+		const int2 offset = int2(k & 1, k >> 1);
+		sun += SunLight.Load(int3((base + offset) & (SUN_TEXELS - 1), 0)).w * (offset.x ? f.x : 1.0 - f.x) * (offset.y ? f.y : 1.0 - f.y);
+	}
+	return sun;
+}
 
 /** A slope's share of the fog forming on flats. */
 static const float SLOPE_SOURCE = 0.35;
@@ -148,6 +170,9 @@ float Curl(int2 cell, uint level)
 			depth += max(GroundThickness * share.x - depth, 0.0) * saturate(SourceRate * (bed.z == KIND_GROUND ? Forming(bed) : 1.0) * Flatness(cell, level, bed.x) * DeltaTime);
 		depth -= max(depth - PoolDepth * share.y, 0.0) * saturate(EvaporateRate * DeltaTime);
 	}
+	// 5l13: the sun dries it where it shines, against the forming: in full sun it settles at 1 / (1 + SunDry) of the shade's
+	if (SunDry > 0.0 && level == 0)
+		depth -= depth * saturate(SourceRate * SunDry * SunOnGround((float2(cell) + 0.5) * CellSize) * DeltaTime);
 	// 5l4: the wind thins it where it blows, against the forming, at a rate by its gusts and the cell's exposure: in the open at
 	// the mean wind it settles at (1 - WindStrip) of the calm layer (as the fogginess's uniform thinning did), the lee last
 	if (WindStrip > 0.0 && level == 0) {

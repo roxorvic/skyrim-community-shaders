@@ -978,6 +978,34 @@ int main(int argc, char** argv)
 		pass &= Check("24. the wind thins where it blows", std::abs(open - 0.5f) < 0.1f && lee > open, std::format("open {:.2f} of calm ({:.2f} to {:.2f}), lee {:.2f}", open, least, most, lee));
 	}
 
+	// 25. 5l13: the sun dries what it shines on: a flat, the sun on its west half (GroundFogCS's LightFar w, 64 u texels), SunDry 1,
+	//     30 s: the sunlit fog settles near half the shade's, a soft edge between
+	//     (no step a cell over 0.15 of the shade's: half of it over a 64 u texel's 4 cells is 0.125)
+	{
+		std::vector<std::uint32_t> sunTexels(512 * 512, 0);
+		for (int y = 0; y < 512; y++)
+			for (int x = 0; x < 8; x++)
+				sunTexels[static_cast<std::size_t>(y) * 512 + x] = 0xFF000000u;
+		const D3D11_TEXTURE2D_DESC desc{ .Width = 512, .Height = 512, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R8G8B8A8_UNORM, .SampleDesc = { 1, 0 }, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE, .CPUAccessFlags = 0, .MiscFlags = 0 };
+		const D3D11_SUBRESOURCE_DATA data{ .pSysMem = sunTexels.data(), .SysMemPitch = 512 * 4, .SysMemSlicePitch = 0 };
+		winrt::com_ptr<ID3D11Texture2D> sunTexture;
+		winrt::com_ptr<ID3D11ShaderResourceView> sunSRV;
+		winrt::check_hresult(gpu.device->CreateTexture2D(&desc, &data, sunTexture.put()));
+		winrt::check_hresult(gpu.device->CreateShaderResourceView(sunTexture.get(), nullptr, sunSRV.put()));
+		FogLayerParams layer;
+		layer.drift = 0.0f;
+		layer.sunDry = 1.0f;
+		layer.sunLight = sunSRV.get();
+		Run run(gpu, solver, [&](float, float) { return std::pair{ 0.0f, std::uint32_t{ MAY_FORM } }; });
+		run.Step(layer, 900);
+		const auto depth = run.Depth();
+		const float sunny = depth[At(N / 8, N / 2)], shade = depth[At(N * 7 / 8, N / 2)];
+		float sharpest = 0.0f;
+		for (int cx = 1; cx < static_cast<int>(N); cx++)
+			sharpest = std::max(sharpest, std::abs(depth[At(cx, N / 2)] - depth[At(cx - 1, N / 2)]));
+		pass &= Check("25. the sun dries what it shines on", std::abs(sunny / shade - 0.5f) < 0.08f && sharpest < 0.15f * shade, std::format("sunlit {:.2f} of the shade's, sharpest step a cell {:.2f} of it", sunny / shade, sharpest / shade));
+	}
+
 	std::printf("%s\n", pass ? "All cases passed" : "Some cases FAILED");
 	return pass ? 0 : 1;
 }

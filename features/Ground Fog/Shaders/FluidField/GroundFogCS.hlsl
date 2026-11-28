@@ -369,6 +369,8 @@ float Ground(float3 position, out float forming, out float carries, out float ce
 
 /** The fog top map (TOP passes): texels of TOP_TEXEL, TOP_TEXELS a side round the land map's centre cell, TOP_MIPS max mips. */
 static const float TOP_TEXEL = 64.0;
+/** 5l13: the sun's height (its direction's z) from which it dries the fog fully; lower, less (dawn and dusk). */
+static const float SUN_DRY_HEIGHT = 0.4;
 static const int TOP_TEXELS = 512;
 static const uint TOP_MIPS = 7;
 static const float TOP_NONE = -1.0e30;
@@ -1567,8 +1569,18 @@ float CellLightPacked(uint3 texel, int2 cell, float3 lightPoint, float floorHeig
 		[branch] if (ground > NO_GROUND && InView(farPoint, 2.0 * TOP_TEXEL + FarDepth * BANK_RANGE.y * FLUFF_REACH + LEVEL_STEP + GROUND_FIX))
 			farLight = LightAt(farPoint);
 	}
+	// 5l13: w the sun on the ground under the grid, for the sim's drying (FogInputsCS): everywhere the grid reaches, not only in
+	// view (the sim must not follow the camera); the sun's height softens it toward dawn and dusk
+	float sunOnGround = 0.0;
+	[branch] if (!SharedData::InInterior && SharedData::DirLightDirection.z > 0.0 && all(logical >= 0.0) && all(logical < float(Resolution)))
+	{
+		float forming, carries, ceiling;
+		const float ground = Ground(float3(farCentre, 1e30), forming, carries, ceiling);
+		if (ground > NO_GROUND)
+			sunOnGround = SunVisibility(float3(farCentre, ground + 0.5 * FarDepth) - FrameBuffer::CameraPosAdjust.xyz) * smoothstep(0.0, SUN_DRY_HEIGHT, SharedData::DirLightDirection.z);
+	}
 	// 5j: and the share of Ground Thickness the land holds there at this fogginess (FogShare), for the fog past the grid
-	LightFarOut[id.xy] = float4(farLight, FogShare(max(LandReceptivity(LandMap, LandCell, farCentre, SnowShare), R_BASE)), 0.0);
+	LightFarOut[id.xy] = float4(farLight, FogShare(max(LandReceptivity(LandMap, LandCell, farCentre, SnowShare), R_BASE)), sunOnGround);
 }
 #	endif
 #elif defined(TEMPORAL)

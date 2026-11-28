@@ -630,6 +630,14 @@ void FluidFieldGroundFog::UpdateFogginess(float a_deltaTime)
 		weather = F::Weather(weatherKind, sky->windSpeed, sky->fogFar, rain, ehf);
 		const auto day = sky->currentClimate ? Util::Climate::GetDayHours(*sky->currentClimate) : Util::Climate::DayHours{ 5.0f, 6.0f, 7.0f, 17.0f, 18.5f, 20.0f };
 		const float hour = F::Hour(calendar->GetHour(), day.nightEnd, day.sunrisePeak + F::DAWN_AFTER, day.dayEnd, day.nightStart);
+		// 5l13: the sun's day (full from the sunrise's end to the sunset's start) times how sunny the weather is
+		const auto sunny = [](const RE::TESWeather* a_weather) {
+			using Flag = RE::TESWeather::WeatherDataFlag;
+			return !a_weather ? 1.0f : a_weather->data.flags.any(Flag::kRainy, Flag::kSnow) ? 0.1f :
+			                       a_weather->data.flags.any(Flag::kCloudy)                 ? 0.4f :
+			                                                                                  1.0f;
+		};
+		sunDay = F::Smooth(day.sunrisePeak, day.dayStart, calendar->GetHour()) * (1.0f - F::Smooth(day.dayEnd, day.sunsetPeak, calendar->GetHour())) * (sky->lastWeather ? std::lerp(sunny(sky->lastWeather), sunny(sky->currentWeather), pct) : sunny(sky->currentWeather));
 		const float season = F::Season(static_cast<float>(calendar->GetMonth()) + std::clamp((calendar->GetDay() - 1.0f) / 30.0f, 0.0f, 1.0f));
 		const float thin = F::WindThin(sky->windSpeed);
 		// 5l4: the fogginess as if calm; what the wind takes, it takes where it blows (FogInputsCS), not everywhere at once
@@ -672,6 +680,8 @@ FluidFieldSim::FogLayerParams FluidFieldGroundFog::MakeLayer() const
 	}
 	layer.fogginess = fogginess;
 	layer.windStrip = currentPlace ? 0.0f : windStrip;
+	layer.sunDry = currentPlace ? 0.0f : SUN_DRY * sunDay;
+	layer.sunLight = currentPlace ? nullptr : lightFarSRV.get();
 	layer.weatherFog = weatherFog;
 	layer.snowShare = snowShare;
 	layer.waterForms = !currentPlace;  // Victor: dungeon water stays fogless until the interior kinds (Q1)

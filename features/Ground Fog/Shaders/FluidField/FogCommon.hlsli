@@ -48,6 +48,8 @@ cbuffer FogCB : register(b0)
 	uint WaterForms;       // 5j: still water forms its own layer (0 indoors: water stays fogless there for now)
 	float4 FlowUV;         // 5j: world xy to the flowmap's uv: times xy, plus zw
 	float WindStrip;       // 5l4: the share of the fog the wind's mean speed takes in the open (FogInputsCS)
+	float SunDry;          // 5l13: in full sun the fog dries at this times the forming rate (by day; 0 at night and indoors)
+	uint HasSunLight;      // 5l13: SunLight is bound
 };
 
 /** Bed kinds (FogBed z). */

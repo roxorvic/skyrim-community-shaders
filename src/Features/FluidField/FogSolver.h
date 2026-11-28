@@ -48,10 +48,13 @@ namespace FluidFieldSim
 		float weatherFog = 0.0f;  ///< 5j: the weather's own share of it
 		float snowShare = 0.8f;   ///< 5j: snow's receptivity this season (Fogginess::SnowShare); a change rebuilds every bed
 		float windStrip = 0.0f;   ///< 5l4: the share of the fog the wind takes in the open at its mean speed, where it blows
-		bool waterForms = true;   ///< 5j: still water forms its own layer (false indoors: fogless there for now)
-		float drift = 25.0f;      ///< Ambient drift (slow eddies the fog wanders in), world units per second
-		float time = 0.0f;        ///< Seconds, for the ambient drift
-		float rain = 0.0f;        ///< How hard it rains, 0 to 1
+		float sunDry = 0.0f;      ///< 5l13: in full sun it dries at this times the forming rate (0 at night)
+		/** @brief 5l13: GroundFogCS's LightFar (w the sun on the ground, toroidal, 64 u a texel); none when null. */
+		ID3D11ShaderResourceView* sunLight = nullptr;
+		bool waterForms = true;  ///< 5j: still water forms its own layer (false indoors: fogless there for now)
+		float drift = 25.0f;     ///< Ambient drift (slow eddies the fog wanders in), world units per second
+		float time = 0.0f;       ///< Seconds, for the ambient drift
+		float rain = 0.0f;       ///< How hard it rains, 0 to 1
 		/** @brief The precipitation occlusion map (rain only where the sky is open), its projection from the eye; none when null. */
 		ID3D11ShaderResourceView* occlusion = nullptr;
 		float occlusionViewProj[16]{};
@@ -194,6 +197,8 @@ namespace FluidFieldSim
 			std::uint32_t hasFlow, waterForms;  ///< 5j: FogCommon.hlsli HasFlow, WaterForms, FlowUV
 			float flowUV[4];
 			float windStrip;  ///< 5l4: FogCommon.hlsli WindStrip
+			float sunDry;     ///< 5l13: FogCommon.hlsli SunDry, HasSunLight
+			std::uint32_t hasSunLight;
 		};
 		static_assert(sizeof(Constants) == 1232 + 192 * 16 + 72 * 16 + 48);
 

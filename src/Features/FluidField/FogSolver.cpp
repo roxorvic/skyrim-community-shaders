@@ -174,6 +174,8 @@ namespace FluidFieldSim
 		c.weatherFog = layer.weatherFog;
 		c.snowShare = layer.snowShare;
 		c.windStrip = layer.windStrip;
+		c.sunDry = layer.sunDry;
+		c.hasSunLight = layer.sunLight ? 1u : 0u;
 		c.hasFlow = ground.flow ? 1 : 0;
 		c.waterForms = layer.waterForms ? 1 : 0;
 		std::copy_n(ground.flowUV, 4, c.flowUV);
@@ -360,7 +362,7 @@ namespace FluidFieldSim
 
 	void FogSolver::Inputs(ID3D11DeviceContext* context, const FogLayerParams& layer)
 	{
-		ID3D11ShaderResourceView* srvs[] = { bed.srv.get(), velocity.srv.get(), flux[0].srv.get(), layer.occlusion, drift.srv.get(), targets.srv.get() };
+		ID3D11ShaderResourceView* srvs[] = { bed.srv.get(), velocity.srv.get(), flux[0].srv.get(), layer.occlusion, drift.srv.get(), targets.srv.get(), layer.sunLight };
 		ID3D11UnorderedAccessView* uavs[] = { depth.uav.get(), flux[1].uav.get(), force.uav.get() };
 		Dispatch(context, inputsCS.get(), srvs, uavs, 0, LEVELS);
 	}
