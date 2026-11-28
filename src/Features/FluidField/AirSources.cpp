@@ -223,12 +223,6 @@ namespace FluidFieldSim
 
 		/** @brief Smallest whole-body radius, for creatures without the parts above. */
 		constexpr float MIN_BODY_RADIUS = 24.0f;
-
-		struct Candidate
-		{
-			RE::Actor* actor;
-			float distanceSquared;
-		};
 	}
 
 	AirSources::Bones& AirSources::BonesOf(RE::Actor& a_actor, RE::NiAVObject& a_root)
@@ -295,21 +289,19 @@ namespace FluidFieldSim
 			shouts.clear();
 		}
 
-		std::vector<Candidate> candidates;
+		std::vector<RE::Actor*> candidates;
 		const auto consider = [&](RE::Actor* a_actor) {
 			if (!a_actor || !a_actor->Is3DLoaded() || a_actor->IsDisabled())
 				return;
 			const auto position = a_actor->GetPosition();
-			if (std::abs(position.x - a_playerPos.x) > a_outerReach || std::abs(position.y - a_playerPos.y) > a_outerReach)
-				return;
-			candidates.push_back({ a_actor, a_playerPos.GetSquaredDistance(position) });
+			if (std::abs(position.x - a_playerPos.x) <= a_outerReach && std::abs(position.y - a_playerPos.y) <= a_outerReach)
+				candidates.push_back(a_actor);
 		};
 		if (auto* processLists = RE::ProcessLists::GetSingleton()) {
 			for (auto& handle : processLists->highActorHandles)
 				consider(handle.get().get());
 		}
 		consider(RE::PlayerCharacter::GetSingleton());
-		std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) { return a.distanceSquared < b.distanceSquared; });
 
 		// One pusher per moving body part (or body), with history per actor and part
 		float actorShed = 0.0f;  // 4z6: the actor's shedding, shared by its pushers
@@ -352,14 +344,13 @@ namespace FluidFieldSim
 			contacts.push_back({ .from = { a_from.x, a_from.y }, .to = { a_to.x, a_to.y }, .radius = a_radius, .shove = 0.0f, .velocity = {}, .cut = 1.0f, .bottom = a_bottom, .top = a_top, .pad = 0.0f });
 		};
 
-		for (const auto& candidate : candidates) {
-			auto* actor = candidate.actor;
+		for (auto* actor : candidates) {
 			const uint64_t actorKey = static_cast<uint64_t>(actor->GetFormID()) << 8;
 			const float scale = actor->GetScale();
 			const float feet = actor->GetPosition().z;
 			auto* root = actor->Get3D(false);
 			const auto actorPosition = actor->GetPosition();
-			const bool close = candidate.distanceSquared < a_contactReach * a_contactReach;
+			const bool close = a_playerPos.GetSquaredDistance(actorPosition) < a_contactReach * a_contactReach;
 			const auto boundMin = actor->GetBoundMin();
 			const auto boundMax = actor->GetBoundMax();
 			const float radius = std::max(0.5f * std::max(boundMax.x - boundMin.x, boundMax.y - boundMin.y) * scale, MIN_BODY_RADIUS);
@@ -416,12 +407,13 @@ namespace FluidFieldSim
 					const RE::NiPoint3 previousTip = hasPrevious ? seen.position : tip;
 					seen.position = tip;
 					seen.lastSeen = updateCounter;
-					contact(grip, tip, BLADE_RADIUS * scale, std::min(grip.z, tip.z) - BLADE_RADIUS, std::max(grip.z, tip.z) + BLADE_RADIUS);
+					const float blade = BLADE_RADIUS * scale;
+					contact(grip, tip, blade, std::min(grip.z, tip.z) - blade, std::max(grip.z, tip.z) + blade);
 					// The tip's sweep since the last step: a slash cuts a sheet, not a line
-					contact(previousTip, tip, BLADE_RADIUS * scale, std::min(previousTip.z, tip.z) - BLADE_RADIUS, std::max(previousTip.z, tip.z) + BLADE_RADIUS);
+					contact(previousTip, tip, blade, std::min(previousTip.z, tip.z) - blade, std::max(previousTip.z, tip.z) + blade);
 					const RE::NiPoint3 swing = (tip - previousTip) / a_deltaTime;
 					if (hasPrevious && swing.Length() > MIN_SPEED)
-						pushers.push_back({ .from = { previousTip.x, previousTip.y }, .to = { tip.x, tip.y }, .radius = 20.0f * scale, .shove = 0.0f, .velocity = { swing.x * SWING_PUSH * a_strength, swing.y * SWING_PUSH * a_strength }, .cut = 0.0f, .bottom = std::min(previousTip.z, tip.z) - BLADE_RADIUS, .top = std::max(previousTip.z, tip.z) + BLADE_RADIUS, .pad = actorShed });
+						pushers.push_back({ .from = { previousTip.x, previousTip.y }, .to = { tip.x, tip.y }, .radius = 20.0f * scale, .shove = 0.0f, .velocity = { swing.x * SWING_PUSH * a_strength, swing.y * SWING_PUSH * a_strength }, .cut = 0.0f, .bottom = std::min(previousTip.z, tip.z) - blade, .top = std::max(previousTip.z, tip.z) + blade, .pad = actorShed });
 				}
 			}
 			// A dead body (a ragdoll): its skeleton's bones cut the fog, and push it while they move. Found once per body

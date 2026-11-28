@@ -139,7 +139,7 @@ namespace FluidFieldSim
 		const float windowLo[2] = { static_cast<float>(grid.gridMin[0] + middle) * grid.cellSize, static_cast<float>(grid.gridMin[1] + middle) * grid.cellSize };
 		const float windowSize = SWIRL_CELLS * grid.cellSize;
 		const bool touched = std::ranges::any_of(movers.pushers.first(pusherCount), [&](const Mover& m) {
-			const float reach = 2.5f * std::max(m.radius, grid.cellSize);
+			const float reach = 2.5f * std::max(m.radius, 1.5f * grid.cellSize);
 			return std::max(m.from[0], m.to[0]) + reach > windowLo[0] && std::min(m.from[0], m.to[0]) - reach < windowLo[0] + windowSize &&
 			       std::max(m.from[1], m.to[1]) + reach > windowLo[1] && std::min(m.from[1], m.to[1]) - reach < windowLo[1] + windowSize;
 		});
