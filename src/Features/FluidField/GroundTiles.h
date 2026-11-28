@@ -59,9 +59,12 @@ namespace FluidFieldSim
 		/** @brief Appends the chunks of every bucket touching the rectangle, in bucket then reading order (a triangle may come more than once). */
 		void Copy(const float a_min[2], const float a_max[2], std::vector<Chunk>& o_chunks) const;
 
-		/** @brief Rectangles changed since a_version (a consumer's last), and the version now. */
-		uint64_t GetVersion() const { return static_cast<uint64_t>(changes.size()) + dropped; }
-		void ChangesSince(uint64_t a_version, std::vector<Rect>& o_rects) const;
+		/** @brief Hands over the rectangles changed since the last call (GroundTiles::Update, its one reader). */
+		void TakeChanges(std::vector<Rect>& o_rects)
+		{
+			o_rects.swap(changes);
+			changes.clear();
+		}
 
 		/** @brief Scans done since the last Clear; a rectangle is settled once a later scan covered it and nothing is left to read there. */
 		uint32_t GetScanCount() const { return scanCount; }
@@ -152,8 +155,7 @@ namespace FluidFieldSim
 		std::size_t loggedHeat = SIZE_MAX;
 		std::deque<Pending> queue;                                                    ///< Found, still to read (or waiting for their 3D)
 		std::unordered_map<uint32_t, std::chrono::steady_clock::time_point> waiting;  ///< Since when a reference waits for its 3D
-		std::vector<Rect> changes;                                                    ///< Every rectangle read in, in order (ChangesSince)
-		uint64_t dropped = 0;                                                         ///< Changes forgotten from the front of the log
+		std::vector<Rect> changes;                                                    ///< Rectangles read in since TakeChanges
 		uint32_t framesToScan = 0;
 		uint32_t scanCount = 0;
 		uint32_t referencesRead = 0;  // TEMP 5g8
@@ -302,7 +304,6 @@ namespace FluidFieldSim
 		void EnterWorldspace(const std::string& a_name);
 
 		GroundMeshes meshes;
-		uint64_t meshVersion = 0;
 
 		winrt::com_ptr<ID3D11Texture2D> texture;
 		winrt::com_ptr<ID3D11ShaderResourceView> srv;

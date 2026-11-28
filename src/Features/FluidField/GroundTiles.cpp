@@ -161,7 +161,6 @@ namespace FluidFieldSim
 		seen.clear();
 		queue.clear();
 		referencesRead = 0;
-		dropped += changes.size();
 		changes.clear();
 		framesToScan = 0;
 		waiting.clear();
@@ -179,13 +178,6 @@ namespace FluidFieldSim
 		reader.request_stop();
 		if (reader.joinable())
 			reader.join();
-	}
-
-	void GroundMeshes::ChangesSince(uint64_t a_version, std::vector<Rect>& o_rects) const
-	{
-		const uint64_t from = a_version > dropped ? a_version - dropped : 0;
-		for (uint64_t i = from; i < changes.size(); i++)
-			o_rects.push_back(changes[i]);
 	}
 
 	void GroundMeshes::Copy(const float a_min[2], const float a_max[2], std::vector<Chunk>& o_chunks) const
@@ -311,11 +303,6 @@ namespace FluidFieldSim
 				Capture(*ref.get(), a_landscape);
 				referencesRead++;
 			}
-		}
-		// The log of changed rectangles keeps its last few thousand (a consumer further behind rebuilds what it has)
-		if (changes.size() > 8192) {
-			changes.erase(changes.begin(), changes.begin() + 4096);
-			dropped += 4096;
 		}
 	}
 
@@ -480,7 +467,6 @@ namespace FluidFieldSim
 	void GroundTiles::Clear()
 	{
 		meshes.Clear();
-		meshVersion = meshes.GetVersion();
 		state = {};
 		slots = {};
 		uploads.clear();
@@ -750,8 +736,7 @@ namespace FluidFieldSim
 			return true;
 		});
 		std::vector<GroundMeshes::Rect> changed;
-		meshes.ChangesSince(meshVersion, changed);
-		meshVersion = meshes.GetVersion();
+		meshes.TakeChanges(changed);
 		for (const auto& rect : changed) {
 			for (auto y = static_cast<int32_t>(std::floor((rect.min[1] - TEXEL) / TILE_UNITS)); y <= static_cast<int32_t>(std::floor((rect.max[1] + TEXEL) / TILE_UNITS)); y++)
 				for (auto x = static_cast<int32_t>(std::floor((rect.min[0] - TEXEL) / TILE_UNITS)); x <= static_cast<int32_t>(std::floor((rect.max[0] + TEXEL) / TILE_UNITS)); x++)
