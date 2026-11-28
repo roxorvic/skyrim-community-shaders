@@ -55,6 +55,7 @@ namespace FluidFieldSim
 			RE::NiPoint3 position;
 			uint32_t lastSeen = 0;  ///< Update counter when last seen
 			float shed = 0.0f;      ///< 4z6: an actor's shedding, in lobes (its key's low byte 0xFE)
+			float velocity[2]{};    ///< 5k3: a creature leg's smoothed velocity
 		};
 
 		/** @brief An actor's bones the fog reads, found by name once per 3D root and held (NiPointer: they can't dangle);

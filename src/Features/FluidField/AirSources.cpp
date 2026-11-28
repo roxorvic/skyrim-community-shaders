@@ -7,6 +7,7 @@
 #include <cmath>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 
 namespace FluidFieldSim
 {
@@ -51,12 +52,24 @@ namespace FluidFieldSim
 		constexpr std::array<std::string_view, 9> LEG_NAMES = { "leg", "foot", "calf", "thigh", "toe", "hoof", "knee", "ankle", "paw" };
 		/** @brief A creature leg capsule's radius at scale 1, world units. */
 		constexpr float CREATURE_LEG_RADIUS = 6.0f;
-		/** @brief 4z7: a creature pushes by each leg's lowest bone in place of its round body push, each as wide as the body
-		 * and this share of a body part's push (lab 4z, horse: narrower legs piled the fog in ridges, 2-7x today's sharpest;
-		 * at the body's width and 0.5 the sharpness stays under today's blob, moving 92% of its fog). The most legs it pushes
-		 * with. */
+		/** @brief 5k3 (Victor, 2026-11-27): a creature pushes by each leg's lowest end in place of its round body push, each
+		 * LEG_SIZE of the body's radius wide (never under LEAST_PUSH, the splat's least drawn radius: 1.5 cells of 12 u), at this
+		 * share of a body part's push, its velocity smoothed over LEG_SMOOTH seconds (lab 5k, horse at 360 and 720 u/s: the
+		 * sharpest curvature stays under a humanoid's and the frame-to-frame change at its; steps-5k/lab5k/lab-*.txt). The most
+		 * legs it pushes with. */
+		constexpr float LEG_SIZE = 0.2f;
+		constexpr float LEAST_PUSH = 18.0f;
 		constexpr float LEG_PUSH_SHARE = 0.5f;
+		constexpr float LEG_SMOOTH = 0.15f;
 		constexpr std::size_t MOST_LEGS = 16;
+		/** @brief 5k3: a creature's legs by its skeleton's shape (steps-5k/skel-legs.txt, vanilla creatures' bind poses): an end
+		 * node at least MIN_LEG_DEPTH under the root (a limb, not a capsule or controller helper) within FOOT_REACH of the body's
+		 * height over its feet is a foot; feet within JOIN of a leg's push radius are one (a paw's toes); a foot's bones up to
+		 * LEG_TOP of the height are its leg's capsules. */
+		constexpr float FOOT_REACH = 0.25f;
+		constexpr float LEG_TOP = 0.4f;
+		constexpr float JOIN = 0.5f;
+		constexpr int MIN_LEG_DEPTH = 4;
 
 		bool IsLegBone(RE::NiAVObject* a_object)
 		{
@@ -298,7 +311,7 @@ namespace FluidFieldSim
 
 		// One pusher per moving body part (or body), with history per actor and part
 		float actorShed = 0.0f;  // 4z6: the actor's shedding, shared by its pushers
-		const auto push = [&](uint64_t a_key, const RE::NiPoint3& a_position, float a_radius, float a_top, float a_share = 1.0f) {
+		const auto push = [&](uint64_t a_key, const RE::NiPoint3& a_position, float a_radius, float a_top, float a_share = 1.0f, float a_smooth = 0.0f) {
 			auto& seen = history[a_key];
 			const bool hasPrevious = seen.lastSeen == updateCounter - 1;
 			const RE::NiPoint3 previous = seen.position;
@@ -306,11 +319,21 @@ namespace FluidFieldSim
 			seen.lastSeen = updateCounter;
 			if (!hasPrevious || a_strength <= 0.0f)
 				return;
-			const float vx = (a_position.x - previous.x) / a_deltaTime;
-			const float vy = (a_position.y - previous.y) / a_deltaTime;
+			float vx = (a_position.x - previous.x) / a_deltaTime;
+			float vy = (a_position.y - previous.y) / a_deltaTime;
+			if (std::sqrt(vx * vx + vy * vy) > MAX_SPEED)
+				return;
+			// 5k3: a leg's swing and plant blend (no on and off each stride)
+			if (a_smooth > 0.0f) {
+				const float follow = 1.0f - std::exp(-a_deltaTime / a_smooth);
+				seen.velocity[0] += (vx - seen.velocity[0]) * follow;
+				seen.velocity[1] += (vy - seen.velocity[1]) * follow;
+				vx = seen.velocity[0];
+				vy = seen.velocity[1];
+			}
 			const float speed = std::sqrt(vx * vx + vy * vy);
 			// A part at rest lets the fog settle back
-			if (speed < MIN_SPEED || speed > MAX_SPEED)
+			if (speed < MIN_SPEED)
 				return;
 			// From where it was to where it is: a fast part sweeps a line, not a dot
 			pushers.push_back({ .from = { previous.x, previous.y },
@@ -435,41 +458,59 @@ namespace FluidFieldSim
 			if (!skeleton) {
 				const float top = feet + std::max(boundMax.z - boundMin.z, 40.0f) * scale;
 				bool legsPush = false;  // 4z7: its legs push in place of its whole body
+				const float legRadius = std::max(LEG_SIZE * radius, LEAST_PUSH * scale);
 				if (cached && !cached->creatureLegsFound) {
 					cached->creatureLegsFound = true;
+					// 5k3: by shape, not by name (a horse's leg bones are anatomy, Humerus to Hoof: only its front right one says
+					// "Leg", so 4z7 found one leg)
+					const float height = std::max(boundMax.z - boundMin.z, 40.0f) * scale;
+					std::string nodes;  // TEMP 5k3 log
 					RE::BSVisit::TraverseScenegraphObjects(root, [&](RE::NiAVObject* a_object) {
-						// A leg bone and the one above it (hip to knee to foot): the bone's length as a capsule
-						if (IsLegBone(a_object) && a_object->parent && IsLegBone(a_object->parent))
-							cached->creatureLegs.emplace_back(RE::NiPointer<RE::NiAVObject>(a_object->parent), RE::NiPointer<RE::NiAVObject>(a_object));
+						auto* node = a_object->AsNode();
+						if (!node)
+							return RE::BSVisit::BSVisitControl::kContinue;
+						const auto& at = a_object->world.translate;
+						nodes += std::format(" {} ({:.0f})", a_object->name.c_str(), at.z - feet);
+						int depth = 0;
+						for (const RE::NiAVObject* up = a_object; up && up != root; up = up->parent)
+							depth++;
+						const bool end = std::ranges::none_of(node->GetChildren(), [](const RE::NiPointer<RE::NiAVObject>& a_child) { return a_child && a_child->AsNode(); });
+						if (!end || depth < MIN_LEG_DEPTH || at.z - feet > FOOT_REACH * height)
+							return RE::BSVisit::BSVisitControl::kContinue;
+						// The leg's bones as capsules, foot to hip
+						for (RE::NiAVObject* bone = a_object; bone->parent && bone->parent != root && bone->parent->world.translate.z - feet <= LEG_TOP * height; bone = bone->parent)
+							if (std::ranges::none_of(cached->creatureLegs, [&](const auto& a_pair) { return a_pair.second.get() == bone; }))
+								cached->creatureLegs.emplace_back(RE::NiPointer<RE::NiAVObject>(bone->parent), RE::NiPointer<RE::NiAVObject>(bone));
+						const auto foot = std::ranges::find_if(cached->creatureFeet, [&](const auto& a_ends) {
+							return std::ranges::any_of(a_ends, [&](const auto& a_end) { return std::hypot(a_end->world.translate.x - at.x, a_end->world.translate.y - at.y) <= JOIN * legRadius; });
+						});
+						if (foot != cached->creatureFeet.end())
+							foot->emplace_back(a_object);
+						else if (cached->creatureFeet.size() < MOST_LEGS)
+							cached->creatureFeet.emplace_back(1, RE::NiPointer<RE::NiAVObject>(a_object));
 						return RE::BSVisit::BSVisitControl::kContinue;
 					});
-					// 4z7: each leg's ends (no leg bone under them), grouped by the leg's top bone
-					std::vector<RE::NiAVObject*> tops;
-					for (const auto& [upper, lower] : cached->creatureLegs) {
-						if (std::ranges::any_of(cached->creatureLegs, [&](const auto& a_pair) { return a_pair.first.get() == lower.get(); }))
-							continue;
-						RE::NiAVObject* legTop = upper.get();
-						while (legTop->parent && IsLegBone(legTop->parent))
-							legTop = legTop->parent;
-						auto at = std::ranges::find(tops, legTop);
-						if (at == tops.end()) {
-							if (tops.size() >= MOST_LEGS)
-								continue;
-							tops.push_back(legTop);
-							cached->creatureFeet.emplace_back();
-							at = tops.end() - 1;
+					// TEMP 5k3: once per race, every node and the legs found
+					static std::unordered_set<RE::FormID> loggedRaces;
+					if (const auto* race = actor->GetRace(); race && loggedRaces.insert(race->GetFormID()).second) {
+						std::string legs;
+						for (const auto& ends : cached->creatureFeet) {
+							legs += " [";
+							for (const auto& end : ends)
+								legs += std::format(" {}", end->name.c_str());
+							legs += " ]";
 						}
-						cached->creatureFeet[static_cast<std::size_t>(at - tops.begin())].emplace_back(lower);
+						logger::info("[Fluid Field] TEMP 5k3 creature legs, race {:08X} {}: height {:.0f}, leg radius {:.1f}, {} legs:{}; {} capsules; nodes (over the feet):{}", race->GetFormID(), race->GetFormEditorID(), height, legRadius, cached->creatureFeet.size(), legs, cached->creatureLegs.size(), nodes);
 					}
 				}
-				if (cached && !cached->creatureLegs.empty()) {
+				if (cached && (!cached->creatureLegs.empty() || !cached->creatureFeet.empty())) {
 					const float r = CREATURE_LEG_RADIUS * scale;
 					for (const auto& [upper, lower] : cached->creatureLegs) {
 						const auto& a = upper->world.translate;
 						const auto& b = lower->world.translate;
 						contact(a, b, r, std::min(a.z, b.z) - r, std::max(a.z, b.z) + r);
 					}
-					// 4z7: each leg's lowest end pushes the fog round it, as wide as the body
+					// 5k3: each leg's lowest end pushes the fog round it, with its own (smoothed) motion
 					legsPush = !dead && !cached->creatureFeet.empty();
 					for (std::size_t leg = 0; leg < cached->creatureFeet.size() && legsPush; leg++) {
 						const RE::NiAVObject* lowest = cached->creatureFeet[leg].front().get();
@@ -478,7 +519,7 @@ namespace FluidFieldSim
 								lowest = foot.get();
 						const auto& position = lowest->world.translate;
 						if (position.z - feet <= MAX_HEIGHT_ABOVE_FEET * scale)
-							push(actorKey | (0x10 + leg), position, radius, top, LEG_PUSH_SHARE);
+							push(actorKey | (0x10 + leg), position, legRadius, top, LEG_PUSH_SHARE, LEG_SMOOTH);
 					}
 				} else if (close)
 					contact(actorPosition, actorPosition, radius, feet - 10.0f, top);
