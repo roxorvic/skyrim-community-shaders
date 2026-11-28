@@ -912,6 +912,8 @@ float4 MarchHalf(float3 camera, float3 direction, float from, float to, uint cou
 static float landscapeDistance = 1e30;
 /** How flat the landscape is at this pixel, 1 flat to 0 steeper than about 50 degrees (no ground fog on a cliff). */
 static float landscapeFlat = 1.0;
+/** 5l5: how level the scene's own surface is at this pixel, 1 level (water) to 0 tilted over about 10 degrees. */
+static float sceneLevel = 0.0;
 
 /**
  * The distant fog past the loaded landscape: a layer of Ground Thickness (in banks) on the surface the pixel shows, where
@@ -929,7 +931,9 @@ float4 DistantFog(float depth, float3 direction, float surfaceDistance, float3 l
 	const float3 surface = FrameBuffer::CameraPosAdjust.xyz + direction * distance;
 	// Landscape where the scene's depth is the landscape's own: trees and rocks stand in front, water lies over its bed
 	const float tolerance = max(16.0, distance * 0.005);
-	const float onGround = (1.0 - smoothstep(tolerance, 2.0 * tolerance, abs(distance - landscapeDistance))) * landscapeFlat;
+	// 5l5: or level water over its bed (the near fog's water layer ends at MaxDistance: a lake's fog stopped at a line)
+	const float water = smoothstep(tolerance, 2.0 * tolerance, landscapeDistance - distance) * sceneLevel;
+	const float onGround = max((1.0 - smoothstep(tolerance, 2.0 * tolerance, abs(distance - landscapeDistance))) * landscapeFlat, water);
 	const float thickness = FarDepth * FogShare(R_BASE) * Banks(surface.xy);
 	const float path = min(thickness / max(abs(direction.z), 0.02), LOD_PATH * thickness);
 	const float transmittance = exp(-LOD_DENSITY * Density * path * weight * onGround);
@@ -1821,6 +1825,14 @@ float3 LandscapePoint(uint2 pixel, uint2 size)
 	return positionCS.xyz / positionCS.w;
 }
 
+/** 5l5: the scene's surface at a pixel, camera-relative, as LandscapePoint. */
+float3 ScenePoint(uint2 pixel)
+{
+	float2 uv = (float2(pixel) + 0.5) * SharedData::BufferDim.zw * FrameBuffer::DynamicResolutionParams2.xy;
+	const float4 positionCS = mul(FrameBuffer::CameraViewProjInverse, float4(2 * float2(uv.x, -uv.y + 1) - 1, DepthTexture[pixel], 1));
+	return positionCS.xyz / positionCS.w;
+}
+
 [numthreads(8, 8, 1)] void main(uint3 threadID : SV_DispatchThreadID) {
 	const uint2 size = uint2(SharedData::BufferDim.xy);
 #	if defined(MARCH_NATIVE)
@@ -1866,6 +1878,10 @@ float3 LandscapePoint(uint2 pixel, uint2 size)
 		landscapeDistance = LandscapeDepth[pixel] >= 1.0 ? 1e30 : length(land[0]);
 		const float3 normal = cross(land[1] - land[0], land[2] - land[0]);
 		landscapeFlat = smoothstep(0.64, 0.87, abs(normal.z) / max(length(normal), 1e-6));
+		// 5l5: the scene's own surface likewise, for water
+		const float3 scene[3] = { ScenePoint(pixel), ScenePoint(min(pixel + uint2(2, 0), size - 1)), ScenePoint(min(pixel + uint2(0, 2), size - 1)) };
+		const float3 sceneNormal = cross(scene[1] - scene[0], scene[2] - scene[0]);
+		sceneLevel = smoothstep(0.985, 0.996, abs(sceneNormal.z) / max(length(sceneNormal), 1e-6));
 	}
 	float fogDistance;
 	FogHalf[dispatchID.xy] = FogOverRay(depth, uv, float2(dispatchID.xy), fogDistance);
