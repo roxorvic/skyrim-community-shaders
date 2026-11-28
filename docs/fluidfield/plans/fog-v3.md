@@ -1421,6 +1421,33 @@ Open (study section 6): no in-game numbers for the statics read and job copy (em
 5i1's interior look impact for Victor to check; Tamriel content proven only by generated jobs, the stress test and the
 9 Tamriel jobs round (9,-52); DevFast timings are /Od, not representative.
 
+### 5j. Fogginess and receptivity: weather, hour, season, wind; hollows, valleys, still water (added 2026-11-27)
+
+Plan and checks: `C:/dev/cs-deploy/tools/fog-issues/steps-5j-plan.md`; source: `tools/fog-issues/next-round-investigation.md`
+items A1, B, C1, C2 and Victor's decisions of 2026-11-27.
+
+- **5j1. Wind from the live sky** (`Sky::windSpeed`, `Sky::windAngle`: blended across weather changes) with Tree Wind's
+  travelling gust fronts and rare pulse (our own copy, same clock and frequencies), per cell in FogFluxCS.
+- **5j2. Fogginess F** (CPU, `Fogginess.h`): the hour's (half through the night, 1 just after dawn, exactly 0 from about
+  10:00 to sunset in clear weather), the weather's (its record's kind and fog max, the live wind and fog distance, rain,
+  EHF's density over its own where a scene sets it; thresholds from the load order's weathers), the season's (winter,
+  autumn, spring, summer) and the wind's; eased over Ease In. Indoors 1.
+- **5j3. Receptivity R in Bed.y and the shares.** FogBedCS: R = the most of a hollow (tiles' tops at 64/192 u) over
+  R_BASE; the live source forms toward Ground Thickness x FogShare(F, R) and evaporates over Pool Depth x its share, so fog
+  leaves as F falls, receptive places last; seeding (scroll, 5g youth) and the draw's settled depth use the same shares.
+- **5j4. The land's receptivity** (per land map texel, packed over its flags): valleys, hilltops (less), forest (trees per
+  cell) and snow, the snow's share by the season (winter most; the beds rebuilt when the season changes); past the grid
+  the fog takes the land's share (LightFar.z).
+- **5j5. Still water** (C1): stillness from Unified Water's flowmap (Tamriel) for water whose type flows (the restored
+  flow flag), lakes still; still water forms half Ground Thickness, the weather's fog over it where thicker, never both;
+  drawn over water. Outdoors only: indoors water stays fogless until the dynamic interior kinds (Victor, 2026-11-27).
+- **5j6. The wind direction check's TEMP readout removed** (after Victor's check; its sign fixed if he found it wrong).
+
+Out of this round, with room left: C3 swamps and C4 fog meshes (more max-combined R terms: FogBedCS Receptivity, or the
+land's in GroundBuild::LandReceptivity); F shelter wind (exposure in Targets bits 24-31, thinning over the per-cell
+target); dynamic interior kinds (an F per room and R per mesh kind: UpdateFogginess's indoor branch, Receptivity);
+PBR water's velocity (FogInputsCS, by world position over FogBedCS's stillness).
+
 ### 4m. Wisps fade out within the fog's reach (added 2026-11-24, march review)
 
 **Why:** wisps fade out from the fog's top to twice its top, which with full billow and lift is 3.6 times the depth; the
