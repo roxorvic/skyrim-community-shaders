@@ -34,12 +34,7 @@ namespace FluidFieldSim
 		void Clear();
 
 		/** @brief A water plane overlapping a query box: its footprint and height. */
-		struct Plane
-		{
-			float minX, minY, maxX, maxY;
-			float height;
-			bool flowing = false;  ///< 5j: as Surface's
-		};
+		using Plane = Surface;
 
 		/** @brief Every water plane overlapping a world box: water objects and touched cells' water (an interior's covers all). */
 		void CollectPlanes(float a_minX, float a_minY, float a_maxX, float a_maxY, std::vector<Plane>& a_planes) const;

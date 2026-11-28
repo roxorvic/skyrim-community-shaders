@@ -7,7 +7,6 @@
 #include <cmath>
 #include <string>
 #include <string_view>
-#include <unordered_set>
 
 namespace FluidFieldSim
 {
@@ -353,18 +352,8 @@ namespace FluidFieldSim
 			contacts.push_back({ .from = { a_from.x, a_from.y }, .to = { a_to.x, a_to.y }, .radius = a_radius, .shove = 0.0f, .velocity = {}, .cut = 1.0f, .bottom = a_bottom, .top = a_top, .pad = 0.0f });
 		};
 
-		// TEMP mover log (4z1): once a second, what the player and their mount push, and the mount's leg bones
-		static std::chrono::steady_clock::time_point nextMoverLog{};
-		const bool moverLog = now >= nextMoverLog;
-		if (moverLog)
-			nextMoverLog = now + std::chrono::seconds(1);
-		auto* player = RE::PlayerCharacter::GetSingleton();
-		RE::NiPointer<RE::Actor> mount;
-		if (moverLog && player && player->IsOnMount())
-			(void)player->GetMount(mount);
 		for (const auto& candidate : candidates) {
 			auto* actor = candidate.actor;
-			const std::size_t firstPusher = pushers.size();  // TEMP mover log
 			const uint64_t actorKey = static_cast<uint64_t>(actor->GetFormID()) << 8;
 			const float scale = actor->GetScale();
 			const float feet = actor->GetPosition().z;
@@ -467,13 +456,11 @@ namespace FluidFieldSim
 					// 5k3: by shape, not by name (a horse's leg bones are anatomy, Humerus to Hoof: only its front right one says
 					// "Leg", so 4z7 found one leg)
 					const float height = std::max(boundMax.z - boundMin.z, 40.0f) * scale;
-					std::string nodes;  // TEMP 5k3 log
 					RE::BSVisit::TraverseScenegraphObjects(root, [&](RE::NiAVObject* a_object) {
 						auto* node = a_object->AsNode();
 						if (!node)
 							return RE::BSVisit::BSVisitControl::kContinue;
 						const auto& at = a_object->world.translate;
-						nodes += std::format(" {} ({:.0f})", a_object->name.c_str(), at.z - feet);
 						int depth = 0;
 						for (const RE::NiAVObject* up = a_object; up && up != root; up = up->parent)
 							depth++;
@@ -493,18 +480,6 @@ namespace FluidFieldSim
 							cached->creatureFeet.emplace_back(1, RE::NiPointer<RE::NiAVObject>(a_object));
 						return RE::BSVisit::BSVisitControl::kContinue;
 					});
-					// TEMP 5k3: once per race, every node and the legs found
-					static std::unordered_set<RE::FormID> loggedRaces;
-					if (const auto* race = actor->GetRace(); race && loggedRaces.insert(race->GetFormID()).second) {
-						std::string legs;
-						for (const auto& ends : cached->creatureFeet) {
-							legs += " [";
-							for (const auto& end : ends)
-								legs += std::format(" {}", end->name.c_str());
-							legs += " ]";
-						}
-						logger::info("[Fluid Field] TEMP 5k3 creature legs, race {:08X} {}: height {:.0f}, leg radius {:.1f}, {} legs:{}; {} capsules; nodes (over the feet):{}", race->GetFormID(), race->GetFormEditorID(), height, legRadius, cached->creatureFeet.size(), legs, cached->creatureLegs.size(), nodes);
-					}
 				}
 				if (cached && (!cached->creatureLegs.empty() || !cached->creatureFeet.empty())) {
 					const float r = CREATURE_LEG_RADIUS * scale;
@@ -529,25 +504,6 @@ namespace FluidFieldSim
 				// No legs to push with (none found, dead, or past the contact radius): its whole body
 				if (!legsPush)
 					push(actorKey | 0xFF, actorPosition, radius, top);
-			}
-			// TEMP mover log (4z1)
-			if (moverLog && (actor == player || actor == mount.get())) {
-				const auto logMin = actor->GetBoundMin(), logMax = actor->GetBoundMax();
-				std::string line = std::format("TEMP mover log, {} {:08X}: feet z {:.1f}, scale {:.2f}, skeleton {}, close {}, dead {}, bound {:.0f} x {:.0f} x {:.0f} (body radius {:.1f}), {} pushers",
-					actor == player ? "player" : "mount", actor->GetFormID(), feet, scale, skeleton, close, dead, logMax.x - logMin.x, logMax.y - logMin.y, logMax.z - logMin.z,
-					std::max(0.5f * std::max(logMax.x - logMin.x, logMax.y - logMin.y) * scale, MIN_BODY_RADIUS), pushers.size() - firstPusher);
-				for (std::size_t k = firstPusher; k < pushers.size(); k++) {
-					const auto& m = pushers[k];
-					line += std::format("\n  pusher r {:.1f}, bottom {:.1f} and top {:.1f} over the feet, speed {:.0f}, shove {:.0f}", m.radius, m.bottom - feet, m.top - feet, std::hypot(m.to[0] - m.from[0], m.to[1] - m.from[1]) / a_deltaTime, m.shove);
-				}
-				if (cached) {
-					for (std::size_t i = 0; i < HUMANOID_PARTS.size(); i++)
-						if (auto* node = cached->parts[i].get())
-							line += std::format("\n  part {} at {:.1f} over the feet", HUMANOID_PARTS[i].node, node->world.translate.z - feet);
-					for (const auto& [upper, lower] : cached->creatureLegs)
-						line += std::format("\n  leg bone {} (under {}) at {:.1f} over the feet", lower->name.c_str(), upper->name.c_str(), lower->world.translate.z - feet);
-				}
-				logger::info("{}", line);
 			}
 		}
 

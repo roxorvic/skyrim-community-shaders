@@ -21,12 +21,8 @@ namespace FluidFieldSim
 
 		struct Cell
 		{
-			int32_t x = 0;
-			int32_t y = 0;
 			/** @brief World heights in row-major order, index `y * VERTS_PER_SIDE + x`, south-west first. */
 			std::array<float, VERTS_PER_SIDE * VERTS_PER_SIDE> heights{};
-			/** @brief Added to the engine's stored heights to make them world heights. */
-			float anchor = 0.0f;
 			/** @brief 5j: the trees standing in it (GroundMeshes::Classify), and per vertex as heights its ground's share (0 to
 			 * 255) in land textures of the snow material: the fog's receptivity (GroundTiles::UpdateLand). */
 			uint32_t trees = 0;

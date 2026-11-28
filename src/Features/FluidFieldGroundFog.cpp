@@ -132,7 +132,7 @@ void FluidFieldGroundFog::DrawSettings()
 		settings.DistantReach = reach / 100.0f;
 	Tooltip(T(TKEY("distant_reach_tooltip"), "How far the distant fog reaches, as a share of the distant terrain's reach. It lies on the distant terrain, not on water."));
 	if (FluidFieldSim::LandscapeDepth::GetReach() > 0.0f)
-		ImGui::Text(T(TKEY("distant_reach_now"), "Distant fog reaches %.0f m"), DistantDistance() / 70.0f);
+		ImGui::Text(T(TKEY("distant_reach_now"), "Distant fog reaches %.0f m"), DistantDistance() / UNITS_PER_METRE);
 	static constexpr uint MIN_SAMPLES = 12, MAX_SAMPLES = 64;
 	ImGui::SliderScalar(T(TKEY("samples"), "Samples"), ImGuiDataType_U32, &settings.Samples, &MIN_SAMPLES, &MAX_SAMPLES, "%u", ImGuiSliderFlags_AlwaysClamp);
 	Tooltip(T(TKEY("samples_tooltip"), "Samples along each view ray through the fog. More: finer shadow edges and wakes, but the fog costs more, roughly in proportion."));
@@ -178,7 +178,7 @@ void FluidFieldGroundFog::DrawDebugSection()
 
 	ImGui::SeparatorText(T(TKEY("tuning"), "Tuning (not saved)"));
 	ImGui::SliderFloat(T(TKEY("debug_noise_flow"), "Noise Scroll"), &noiseFlow, 0.0f, 8.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
-	Tooltip(T(TKEY("debug_noise_flow_tooltip"), "Tuning, not saved. How many times the fog's own speed its clump pattern scrolls at. 0: the pattern moves only with the curls a mover leaves. It was fixed at 6."));
+	Tooltip(T(TKEY("debug_noise_flow_tooltip"), "Tuning, not saved. How many times the fog's own speed its clump pattern scrolls at. 0: the pattern moves only with the curls a mover leaves."));
 	ImGui::SliderFloat(T(TKEY("debug_fogginess"), "Fogginess Override"), &debugFogginess, -0.05f, 1.0f, debugFogginess < 0.0f ? T(TKEY("debug_fogginess_off"), "off") : "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	Tooltip(T(TKEY("debug_fogginess_tooltip"), "Tuning, not saved. Forces how foggy it is, 0 none to 1 full: receptive places (hollows, valleys, still water) fill first and clear last. Left of 0: off, the hour, weather, season and wind decide."));
 	ImGui::Checkbox(T(TKEY("debug_follow_timescale"), "Fog Follows Timescale"), &followTimescale);
@@ -376,15 +376,9 @@ void FluidFieldGroundFog::Release()
 	ground.Release();
 	FluidFieldSim::LandscapeDepth::SetEnabled(false);
 	solver.ReleaseResources();
-	solver.ReleaseShaders();
+	ClearShaderCache();
 	cellSize = 0.0f;
 	fogReady = false;
-	groundFogCS = nullptr;
-	marchCS = {};
-	temporalSplitCS = {};
-	groundFogCompositeCS = nullptr;
-	groundFogCompositeNativeCS = nullptr;
-	groundDebugCS = nullptr;
 	groundFogCB = nullptr;
 	groundDebugCB = nullptr;
 	linearSampler = nullptr;
@@ -397,7 +391,6 @@ void FluidFieldGroundFog::Release()
 	fogHistory = {};
 	fogHistoryDistance = {};
 	historyValid = false;
-	groundFogTemporalCS = nullptr;
 	ReleaseFogTop();
 }
 
@@ -702,7 +695,6 @@ void FluidFieldGroundFog::Prepass()
 	if (field.ConsumeLoad(seenLoads)) {
 		ground.Clear();
 		queuedReset = true;
-		snapFogginess = true;
 	}
 
 	auto* context = globals::d3d::context;

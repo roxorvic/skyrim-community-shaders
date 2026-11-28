@@ -107,7 +107,7 @@ namespace FluidFieldSim
 		for (const auto& surface : surfaces) {
 			if (surface.maxX < a_minX || surface.minX > a_maxX || surface.maxY < a_minY || surface.minY > a_maxY)
 				continue;
-			a_planes.push_back({ surface.minX, surface.minY, surface.maxX, surface.maxY, surface.height, surface.flowing });
+			a_planes.push_back(surface);
 		}
 		if (hasInteriorWater) {
 			a_planes.push_back({ a_minX, a_minY, a_maxX, a_maxY, interiorWater });

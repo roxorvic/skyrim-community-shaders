@@ -1353,7 +1353,7 @@
     "feature.fluid_field_ground_fog.debug_noise_contrast": "Clump Contrast",
     "feature.fluid_field_ground_fog.debug_noise_contrast_tooltip": "Tuning, not saved. Stretches the clump pattern round its middle. Higher: the layer breaks into clearer clumps and gaps.",
     "feature.fluid_field_ground_fog.debug_noise_flow": "Noise Scroll",
-    "feature.fluid_field_ground_fog.debug_noise_flow_tooltip": "Tuning, not saved. How many times the fog's own speed its clump pattern scrolls at. 0: the pattern moves only with the curls a mover leaves. It was fixed at 6.",
+    "feature.fluid_field_ground_fog.debug_noise_flow_tooltip": "Tuning, not saved. How many times the fog's own speed its clump pattern scrolls at. 0: the pattern moves only with the curls a mover leaves.",
     "feature.fluid_field_ground_fog.description": "Low fog lying on the ground around the player, in banks and clearings.",
     "feature.fluid_field_ground_fog.distant_reach": "Distant Fog Reach",
     "feature.fluid_field_ground_fog.distant_reach_now": "Distant fog reaches %.0f m",

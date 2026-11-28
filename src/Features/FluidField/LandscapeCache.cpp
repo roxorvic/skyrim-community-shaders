@@ -8,32 +8,27 @@ namespace FluidFieldSim
 	namespace
 	{
 		/**
-		 * @brief Height of cell vertex (x, y) from the engine's four 17x17 quadrants (bit 0 east, bit 1 north).
+		 * @brief Cell vertex (x, y)'s quadrant of the engine's four 17x17 ones (bit 0 east, bit 1 north) and its index there.
 		 * Quadrants share edge vertices; the middle row and column come from the west and south quadrants.
 		 */
+		std::pair<int32_t, int32_t> QuadVertex(int32_t a_x, int32_t a_y)
+		{
+			constexpr int32_t quadSide = 17, half = quadSide - 1;
+			const int32_t qx = a_x > half ? 1 : 0, qy = a_y > half ? 1 : 0;
+			return { qx | (qy << 1), (a_y - qy * half) * quadSide + (a_x - qx * half) };
+		}
+
 		float GetLandVertexHeight(const RE::TESObjectLAND::LoadedLandData& a_data, int32_t a_x, int32_t a_y)
 		{
-			constexpr int32_t quadSide = 17;
-			constexpr int32_t half = quadSide - 1;
-			const int32_t qx = a_x > half ? 1 : 0;
-			const int32_t qy = a_y > half ? 1 : 0;
-			const int32_t lx = a_x - qx * half;
-			const int32_t ly = a_y - qy * half;
-			return a_data.heights[qx | (qy << 1)][ly * quadSide + lx];
+			const auto [quad, vertex] = QuadVertex(a_x, a_y);
+			return a_data.heights[quad][vertex];
 		}
-	}
 
-	namespace
-	{
-		/** @brief 5j: at cell vertex (x, y), quadrants as GetLandVertexHeight, its ground's share (0 to 255) in land textures of
-		 * the snow material: the base texture's share is what its layers leave (as LandscapeSeamsFix reads them). */
+		/** @brief 5j: at cell vertex (x, y), its ground's share (0 to 255) in land textures of the snow material: the base
+		 * texture's share is what its layers leave (as LandscapeSeamsFix reads them). */
 		uint8_t GetLandVertexSnow(const RE::TESObjectLAND::LoadedLandData& a_data, int32_t a_x, int32_t a_y)
 		{
-			constexpr int32_t quadSide = 17;
-			constexpr int32_t half = quadSide - 1;
-			const int32_t qx = a_x > half ? 1 : 0;
-			const int32_t qy = a_y > half ? 1 : 0;
-			const int32_t quad = qx | (qy << 1), vertex = (a_y - qy * half) * quadSide + (a_x - qx * half);
+			const auto [quad, vertex] = QuadVertex(a_x, a_y);
 			const auto snowy = [](const RE::TESLandTexture* a_texture) { return a_texture && a_texture->materialType && a_texture->materialType->materialID == RE::MATERIAL_ID::kSnow; };
 			int32_t layers = 0, snow = 0;
 			for (int32_t layer = 0; layer < 6; layer++) {
@@ -133,16 +128,14 @@ namespace FluidFieldSim
 					continue;
 
 				Cell copy;
-				copy.x = coordinates->cellX;
-				copy.y = coordinates->cellY;
 				for (int32_t y = 0; y < VERTS_PER_SIDE; y++) {
 					for (int32_t x = 0; x < VERTS_PER_SIDE; x++)
 						copy.heights[y * VERTS_PER_SIDE + x] = GetLandVertexHeight(*land->loadedData, x, y);
 				}
 				// Stored heights are relative; heightExtents.x is the cell's lowest world height (checked against GetLandHeight)
-				copy.anchor = land->loadedData->heightExtents.x - *std::ranges::min_element(copy.heights);
+				const float anchor = land->loadedData->heightExtents.x - *std::ranges::min_element(copy.heights);
 				for (float& height : copy.heights)
-					height += copy.anchor;
+					height += anchor;
 				// 5j: the fog's receptivity terms: its trees, and its snow
 				cell->ForEachReference([&](RE::TESObjectREFR* a_ref) {
 					if (a_ref && GroundMeshes::Classify(*a_ref) == GroundMeshes::ModelClass::Tree)

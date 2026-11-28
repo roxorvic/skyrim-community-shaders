@@ -17,8 +17,8 @@ namespace FluidFieldSim
 	 *
 	 * Pushers: within the contact radius each moving foot, calf and hip (whole body for creatures without a humanoid
 	 * skeleton) shoves the fog; farther out each moving actor is one. Contacts: within the contact radius every actor's legs
-	 * as capsules, moving or not, for the contact map's exact cuts: a humanoid's by name, a creature's by any bone named as a
-	 * leg's part (its whole body where it has none). Nearest actors first, up to the limit. Main thread.
+	 * as capsules, moving or not, for the contact map's exact cuts: a humanoid's by name, a creature's by its skeleton's shape
+	 * (5k3: its feet's bones; its whole body where it has none). Nearest actors first, up to the limit. Main thread.
 	 *
 	 * D194 step 6, close by: drawn weapons cut along the blade and push along its swing; dead bodies cut by their torso.
 	 * Anywhere in the grid: projectiles push along their flight and cut their path; explosions (an Update hook) shove
