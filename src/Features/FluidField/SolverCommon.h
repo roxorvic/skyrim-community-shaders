@@ -69,6 +69,9 @@ namespace FluidFieldSim
 	};
 	inline constexpr SpellResponse SPELL_RESPONSE[3] = { { 0.9f, 200.0f }, { 0.1f, 100.0f }, { 0.02f, 0.0f } };
 	inline constexpr SpellResponse BLAST_RESPONSE[3] = { { 1.0f, 900.0f }, { 0.33f, 450.0f }, { 0.12f, 0.0f } };
+	/** @brief 5n1: a concentration stream's (Flames, Sparks, Frostbite) by its element: every one shoves as fire does (frost
+	 * too: it parts the fog more than it clears it); shock clears 0.74x fire's fog in 2 s, frost 0.05x (SolverTest 22). */
+	inline constexpr SpellResponse STREAM_RESPONSE[3] = { { 0.9f, 200.0f }, { 0.4f, 200.0f }, { 0.02f, 200.0f } };
 
 	/** @brief A fire the fog clears round (its heat dries the air): where, and how far round. */
 	struct HeatSource

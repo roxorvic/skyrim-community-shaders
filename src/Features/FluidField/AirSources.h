@@ -94,6 +94,8 @@ namespace FluidFieldSim
 		std::array<std::size_t, 2> gathered{};
 		/** @brief Each projectile's position at the last update: its real motion (a stuck arrow keeps its flight velocity). */
 		std::unordered_map<uint32_t, std::pair<RE::NiPoint3, uint32_t>> projectiles;
+		/** @brief 5n1: each caster's fire stream: when its cast began (clock) and the update it was last seen. */
+		std::unordered_map<uint32_t, std::pair<float, uint32_t>> casts;
 		/** @brief Shouts still pushing: the shouter and seconds left. */
 		std::vector<std::pair<RE::ObjectRefHandle, float>> shouts;
 		/** @brief 5k2: each spell's element (AirSources.cpp Element), found once; each explosion form's, from the spell projectile

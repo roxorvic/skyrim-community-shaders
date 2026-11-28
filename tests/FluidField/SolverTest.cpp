@@ -865,7 +865,7 @@ int main(int argc, char** argv)
 			ratios[1][e] = destroyed(FluidFieldSim::BLAST_RESPONSE[e].cut, FluidFieldSim::BLAST_RESPONSE[e].shove, true) / blast;
 		}
 		const auto within = [](float a_ratio, float a_want) { return std::abs(a_ratio / a_want - 1.0f) <= 0.1f; };
-		pass &= Check("20. a stream clears by its element", within(ratios[0][0], 1.5f) && within(ratios[0][1], 0.75f) && within(ratios[0][2], 0.5f), std::format("fire {:.2f}, shock {:.2f}, frost {:.2f} of the old", ratios[0][0], ratios[0][1], ratios[0][2]));
+		pass &= Check("20. a spell's wake clears by its element", within(ratios[0][0], 1.5f) && within(ratios[0][1], 0.75f) && within(ratios[0][2], 0.5f), std::format("fire {:.2f}, shock {:.2f}, frost {:.2f} of the old", ratios[0][0], ratios[0][1], ratios[0][2]));
 		pass &= Check("20. a blast clears by its element", within(ratios[1][0], 1.31f) && within(ratios[1][1], 0.75f) && within(ratios[1][2], 0.5f), std::format("fire {:.2f}, shock {:.2f}, frost {:.2f} of the old", ratios[1][0], ratios[1][1], ratios[1][2]));
 	}
 
@@ -918,27 +918,32 @@ int main(int argc, char** argv)
 		pass &= Check("21. a rock's lee keeps its fog in the wind", leeShare <= 1.5f * openShare + 0.02f, std::format("thinner than half: lee {:.2f}, open {:.2f}", leeShare, openShare));
 	}
 
-	// 22. 5l2: Sparks cleared more than Flames: the old stream width was a quarter of its 3D's radius, and a beam's 3D spans
-	//     the bolt (Sparks' range 1,024 u: r ~128 over ~900 u) where a flame's is a puff (r 18 over ~300 u) [estimate: the TEMP
-	//     5l2 line shows the real ones]; with every stream SolverTest 20's (r 24, 300 u), shock clears half of what fire does
+	// 22. 5l2, 5n1: Sparks cleared more than Flames: in game (TEMP 5l2) Sparks reached 523 u, Flames 173 u, Frostbite 32 u
+	//     (its 3D a puff, frost no shove: it moved no fog). 5n1: every concentration stream reaches 175 u along its aim, r 26,
+	//     its element's STREAM_RESPONSE: shock clears 0.74x what fire does in 2 s, frost parts the fog it hardly clears
 	{
-		const auto destroyed = [&](float a_cut, float a_shove, float a_radius, float a_length) {
+		const auto stream = [&](const FluidFieldSim::SpellResponse& a_response, float a_radius, float a_length) {
 			Run run(gpu, solver, [&](float, float) { return std::pair{ 0.0f, std::uint32_t{ MAY_FORM } }; });
 			run.Step(Closed(), 1);
-			const float before = Sum(run.Depth());
-			const Mover m{ .from = { centre - 0.5f * a_length, centre }, .to = { centre + 0.5f * a_length, centre }, .radius = a_radius, .shove = a_shove, .velocity = { 0.0f, 0.0f }, .cut = a_cut, .bottom = -100.0f, .top = 100.0f, .pad = 0.0f };
+			const auto before = run.Depth();
+			const Mover m{ .from = { centre - 0.5f * a_length, centre }, .to = { centre + 0.5f * a_length, centre }, .radius = a_radius, .shove = a_response.shove, .velocity = { 0.0f, 0.0f }, .cut = a_response.cut, .bottom = -100.0f, .top = 100.0f, .pad = 0.0f };
 			for (int i = 0; i < 60; i++)
 				run.Step(Closed(), 1, std::span(&m, 1));
-			return before - Sum(run.Depth());
+			const auto after = run.Depth();
+			int halved = 0;
+			for (std::size_t i = 0; i < after.size(); i++)
+				halved += after[i] < 0.5f * before[i];
+			return std::pair{ Sum(before) - Sum(after), halved };
 		};
-		const auto& fire = FluidFieldSim::SPELL_RESPONSE[0];
-		const auto& shock = FluidFieldSim::SPELL_RESPONSE[1];
-		const float oldRatio = destroyed(shock.cut, shock.shove, 128.0f, 900.0f) / destroyed(fire.cut, fire.shove, 18.0f, 300.0f);
-		const float newRatio = destroyed(shock.cut, shock.shove, 24.0f, 300.0f) / destroyed(fire.cut, fire.shove, 24.0f, 300.0f);
-		const auto& frost = FluidFieldSim::SPELL_RESPONSE[2];
-		const float frostRatio = destroyed(frost.cut, frost.shove, 24.0f, 300.0f) / destroyed(fire.cut, fire.shove, 24.0f, 300.0f);
-		pass &= Check("22. streams by element at 24 u", std::abs(newRatio / 0.5f - 1.0f) <= 0.1f && std::abs(frostRatio * 3.0f - 1.0f) <= 0.1f, std::format("fire 1, shock {:.2f}, frost {:.2f} (1, 0.5, 0.33 wanted)", newRatio, frostRatio));
-		pass &= Check("22. a beam clears less than a flame", oldRatio > 1.0f && newRatio < 0.6f, std::format("Sparks over Flames: old widths {:.2f}, one width {:.2f}", oldRatio, newRatio));
+		const auto& spell = FluidFieldSim::SPELL_RESPONSE;
+		const auto& streams = FluidFieldSim::STREAM_RESPONSE;
+		const float oldRatio = stream(spell[1], 24.0f, 523.0f).first / stream(spell[0], 24.0f, 173.0f).first;
+		const auto fire = stream(streams[0], 26.0f, 175.0f), shock = stream(streams[1], 26.0f, 175.0f), frost = stream(streams[2], 26.0f, 175.0f);
+		const int oldFrost = stream(spell[2], 24.0f, 32.0f).second;
+		const float newRatio = shock.first / fire.first;
+		pass &= Check("22. Sparks under Flames at one reach", oldRatio > 1.0f && std::abs(newRatio / 0.74f - 1.0f) <= 0.1f, std::format("Sparks over Flames: 5l {:.2f}, 5n {:.2f} (0.74 wanted)", oldRatio, newRatio));
+		pass &= Check("22. Frostbite parts the fog", oldFrost == 0 && frost.second >= 0.4f * fire.second && frost.first <= 0.1f * fire.first,
+			std::format("cells under half: 5l {}, 5n {} (fire {}); destroyed {:.2f} of fire's", oldFrost, frost.second, fire.second, frost.first / fire.first));
 	}
 
 	// 23. 5l3: hard rain on a flat at the test's rates for 20 s, at 30 and at 60 steps a second: the share of the dry layer it

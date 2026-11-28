@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <numbers>
 #include <string>
 #include <string_view>
 
@@ -87,9 +88,14 @@ namespace FluidFieldSim
 		constexpr float MAX_PROJECTILE_PUSH = 400.0f;
 		constexpr float ARROW_RADIUS = 6.0f;
 		constexpr float SPELL_RADIUS = 18.0f;
-		/** @brief 5l2: a beam's, cone's or flame's width (SolverTest 20's stream, where the elements' responses were set), and
-		 * how far it reaches at most: its projectile's range (a beam's 3D spans the bolt, which made Sparks the widest stream). */
-		constexpr float STREAM_RADIUS = 24.0f;
+		/** @brief 5n1: a beam's, cone's or flame's width (pre-5l2 Flames': its 3D radius 105 / 4); a concentration stream's reach
+		 * along its aim (Flames' 3D, 173 u; Frostbite's 3D is a 32 u puff, Sparks' 523 u), never past its range. */
+		constexpr float STREAM_RADIUS = 26.0f;
+		constexpr float STREAM_REACH = 175.0f;
+		/** @brief 5n1: a fire stream widens by this share a second of casting (its heat dries the air), to this many times
+		 * (steps-5n-plan: the clearing doubles by 4 s, then levels off); a cast unseen this many updates ends. */
+		constexpr float HEAT_GROWTH = 0.25f, HEAT_GROWTH_MOST = 2.0f;
+		constexpr uint32_t CAST_GAP = 4;
 		/** @brief A projectile slower than this has landed (an arrow stuck in the ground): it no longer moves the fog. */
 		constexpr float LANDED_SPEED = 50.0f;
 		/** @brief Faster than this between two updates is a jump (spawned, reused), not flight. */
@@ -265,6 +271,7 @@ namespace FluidFieldSim
 		}
 		shouts.clear();
 		projectiles.clear();
+		casts.clear();
 		history.clear();
 		bones.clear();
 		pushers.clear();
@@ -527,18 +534,35 @@ namespace FluidFieldSim
 						// 5k2: only an elemental one stirs the fog
 						if (!root || root->worldBound.radius < 1.0f || element >= NO_ELEMENT)
 							continue;
-						RE::NiPoint3 reach = root->worldBound.center * 2.0f - position;
 						const auto* base = projectile->GetProjectileBase();
+						const float range = base ? base->data.range : STREAM_REACH;
+						const RE::NiPoint3 bound = root->worldBound.center * 2.0f - position;
+						const float pitch = projectile->GetAngleX(), heading = projectile->GetAngleZ();
+						const RE::NiPoint3 aim{ std::sin(heading) * std::cos(pitch), std::cos(heading) * std::cos(pitch), -std::sin(pitch) };
+						// 5n1: a concentration stream reaches along its aim, its element's stream response; a bolt spans its 3D
+						const bool concentration = launched.spell->GetCastingType() == RE::MagicSystem::CastingType::kConcentration;
+						RE::NiPoint3 reach = concentration ? position + aim * std::min(STREAM_REACH, range) : bound;
 						const float length = reach.GetDistance(position);
-						if (base && length > base->data.range)
-							reach = position + (reach - position) * (base->data.range / length);
-						const float r = STREAM_RADIUS;
-						// TEMP 5l2: once per spell, what its 3D gave before
-						if (streamsLogged.insert(launched.spell).second)
-							logger::info("[Fluid Field] TEMP 5l2 stream {:08X} {}: element {}, 3D radius {:.0f}, reach {:.0f} (range {:.0f})", launched.spell->GetFormID(), projectile->As<RE::BeamProjectile>() ? "beam" : projectile->As<RE::ConeProjectile>() ? "cone" :
-																																																																   "flame",
-								static_cast<int>(element), root->worldBound.radius, length, base ? base->data.range : -1.0f);
-						pushers.push_back({ .from = { position.x, position.y }, .to = { reach.x, reach.y }, .radius = r, .shove = SPELL_RESPONSE[element].shove * a_strength, .velocity = {}, .cut = SPELL_RESPONSE[element].cut, .bottom = std::min(position.z, reach.z) - r - PROJECTILE_WAKE, .top = std::max(position.z, reach.z) + r, .pad = Shed(clock * STILL_SHED, projectile->GetFormID()) });
+						if (length > range)
+							reach = position + (reach - position) * (range / length);
+						const SpellResponse response = concentration ? STREAM_RESPONSE[element] : SPELL_RESPONSE[element];
+						float r = STREAM_RADIUS;
+						if (concentration && element == FIRE) {
+							auto& [start, seen] = casts[launched.shooter.native_handle()];
+							if (seen == 0 || updateCounter - seen > CAST_GAP)
+								start = clock;
+							seen = updateCounter;
+							r *= std::min(1.0f + HEAT_GROWTH * (clock - start), HEAT_GROWTH_MOST);
+						}
+						// TEMP 5l2 (5n1: the casting type, the aim against the 3D's direction): once per spell
+						if (streamsLogged.insert(launched.spell).second) {
+							const float boundLength = bound.GetDistance(position);
+							const float off = boundLength > 1.0f ? std::acos(std::clamp(aim.Dot(bound - position) / boundLength, -1.0f, 1.0f)) * 180.0f / std::numbers::pi_v<float> : -1.0f;
+							logger::info("[Fluid Field] TEMP 5l2 stream {:08X} {}: element {}, casting {}, 3D radius {:.0f}, 3D reach {:.0f} at {:.0f} deg off the aim, reach {:.0f} (range {:.0f})", launched.spell->GetFormID(), projectile->As<RE::BeamProjectile>() ? "beam" : projectile->As<RE::ConeProjectile>() ? "cone" :
+																																																																														  "flame",
+								static_cast<int>(element), static_cast<int>(launched.spell->GetCastingType()), root->worldBound.radius, boundLength, off, reach.GetDistance(position), range);
+						}
+						pushers.push_back({ .from = { position.x, position.y }, .to = { reach.x, reach.y }, .radius = r, .shove = response.shove * a_strength, .velocity = {}, .cut = response.cut, .bottom = std::min(position.z, reach.z) - r - PROJECTILE_WAKE, .top = std::max(position.z, reach.z) + r, .pad = Shed(clock * STILL_SHED, projectile->GetFormID()) });
 						continue;
 					}
 					// Its motion since the last update: a landed one (an arrow stuck in the ground) no longer touches the fog
@@ -627,6 +651,7 @@ namespace FluidFieldSim
 
 		std::erase_if(bones, [&](const auto& a_entry) { return updateCounter - a_entry.second.lastSeen > FORGET_AFTER; });
 		std::erase_if(projectiles, [&](const auto& a_entry) { return updateCounter - a_entry.second.second > 1; });
+		std::erase_if(casts, [&](const auto& a_entry) { return updateCounter - a_entry.second.second > CAST_GAP; });
 		for (auto it = history.begin(); it != history.end();) {
 			if (updateCounter - it->second.lastSeen > FORGET_AFTER)
 				it = history.erase(it);
