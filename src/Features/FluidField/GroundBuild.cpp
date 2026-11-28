@@ -781,4 +781,15 @@ namespace FluidFieldSim::GroundBuild
 		mix(a_input.land.data(), a_input.land.size() * sizeof(float));
 		return h1 ^ h2;
 	}
+
+	float LandReceptivity(float a_height, float a_round, uint32_t a_trees)
+	{
+		const auto smooth = [](float a_from, float a_to, float a_x) {
+			const float t = std::clamp((a_x - a_from) / (a_to - a_from), 0.0f, 1.0f);
+			return t * t * (3.0f - 2.0f * t);
+		};
+		const float relative = a_round - a_height;
+		return std::max({ smooth(VALLEY_FROM, VALLEY_FULL, relative), TOP_SHARE * smooth(TOP_FROM, TOP_FULL, -relative),
+			FOREST_SHARE * smooth(FOREST_FROM, FOREST_FULL, static_cast<float>(a_trees)) });
+	}
 }

@@ -184,7 +184,7 @@ private:
 		float slotYouth[256];     ///< 5g: GroundFogCS SlotYouth, LandYouth, AnyYoung
 		float landYouth[28];
 		uint32_t anyYoung;
-		float fogginess, weatherFog, pad;  ///< 5j: GroundFogCS Fogginess, WeatherFog
+		float fogginess, weatherFog, snowShare;  ///< 5j: GroundFogCS Fogginess, WeatherFog, SnowShare
 	};
 	static_assert(sizeof(GroundFogConstants) == 48 + 256 * 16 + 128 + 72 * 16);
 
@@ -230,6 +230,7 @@ private:
 	std::array<float, 5> fogTerms{};
 	bool snapFogginess = true;      ///< The next update takes the fogginess at once (a load, a reset)
 	float debugFogginess = -0.05f;  ///< 5j: debug, not saved: the fogginess forced (under 0: off)
+	float snowShare = 0.0f;         ///< 5j: snow's receptivity this season (Fogginess::SnowShare), outdoors
 	void UpdateFogginess(float a_deltaTime);
 	/** @brief World units per second a running actor shoves the fog aside, at Stir 1. */
 	static constexpr float SHOVE_SPEED = 150.0f;

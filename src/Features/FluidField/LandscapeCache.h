@@ -27,6 +27,10 @@ namespace FluidFieldSim
 			std::array<float, VERTS_PER_SIDE * VERTS_PER_SIDE> heights{};
 			/** @brief Added to the engine's stored heights to make them world heights. */
 			float anchor = 0.0f;
+			/** @brief 5j: the trees standing in it (GroundMeshes::Classify), and per vertex as heights its ground's share (0 to
+			 * 255) in land textures of the snow material: the fog's receptivity (GroundTiles::UpdateLand). */
+			uint32_t trees = 0;
+			std::array<uint8_t, VERTS_PER_SIDE * VERTS_PER_SIDE> snow{};
 		};
 
 		/** @brief Polls the engine's loaded grid and copies newly attached cells. Main thread only. */

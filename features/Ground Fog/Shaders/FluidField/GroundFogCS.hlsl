@@ -58,6 +58,7 @@ cbuffer GroundFogCB : register(b0)
 	uint AnyYoung;         // 5g: any youth between 0 and 1
 	float Fogginess;       // 5j: how foggy it is, 0 none to 1 (FogShare.hlsli)
 	float WeatherFog;      // 5j: the weather's own share of it
+	float SnowShare;       // 5j: snow's receptivity this season (Fogginess::SnowShare)
 };
 #include "FluidField/FogShare.hlsli"
 
@@ -82,7 +83,7 @@ Texture2D<float> FogTop : register(t15);             // The fog's highest top pe
 Texture2D<float> LandscapeDepth : register(t13);     // The depth of the landscape alone (LandscapeDepth), as DepthTexture
 Texture2DArray<float4> DrawA CELL_SLOT(t19);         // Per cell and level, toroidal as Column (TOP 3): x mean floor, y depth, zw velocity
 Texture2DArray<float4> DrawB : register(t21);        // Likewise: x churn, y share that carries fog, z settled depth, w light (PackLight)
-Texture2D<float2> LightFar : register(t20);          // Sun and sky visibility per TOP_TEXEL past the grid, toroidal as FogTop
+Texture2D<float4> LightFar : register(t20);          // Sun and sky visibility per TOP_TEXEL past the grid, toroidal as FogTop; 5j: z the land's fog share
 Texture2DArray<float2> DrawFloor CELL_SLOT(t22);     // The solver's per-level mean floor and carrying share (FogBedCS), for TOP 3
 Texture2D<float4> CellTop : register(t30);           // 2b: the highest fog top a sample blending the cells from a texel on can find; 5a4: y the height under which a lower level applies; 5f1: z, w the gap (TOP 4)
 Texture2DArray<float3> CellLight : register(t28);    // 4l: per cell and level, as DrawA: Light Limit Fix's lights and SSGI's bounce (4s) (TOP 3)
@@ -407,9 +408,9 @@ float4 FogColumn(float2 xy, float ground, float forming, out float2 o_light, out
 	const float2 c = xy / CellSize - 0.5;
 	const float2 logical = c - float2(GridMin);
 	const float fromEdge = min(min(logical.x, logical.y), min(float(Resolution) - 1.0 - logical.x, float(Resolution) - 1.0 - logical.y));
-	const float settled = FarDepth * forming * FogShare(R_BASE) * Banks(xy) * (AnyYoung != 0 ? Grown(xy) : 1.0);  // 5g: grown out of new ground
-	const float2 farLight = LightFar.SampleLevel(WrapSampler, xy / (TOP_TEXEL * TOP_TEXELS), 0);
-	o_light = farLight;
+	const float3 farLight = LightFar.SampleLevel(WrapSampler, xy / (TOP_TEXEL * TOP_TEXELS), 0).xyz;
+	const float settled = FarDepth * forming * farLight.z * Banks(xy) * (AnyYoung != 0 ? Grown(xy) : 1.0);  // 5g: grown out of new ground
+	o_light = farLight.xy;
 	o_local = 0.0;
 	if (fromEdge < 0.0)
 		return float4(settled, 0.0, 0.0, 0.0);
@@ -744,7 +745,7 @@ float FogAt(float3 position, out float shading, out float upInLayer, out float2 
 	if (!inside) {
 		float forming = 0.0;
 		ground = Ground(position, forming, carries, ceiling);
-		settled = FarDepth * forming * FogShare(R_BASE) * (AnyYoung != 0 ? Grown(position.xy) : 1.0);
+		settled = FarDepth * forming * LightFar.SampleLevel(WrapSampler, position.xy / (TOP_TEXEL * TOP_TEXELS), 0).z * (AnyYoung != 0 ? Grown(position.xy) : 1.0);
 		const float height = position.z - ground - groundError * exp(-distance(position.xy, rayEndPoint.xy) / GROUND_FIX_REACH);
 		if (ground <= NO_GROUND || height < 0.0 || height > MaxDepth * FLUFF_REACH)
 			return 0.0;
@@ -1149,7 +1150,7 @@ RWTexture2D<float> CellFogTopOut : register(u1);  // 5e3: TOP 0's input
 }
 #	else
 RWTexture2DArray<float4> DrawAOut : register(u0);
-RWTexture2D<float2> LightFarOut : register(u1);
+RWTexture2D<float4> LightFarOut : register(u1);
 RWTexture2DArray<float4> DrawBOut : register(u2);
 
 #		if defined(LIGHT_LIMIT_FIX)
@@ -1539,7 +1540,8 @@ float CellLightPacked(uint3 texel, int2 cell, float3 lightPoint, float floorHeig
 		[branch] if (ground > NO_GROUND && InView(farPoint, 2.0 * TOP_TEXEL + FarDepth * BANK_RANGE.y * FLUFF_REACH + LEVEL_STEP + GROUND_FIX))
 			farLight = LightAt(farPoint);
 	}
-	LightFarOut[id.xy] = farLight;
+	// 5j: and the share of Ground Thickness the land holds there at this fogginess (FogShare), for the fog past the grid
+	LightFarOut[id.xy] = float4(farLight, FogShare(max(LandReceptivity(LandMap, LandCell, farCentre, SnowShare), R_BASE)), 0.0);
 }
 #	endif
 #elif defined(TEMPORAL)

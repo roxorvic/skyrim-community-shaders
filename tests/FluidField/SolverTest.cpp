@@ -752,6 +752,47 @@ int main(int argc, char** argv)
 		pass &= Check("17. a hollow fills first, clears last", hollowIn >= 0 && flatIn > hollowIn && hollowOut > flatOut, std::format("over 1 u at step {} (hollow) and {} (flat); last over it {} and {}", hollowIn, flatIn, hollowOut, flatOut));
 	}
 
+	// 18. 5j: the land's receptivity (packed over the land map's flags, GroundTiles::UpdateLand) orders the fog where no tile
+	//     is resident: at fogginess 0.5 the wholly receptive half holds Ground Thickness, the other the least receptive share;
+	//     snow-covered land by the season's snow share (Fogginess::SnowShare: winter most), its beds rebuilt when it changes
+	{
+		Run run(gpu, solver, [&](float, float) { return std::pair{ 0.0f, std::uint32_t{ MAY_FORM } }; });
+		run.ground.slots = {};
+		std::vector<float> land(1024 * 1024 * 2);
+		for (int y = 0; y < 1024; y++)
+			for (int x = 0; x < 1024; x++)
+				land[(static_cast<std::size_t>(y) * 1024 + x) * 2 + 1] = static_cast<float>(MAY_FORM) + (x < 16 ? 16.0f * 255.0f : 0.0f) + (y < 8 ? 4096.0f * 255.0f : 0.0f);
+		const D3D11_TEXTURE2D_DESC desc{ .Width = 1024, .Height = 1024, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32_FLOAT, .SampleDesc = { 1, 0 }, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE, .CPUAccessFlags = 0, .MiscFlags = 0 };
+		const D3D11_SUBRESOURCE_DATA data{ .pSysMem = land.data(), .SysMemPitch = 1024 * 2 * sizeof(float), .SysMemSlicePitch = 0 };
+		winrt::com_ptr<ID3D11Texture2D> landTexture;
+		winrt::com_ptr<ID3D11ShaderResourceView> landSRV;
+		winrt::check_hresult(gpu.device->CreateTexture2D(&desc, &data, landTexture.put()));
+		winrt::check_hresult(gpu.device->CreateShaderResourceView(landTexture.get(), nullptr, landSRV.put()));
+		run.ground.land = landSRV.get();
+		FogLayerParams layer = Closed();
+		layer.fogginess = 0.5f;
+		run.Step(layer, 1);
+		const auto depth = run.Depth();
+		const float receptive = depth[At(10, N / 2)], open = depth[At(54, N / 2)];
+		pass &= Check("18. the land's receptivity orders it", std::abs(receptive - 20.0f) < 1e-3f && std::abs(open - 6.0f) < 1e-3f, std::format("receptive {:.3f} (20), open {:.3f} (6)", receptive, open));
+		// Snow (y < 256 u) away from the receptive half: its bed's share (Bed.y) by the season's snow share, rebuilt on a change
+		const auto snowBed = [&] {
+			const auto bytes = run.Bytes(solver.GetBedTexture(), 16);
+			float y;
+			std::memcpy(&y, &bytes[(static_cast<std::size_t>(5) * N + 54) * 16 + 4], 4);
+			return y;
+		};
+		namespace F = FluidFieldSim::Fogginess;
+		layer.snowShare = F::SnowShare(0);
+		run.Step(layer, 1);
+		const float winter = snowBed();
+		layer.snowShare = F::SnowShare(6);
+		run.Step(layer, 1);
+		const float summer = snowBed();
+		pass &= Check("18. snow by the season, rebuilt", std::abs(winter - F::SNOW_SHARE) < 0.01f && std::abs(summer - std::max(0.3f, F::SnowShare(6))) < 0.01f && F::SnowShare(0) > F::SnowShare(9) && F::SnowShare(9) > F::SnowShare(3) && F::SnowShare(3) > F::SnowShare(6),
+			std::format("snow's bed share in winter {:.3f}, in summer {:.3f}", winter, summer));
+	}
+
 	std::printf("%s\n", pass ? "All cases passed" : "Some cases FAILED");
 	return pass ? 0 : 1;
 }

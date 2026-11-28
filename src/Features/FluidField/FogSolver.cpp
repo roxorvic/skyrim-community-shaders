@@ -171,6 +171,7 @@ namespace FluidFieldSim
 		c.storminess = layer.storminess;
 		c.fogginess = layer.fogginess;
 		c.weatherFog = layer.weatherFog;
+		c.snowShare = layer.snowShare;
 		c.drift = layer.drift;
 		c.time = layer.time;
 		c.rain = layer.rain;
@@ -185,7 +186,7 @@ namespace FluidFieldSim
 		for (std::size_t i = 0; i < 256; i++)
 			c.slots[i * 4 + 3] = std::equal(&ground.slots[i * 4], &ground.slots[i * 4 + 4], &lastSlots[i * 4]) ? 0 : 1;
 		c.bedAll = !seeded || grid.cellSize != lastCellSize || ground.tileMin[0] != lastTileMin[0] || ground.tileMin[1] != lastTileMin[1] ||
-		                   ground.landCell[0] != lastLandCell[0] || ground.landCell[1] != lastLandCell[1] || ground.landVersion != lastLandVersion || ground.land != lastLand ?
+		                   ground.landCell[0] != lastLandCell[0] || ground.landCell[1] != lastLandCell[1] || ground.landVersion != lastLandVersion || ground.land != lastLand || layer.snowShare != lastSnowShare ?
 		               1u :
 		               0u;
 		lastSlots = ground.slots;
@@ -193,6 +194,7 @@ namespace FluidFieldSim
 		std::copy_n(ground.landCell, 2, lastLandCell);
 		lastLandVersion = ground.landVersion;
 		lastLand = ground.land;
+		lastSnowShare = layer.snowShare;
 		lastCellSize = grid.cellSize;
 		c.tileMin[0] = ground.tileMin[0];
 		c.tileMin[1] = ground.tileMin[1];

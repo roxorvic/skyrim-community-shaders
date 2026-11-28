@@ -82,4 +82,14 @@ namespace FluidFieldSim::GroundBuild
 	void Settle(std::vector<float>& io_texels);
 	/** @brief 5i: a hash of every input but `settled` (two 64-bit multiply-xorshift lanes over the bytes). */
 	uint64_t Hash(const Input& a_input);
+
+	/** @brief 5j: relative heights (the land's mean round a point over its own) from which a valley is more receptive to fog and
+	 * where wholly: Tamriel's 75th and 95th percentiles; a hilltop's (under 0) its 25th and 5th, at TOP_SHARE; trees in a
+	 * 4,096-unit cell: the median and 90th percentile of cells with trees (tools/fog-issues/steps-5j/landstats.txt). */
+	constexpr float VALLEY_FROM = 115.0f, VALLEY_FULL = 350.0f, TOP_FROM = 100.0f, TOP_FULL = 400.0f, TOP_SHARE = 0.6f;
+	constexpr float FOREST_FROM = 20.0f, FOREST_FULL = 50.0f, FOREST_SHARE = 0.7f;
+	/** @brief 5j: the land's own receptivity to fog, 0 to 1 (LandMap.hlsli LandReceptivity, which adds snow by the season):
+	 * the most of a valley (a_round, the land's mean height on rings round it, over a_height), a hilltop (under it) and
+	 * forest (a_trees in its cell). */
+	float LandReceptivity(float a_height, float a_round, uint32_t a_trees);
 }

@@ -321,6 +321,11 @@ namespace
 		const auto cut = Stack({ { 552, 'u', false } }, true, {}, { 520 });
 		pass &= Check("7. a cut floor is an obstacle at its height", cut[0] == 552.0f && (static_cast<uint32_t>(cut[1]) & ROCK), std::format("top {:.1f} flags {:.0f}", cut[0], cut[1]));
 		pass &= Check("8. a provisional tile settled in place equals its settled build", SettlesInPlace(input), "flat land and road");
+		// 9. 5j: the land's receptivity: none on an open slope, most in a deep valley, less on a hilltop, forest by its share
+		const float slope = LandReceptivity(100.0f, 100.0f, 0), valley = LandReceptivity(0.0f, VALLEY_FULL, 0), top = LandReceptivity(TOP_FULL, 0.0f, 0);
+		const float forest = LandReceptivity(0.0f, 0.0f, 200);
+		pass &= Check("9. land receptivity", slope == 0.0f && valley == 1.0f && top == TOP_SHARE && forest == FOREST_SHARE,
+			std::format("slope {:.2f}, valley {:.2f}, top {:.2f}, forest {:.2f}", slope, valley, top, forest));
 		std::printf("%s\n", pass ? "All cases passed" : "Some cases FAILED");
 		return pass ? 0 : 1;
 	}

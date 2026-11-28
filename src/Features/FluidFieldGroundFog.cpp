@@ -491,7 +491,7 @@ bool FluidFieldGroundFog::EnsureFogTop()
 	lightDesc.Format = DXGI_FORMAT_R32_FLOAT;
 	ok = ok && SUCCEEDED(device->CreateTexture2D(&lightDesc, nullptr, cellFogTop.put())) && SUCCEEDED(device->CreateShaderResourceView(cellFogTop.get(), nullptr, cellFogTopSRV.put())) && SUCCEEDED(device->CreateUnorderedAccessView(cellFogTop.get(), nullptr, cellFogTopUAV.put()));
 	lightDesc.Width = lightDesc.Height = TOP_TEXELS;
-	lightDesc.Format = DXGI_FORMAT_R8G8_UNORM;
+	lightDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;  // 5j: z the land's fog share (GroundFogCS TOP 3)
 	ok = ok && SUCCEEDED(device->CreateTexture2D(&lightDesc, nullptr, lightFar.put())) && SUCCEEDED(device->CreateShaderResourceView(lightFar.get(), nullptr, lightFarSRV.put())) && SUCCEEDED(device->CreateUnorderedAccessView(lightFar.get(), nullptr, lightFarUAV.put()));
 	if (!ok) {
 		ReleaseFogTop();
@@ -616,6 +616,7 @@ void FluidFieldGroundFog::UpdateFogginess(float a_deltaTime)
 		const float season = F::Season(static_cast<float>(calendar->GetMonth()) + std::clamp((calendar->GetDay() - 1.0f) / 30.0f, 0.0f, 1.0f));
 		const float thin = F::WindThin(sky->windSpeed);
 		target = F::Combine(hour, weather, season, thin);
+		snowShare = F::SnowShare(calendar->GetMonth());
 		fogTerms = { hour, weather, ehf, season, thin };
 	}
 	// Smooth by the weather's blend and the hour already; eased so a forced weather or a cell change does not strip it at once
@@ -648,6 +649,7 @@ FluidFieldSim::FogLayerParams FluidFieldGroundFog::MakeLayer() const
 	}
 	layer.fogginess = fogginess;
 	layer.weatherFog = weatherFog;
+	layer.snowShare = snowShare;
 	layer.time = fogTime;
 	// How hard it rains, from Wetness Effects (its puddle ripples read the same)
 	if (globals::features::wetnessEffects.loaded && !currentPlace) {
@@ -1206,6 +1208,7 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 	constants.anyYoung = ground.AnyYoung() ? 1u : 0u;
 	constants.fogginess = fogginess;
 	constants.weatherFog = weatherFog;
+	constants.snowShare = snowShare;
 	if (!Upload(context, groundFogCB, constants))
 		return;
 

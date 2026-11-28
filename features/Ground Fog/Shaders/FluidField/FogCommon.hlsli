@@ -43,6 +43,7 @@ cbuffer FogCB : register(b0)
 	float Storminess;      // 5j: 0 to 1 (Tree Wind's): stronger, more frequent gusts
 	float Fogginess;       // 5j: how foggy it is, 0 none to 1 (FogShare.hlsli)
 	float WeatherFog;      // 5j: the weather's own share of it
+	float SnowShare;       // 5j: snow's receptivity this season (Fogginess::SnowShare); a change rebuilds every bed
 };
 
 /** Bed kinds (FogBed z). */

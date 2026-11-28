@@ -75,6 +75,7 @@ namespace FluidFieldSim
 		void Forget(const Rect& a_rect);
 
 	private:
+		friend class LandscapeCache;
 		static constexpr float BUCKET = 512.0f;
 		/** @brief World units over the landscape an upward triangle may lie and still be ground (porches, docks, not roofs). */
 		static constexpr float GROUND_WINDOW = 300.0f;

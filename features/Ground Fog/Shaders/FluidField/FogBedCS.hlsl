@@ -29,7 +29,8 @@ bool TileValid(int2 texel)
 static const float HOLLOW_FROM = 4.0, HOLLOW_FULL = 24.0;
 
 /** 5j: how readily fog forms at a cell and stays, R_BASE to 1 (FogShare.hlsli): the more of a hollow it is, its ground
- * lower than the tiles' tops round it at 64 and 192 units (rock left out, as hollowstats.py takes them). */
+ * lower than the tiles' tops round it at 64 and 192 units (rock left out, as hollowstats.py takes them), or the land's own
+ * receptivity there (valleys, hilltops, forest, snow by the season: LandReceptivity), whichever is more. */
 float Receptivity(float2 centre, float height)
 {
 	static const float RINGS[2] = { 64.0, 192.0 };
@@ -50,7 +51,7 @@ float Receptivity(float2 centre, float height)
 		}
 	}
 	const float hollow = count >= 6.0 ? sum / count - height : 0.0;
-	return max(R_BASE, smoothstep(HOLLOW_FROM, HOLLOW_FULL, hollow));
+	return max(R_BASE, max(smoothstep(HOLLOW_FROM, HOLLOW_FULL, hollow), HasLand != 0 ? LandReceptivity(LandMap, LandCell, centre, SnowShare) : 0.0));
 }
 
 /** A level's bed from its floors' summary: the highest, its flags, how many fog may form on and how many are water; 5d1:

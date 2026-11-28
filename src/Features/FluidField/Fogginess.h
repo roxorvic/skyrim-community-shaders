@@ -31,6 +31,11 @@ namespace FluidFieldSim::Fogginess
 	constexpr std::array<float, 4> SEASON = { 1.0f, 0.75f, 0.55f, 0.9f };
 	/** @brief The most wind thins it, and the wind (0 to 1) from which it thins to where it thins most. */
 	constexpr float WIND_THIN = 0.6f, THIN_FROM = 0.15f, THIN_FULL = 0.5f;
+	/** @brief 5j: snow-covered ground's receptivity (LandMap.hlsli LandReceptivity) at its most, and its share of that in
+	 * winter, spring, summer and autumn (Victor: heavier on snow in winter); a step a season, so the beds are rebuilt only
+	 * when the season changes (FogSolver's bedAll). */
+	constexpr float SNOW_SHARE = 0.8f;
+	constexpr std::array<float, 4> SNOW_SEASON = { 1.0f, 0.55f, 0.35f, 0.7f };
 
 	/** @brief A weather record's fog by its kind and fog max: a_flags TESWeather::WeatherDataFlag (1 pleasant, 2 cloudy, 4
 	 * rainy, 8 snow); pleasant or none 0, cloudy 1, rain 0.5, snow 0.6. Blended across a change by the caller. */
@@ -74,6 +79,9 @@ namespace FluidFieldSim::Fogginess
 		const auto i = static_cast<std::size_t>(q) % 4;
 		return std::lerp(SEASON[i], SEASON[(i + 1) % 4], q - std::floor(q));
 	}
+
+	/** @brief Snow's receptivity in a_month's season (0 Morning Star .. 11 Evening Star; winter Evening Star to Sun's Dawn). */
+	inline float SnowShare(std::uint32_t a_month) { return SNOW_SHARE * SNOW_SEASON[((a_month + 1) % 12) / 3]; }
 
 	/** @brief How much the wind (0 to 1) thins it. */
 	inline float WindThin(float a_wind) { return WIND_THIN * Smooth(THIN_FROM, THIN_FULL, a_wind); }

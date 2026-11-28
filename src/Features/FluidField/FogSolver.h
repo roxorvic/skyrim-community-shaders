@@ -43,6 +43,7 @@ namespace FluidFieldSim
 		float storminess = 0.0f;  ///< 5j: 0 to 1, Tree Wind's: stronger, more frequent gusts
 		float fogginess = 1.0f;   ///< 5j: how foggy it is, 0 none to 1 (FogShare.hlsli)
 		float weatherFog = 0.0f;  ///< 5j: the weather's own share of it
+		float snowShare = 0.8f;   ///< 5j: snow's receptivity this season (Fogginess::SnowShare); a change rebuilds every bed
 		float drift = 25.0f;      ///< Ambient drift (slow eddies the fog wanders in), world units per second
 		float time = 0.0f;        ///< Seconds, for the ambient drift
 		float rain = 0.0f;        ///< How hard it rains, 0 to 1
@@ -181,7 +182,7 @@ namespace FluidFieldSim
 			float landYouth[28];
 			std::uint32_t anyYoung;
 			float windPhase, storminess, fogginess;  ///< 5j: FogCommon.hlsli WindPhase, Storminess, Fogginess, WeatherFog
-			float weatherFog, pad[3];
+			float weatherFog, snowShare, pad[2];
 		};
 		static_assert(sizeof(Constants) == 1232 + 192 * 16 + 72 * 16 + 16);
 
@@ -222,6 +223,7 @@ namespace FluidFieldSim
 		std::int32_t lastTileMin[2]{}, lastLandCell[2]{};
 		std::uint32_t lastLandVersion = 0;
 		ID3D11ShaderResourceView* lastLand = nullptr;
+		float lastSnowShare = 0.0f;  ///< 5j
 		float lastCellSize = 0.0f;
 		Layer flux[2];  ///< Ping-pong; flux[0] holds the step's result
 		/** @brief Items 9a/9b (FogCommon.hlsli SWIRL_CELLS, CARRY_TEXELS); swirl[0] and pressure[0] hold each step's result. */

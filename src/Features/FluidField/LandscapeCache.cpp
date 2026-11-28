@@ -1,6 +1,7 @@
 #include "LandscapeCache.h"
 
 #include "EngineGrid.h"
+#include "GroundTiles.h"
 
 namespace FluidFieldSim
 {
@@ -19,6 +20,29 @@ namespace FluidFieldSim
 			const int32_t lx = a_x - qx * half;
 			const int32_t ly = a_y - qy * half;
 			return a_data.heights[qx | (qy << 1)][ly * quadSide + lx];
+		}
+	}
+
+	namespace
+	{
+		/** @brief 5j: at cell vertex (x, y), quadrants as GetLandVertexHeight, its ground's share (0 to 255) in land textures of
+		 * the snow material: the base texture's share is what its layers leave (as LandscapeSeamsFix reads them). */
+		uint8_t GetLandVertexSnow(const RE::TESObjectLAND::LoadedLandData& a_data, int32_t a_x, int32_t a_y)
+		{
+			constexpr int32_t quadSide = 17;
+			constexpr int32_t half = quadSide - 1;
+			const int32_t qx = a_x > half ? 1 : 0;
+			const int32_t qy = a_y > half ? 1 : 0;
+			const int32_t quad = qx | (qy << 1), vertex = (a_y - qy * half) * quadSide + (a_x - qx * half);
+			const auto snowy = [](const RE::TESLandTexture* a_texture) { return a_texture && a_texture->materialType && a_texture->materialType->materialID == RE::MATERIAL_ID::kSnow; };
+			int32_t layers = 0, snow = 0;
+			for (int32_t layer = 0; layer < 6; layer++) {
+				const int32_t weight = static_cast<uint8_t>(a_data.percents[quad][vertex][layer]);
+				layers += weight;
+				snow += snowy(a_data.quadTextures[quad][layer]) ? weight : 0;
+			}
+			snow += snowy(a_data.defQuadTextures[quad]) ? std::max(255 - layers, 0) : 0;
+			return static_cast<uint8_t>(std::min(snow, 255));
 		}
 	}
 
@@ -119,6 +143,16 @@ namespace FluidFieldSim
 				copy.anchor = land->loadedData->heightExtents.x - *std::ranges::min_element(copy.heights);
 				for (float& height : copy.heights)
 					height += copy.anchor;
+				// 5j: the fog's receptivity terms: its trees, and its snow
+				cell->ForEachReference([&](RE::TESObjectREFR* a_ref) {
+					if (a_ref && GroundMeshes::Classify(*a_ref) == GroundMeshes::ModelClass::Tree)
+						copy.trees++;
+					return RE::BSContainer::ForEachResult::kContinue;
+				});
+				for (int32_t y = 0; y < VERTS_PER_SIDE; y++) {
+					for (int32_t x = 0; x < VERTS_PER_SIDE; x++)
+						copy.snow[y * VERTS_PER_SIDE + x] = GetLandVertexSnow(*land->loadedData, x, y);
+				}
 
 				cells.emplace(key, copy);
 			}

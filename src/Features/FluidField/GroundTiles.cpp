@@ -71,6 +71,9 @@ namespace FluidFieldSim
 		constexpr float SCAN_RADIUS = (GroundTiles::SLOTS / 2 + 1) * GroundTiles::TILE_UNITS * 1.5f;
 		/** @brief A reference waiting this long for its 3D is dropped (disabled, never loads). */
 		constexpr double PENDING_SECONDS = 10.0;
+		/** @brief 5j: a land map texel's flags plus these times its receptivity and its snow's share in 255ths (LandMap.hlsli
+		 * LAND_RECEPTIVE, LAND_SNOW); under 2^24, exact in its float. */
+		constexpr float LAND_RECEPTIVE = 16.0f, LAND_SNOW = 4096.0f;
 	}
 
 	GroundMeshes::ModelClass GroundMeshes::Classify(const RE::TESObjectREFR& a_ref)
@@ -536,6 +539,26 @@ namespace FluidFieldSim
 					const float originX = static_cast<float>(cx * LandscapeCache::CELL_UNITS), originY = static_cast<float>(cy * LandscapeCache::CELL_UNITS);
 					std::vector<WaterSurfaces::Plane> planes;
 					a_water.CollectPlanes(originX, originY, originX + LandscapeCache::CELL_UNITS, originY + LandscapeCache::CELL_UNITS, planes);
+					// 5j: the land's receptivity per vertex (GroundBuild::LandReceptivity) from its mean height on two rings of eight
+					// round it (the loaded cells'), and its snow, bilinear per texel, packed over its flags (LandMap.hlsli LandReceptivity)
+					constexpr int32_t VERTS = LandscapeCache::VERTS_PER_SIDE;
+					const auto* landscape = a_landscape.Find(cx, cy);
+					std::array<float, VERTS * VERTS> receptive{};
+					for (int32_t v = 0; v < VERTS * VERTS; v++) {
+						const float vx = originX + static_cast<float>(v % VERTS * LandscapeCache::VERT_SPACING), vy = originY + static_cast<float>(v / VERTS * LandscapeCache::VERT_SPACING);
+						float sum = 0.0f, around = 0.0f;
+						int32_t count = 0;
+						for (const float radius : { 512.0f, 2048.0f }) {
+							for (int32_t k = 0; k < 8; k++) {
+								if (a_landscape.SampleHeight(vx + radius * std::cos(k * 0.785398f), vy + radius * std::sin(k * 0.785398f), around)) {
+									sum += around;
+									count++;
+								}
+							}
+						}
+						const float height = landscape->heights[v];
+						receptive[v] = GroundBuild::LandReceptivity(height, count > 0 ? sum / static_cast<float>(count) : height, landscape->trees);
+					}
 					std::vector<float> texels(static_cast<std::size_t>(PER_CELL) * PER_CELL * 2);
 					for (int32_t y = 0; y < PER_CELL; y++) {
 						for (int32_t x = 0; x < PER_CELL; x++) {
@@ -549,8 +572,16 @@ namespace FluidFieldSim
 									flags = WATER;
 								}
 							}
+							const float fx = (static_cast<float>(x) + 0.5f) * LAND_TEXEL / LandscapeCache::VERT_SPACING, fy = (static_cast<float>(y) + 0.5f) * LAND_TEXEL / LandscapeCache::VERT_SPACING;
+							const int32_t vx = std::min(static_cast<int32_t>(fx), VERTS - 2), vy = std::min(static_cast<int32_t>(fy), VERTS - 2);
+							const float tx = fx - static_cast<float>(vx), ty = fy - static_cast<float>(vy);
+							const auto bilinear = [&](const auto& a_vertices) {
+								const auto at = [&](int32_t a_i) { return static_cast<float>(a_vertices[a_i]); };
+								return std::lerp(std::lerp(at(vy * VERTS + vx), at(vy * VERTS + vx + 1), tx), std::lerp(at((vy + 1) * VERTS + vx), at((vy + 1) * VERTS + vx + 1), tx), ty);
+							};
 							texels[(static_cast<std::size_t>(y) * PER_CELL + x) * 2] = height;
-							texels[(static_cast<std::size_t>(y) * PER_CELL + x) * 2 + 1] = static_cast<float>(flags);
+							texels[(static_cast<std::size_t>(y) * PER_CELL + x) * 2 + 1] = static_cast<float>(flags) + LAND_RECEPTIVE * std::round(std::clamp(bilinear(receptive), 0.0f, 1.0f) * 255.0f) +
+							                                                               LAND_SNOW * std::round(bilinear(landscape->snow));
 						}
 					}
 					const auto left = static_cast<UINT>((cx * PER_CELL) & (LAND_TEXELS - 1)), top = static_cast<UINT>((cy * PER_CELL) & (LAND_TEXELS - 1));
