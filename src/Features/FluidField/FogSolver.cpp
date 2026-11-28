@@ -197,11 +197,14 @@ namespace FluidFieldSim
 			lastWindy = windy;
 			lastWindAngle = windAngle;
 		}
-		c.bedAll = !seeded || windTurned || grid.cellSize != lastCellSize || ground.tileMin[0] != lastTileMin[0] || ground.tileMin[1] != lastTileMin[1] ||
+		c.bedAll = !seeded || grid.cellSize != lastCellSize || ground.tileMin[0] != lastTileMin[0] || ground.tileMin[1] != lastTileMin[1] ||
 		                   ground.landCell[0] != lastLandCell[0] || ground.landCell[1] != lastLandCell[1] || ground.landVersion != lastLandVersion || ground.land != lastLand || layer.snowShare != lastSnowShare ||
 		                   ground.flow != lastFlow || layer.waterForms != lastWaterForms ?
 		               1u :
 		               0u;
+		c.targetsAll = c.bedAll || windTurned ? 1u : 0u;
+		bedDue = c.bedAll || !std::ranges::equal(ground.slots, lastSlots) || grid.gridMin[0] != prevGridMin[0] || grid.gridMin[1] != prevGridMin[1];
+		targetsDue = bedDue || windTurned;
 		lastSlots = ground.slots;
 		std::copy_n(ground.tileMin, 2, lastTileMin);
 		std::copy_n(ground.landCell, 2, lastLandCell);
@@ -229,6 +232,8 @@ namespace FluidFieldSim
 		}
 		ID3D11Buffer* cb = constants.get();
 		context->CSSetConstantBuffers(0, 1, &cb);
+		ID3D11SamplerState* samplers[] = { sampler.get(), wrapSampler.get() };
+		context->CSSetSamplers(0, 2, samplers);
 		stepConstants = c;
 		if (!seeded)
 			for (auto& part : partPrev)
@@ -279,8 +284,6 @@ namespace FluidFieldSim
 
 	void FogSolver::Bed(ID3D11DeviceContext* context, const FogGround& ground)
 	{
-		ID3D11SamplerState* samplers[] = { sampler.get(), wrapSampler.get() };
-		context->CSSetSamplers(0, 2, samplers);
 		ID3D11ShaderResourceView* srvs[] = { ground.tiles, ground.land, ground.flow };
 		ID3D11UnorderedAccessView* uavs[] = { bed.uav.get(), drawFloor.uav.get() };
 		Dispatch(context, bedCS.get(), srvs, uavs, 0, 1);

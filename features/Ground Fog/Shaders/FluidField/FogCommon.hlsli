@@ -17,6 +17,7 @@ cbuffer FogCB : register(b0)
 	float EvaporateRate;  // Per second, of the depth over Pool Depth
 	float FluxDamping;    // Per second
 	uint BedAll;          // 6a: every cell's bed is rebuilt (a reset, another cell size, tile window or land map)
+	uint TargetsAll;      // 5m3: every cell's targets are rebaked (BedAll, or the wind turned: FogTargetsCS Exposure)
 	int4 SlotTiles[256];  // Ground tiles: per resident slot, xy the tile there, z 1 once valid, w 1 if changed since last step
 	int2 TileMin;
 	int2 LandCell;  // The land map's centre cell (LandMap.hlsli)

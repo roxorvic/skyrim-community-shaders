@@ -71,7 +71,7 @@ uint Exposure(int2 cell)
 	if (any(id.xy >= Resolution))
 		return;
 	const int2 cell = CellOf(id.xy);
-	bool changed = BedChanged(cell);
+	bool changed = TargetsAll != 0 || BedChanged(cell);
 	[unroll] for (uint n = 0; n < 4; n++)
 		changed = changed || !InGrid(cell + DIRECTIONS[n]) || BedChanged(cell + DIRECTIONS[n]);
 	// 5c4: Shelter's reach; tiles are far wider than it, so its square's corners cover every tile under it

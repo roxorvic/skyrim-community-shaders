@@ -546,6 +546,31 @@ int main(int argc, char** argv)
 		step(reference, 5, 3);
 		const bool uploaded = matches();
 		pass &= Check("9. incremental beds equal a full rebuild", scrolled && uploaded && !stale, std::format("after a scroll {}, after an upload {}", scrolled ? "equal" : "DIFFER", uploaded ? "equal" : "DIFFER"));
+		// 5m3: a step with nothing changed keeps all three (its passes are skipped); a 20 degree wind turn leaves the beds and
+		//      the targets' bits 0-23 alone, moves the exposure (24-31) and equals a full rebuild
+		const auto windStep = [&](FogSolver& a_solver, float a_angle) {
+			FogLayerParams layer = Closed();
+			layer.wind[0] = 35.0f * std::cos(a_angle);
+			layer.wind[1] = 35.0f * std::sin(a_angle);
+			a_solver.Step(gpu.context.get(), StepParams{ .gridMin = { 5, 3 }, .cellSize = CELL, .deltaTime = DT }, layer, run.ground);
+		};
+		windStep(solver, 0.0f);
+		const auto beds = run.Bytes(solver.GetBedTexture(), 16), floors = run.Bytes(solver.GetDrawFloorTexture(), 8), targets = run.Bytes(solver.GetTargetsTexture(), 4);
+		windStep(solver, 0.0f);
+		const bool still = run.Bytes(solver.GetBedTexture(), 16) == beds && run.Bytes(solver.GetDrawFloorTexture(), 8) == floors && run.Bytes(solver.GetTargetsTexture(), 4) == targets;
+		windStep(solver, 0.349f);
+		const auto turned = run.Bytes(solver.GetTargetsTexture(), 4);
+		const bool bedsKept = run.Bytes(solver.GetBedTexture(), 16) == beds && run.Bytes(solver.GetDrawFloorTexture(), 8) == floors;
+		int lowChanged = 0, exposureChanged = 0;
+		for (std::size_t i = 0; i < turned.size(); i += 4) {
+			lowChanged += turned[i] != targets[i] || turned[i + 1] != targets[i + 1] || turned[i + 2] != targets[i + 2];
+			exposureChanged += turned[i + 3] != targets[i + 3];
+		}
+		reference.Reset();
+		windStep(reference, 0.349f);
+		const bool asFull = matches();
+		pass &= Check("9. a still step and a wind turn", still && bedsKept && lowChanged == 0 && exposureChanged > 0 && asFull,
+			std::format("still step {}; turn: beds {}, {} cells' bits 0-23 and {} cells' exposure changed, {} a full rebuild", still ? "kept" : "CHANGED", bedsKept ? "kept" : "CHANGED", lowChanged, exposureChanged, asFull ? "equal to" : "DIFFER from"));
 	}
 
 	// 10. 4z6: shedding. Shed stays within -1..1, changes smoothly and alternates; a wide push with it parts the fog to one

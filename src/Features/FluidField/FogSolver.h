@@ -111,8 +111,10 @@ namespace FluidFieldSim
 		void Step(ID3D11DeviceContext* context, const StepParams& grid, const FogLayerParams& layer, const FogGround& ground, const FogMovers& movers, Wrap&& wrap, Part a_part = Part::Both)
 		{
 			BeginStep(context, grid, layer, ground, movers, a_part);
-			wrap("Fog Bed", [&] { Bed(context, ground); });
-			wrap("Fog Targets", [&] { Targets(context); });
+			if (bedDue)
+				wrap("Fog Bed", [&] { Bed(context, ground); });
+			if (targetsDue)
+				wrap("Fog Targets", [&] { Targets(context); });
 			wrap("Fog Splat", [&] { Splat(context); });
 			if (a_part != Part::Stir)
 				wrap("Fog Drift", [&] { Drift(context, grid, layer); });
@@ -174,8 +176,8 @@ namespace FluidFieldSim
 			float cellSize, deltaTime;
 			std::uint32_t resolution;
 			float gravity, groundThickness, poolDepth, sourceRate, evaporateRate, fluxDamping;
-			std::uint32_t bedAll;
-			std::uint32_t pad[2];  ///< FogCB's SlotTiles start on a register
+			std::uint32_t bedAll, targetsAll;
+			std::uint32_t pad;  ///< FogCB's SlotTiles start on a register
 			std::int32_t slots[256 * 4];
 			std::int32_t tileMin[2];
 			std::int32_t landCell[2];
@@ -245,6 +247,9 @@ namespace FluidFieldSim
 		bool lastWindy = false;
 		float lastWindAngle = 0.0f;
 		static constexpr float WIND_TURN = 0.1745f;
+		/** @brief 5m3: this step's beds or targets can change (the ground or the grid moved; for the targets, or the wind turned):
+		 * else their passes would rewrite what they hold. */
+		bool bedDue = true, targetsDue = true;
 		float lastCellSize = 0.0f;
 		Layer flux[2];  ///< Ping-pong; flux[0] holds the step's result
 		/** @brief Items 9a/9b (FogCommon.hlsli SWIRL_CELLS, CARRY_TEXELS); swirl[0] and pressure[0] hold each step's result. */
