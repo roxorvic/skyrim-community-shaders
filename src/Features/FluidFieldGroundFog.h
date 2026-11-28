@@ -47,8 +47,7 @@ struct FluidFieldGroundFog : Feature
 		uint Movers = 256;              ///< Most movers at once (64, 128 or 256); over it, the nearest to the player
 		float DistantReach = 0.9f;      ///< How far the distant fog reaches, as a share of the LOD terrain's reach
 		uint Samples = 24;              ///< Samples along each view ray (more: finer shadow edges, more cost)
-		bool SimSplit = true;           ///< 5f2: the stir and the flow on alternate frames (at 57 fps and over)
-		bool CellsSplit = true;         ///< 5f3: TOP 3 every other band of rows of cells a frame
+		bool Split = true;              ///< 5f2, 5f3 (5m6: one setting): the stir and the flow on alternate frames (at 57 fps and over), TOP 3 every other band of rows of cells a frame
 		bool NoiseOneFetch = false;     ///< 5f4: both noise octaves in one texture, two fetches a sample
 		uint MarchResolution = 0;       ///< 5f5: the rays marched a frame: 0 all, 1 a checkerboard, 2 a quarter (rebuilt), 3 every pixel (5h)
 	};

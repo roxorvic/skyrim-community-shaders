@@ -43,8 +43,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	Movers,
 	DistantReach,
 	Samples,
-	SimSplit,
-	CellsSplit,
+	Split,
 	NoiseOneFetch,
 	MarchResolution)
 
@@ -60,15 +59,15 @@ namespace
 	struct FogQuality
 	{
 		uint marchResolution;
-		bool simSplit, cellsSplit, noiseOneFetch;
+		bool split, noiseOneFetch;
 	};
-	constexpr FogQuality FOG_QUALITIES[] = { { 2, true, true, true }, { 1, true, true, true }, { 0, true, true, false }, { 0, false, false, false }, { 3, false, false, false } };
+	constexpr FogQuality FOG_QUALITIES[] = { { 2, true, true }, { 1, true, true }, { 0, true, false }, { 0, false, false }, { 3, false, false } };
 	constexpr uint FOG_QUALITY_SAMPLES = 24;
 	constexpr int FOG_QUALITY_COUNT = static_cast<int>(std::size(FOG_QUALITIES));
 
 	constexpr bool IsFogQuality(const FluidFieldGroundFog::Settings& a_settings, const FogQuality& a_quality)
 	{
-		return a_settings.MarchResolution == a_quality.marchResolution && a_settings.SimSplit == a_quality.simSplit && a_settings.CellsSplit == a_quality.cellsSplit && a_settings.NoiseOneFetch == a_quality.noiseOneFetch && a_settings.Samples == FOG_QUALITY_SAMPLES;
+		return a_settings.MarchResolution == a_quality.marchResolution && a_settings.Split == a_quality.split && a_settings.NoiseOneFetch == a_quality.noiseOneFetch && a_settings.Samples == FOG_QUALITY_SAMPLES;
 	}
 	static_assert(IsFogQuality(FluidFieldGroundFog::Settings{}, FOG_QUALITIES[2]), "the default settings are the Balanced preset");
 
@@ -118,8 +117,7 @@ void FluidFieldGroundFog::DrawSettings()
 			if (ImGui::Selectable(qualities[i], i == quality)) {
 				const FogQuality& preset = FOG_QUALITIES[i];
 				settings.MarchResolution = preset.marchResolution;
-				settings.SimSplit = preset.simSplit;
-				settings.CellsSplit = preset.cellsSplit;
+				settings.Split = preset.split;
 				settings.NoiseOneFetch = preset.noiseOneFetch;
 				settings.Samples = FOG_QUALITY_SAMPLES;
 			}
@@ -138,10 +136,8 @@ void FluidFieldGroundFog::DrawSettings()
 	static constexpr uint MIN_SAMPLES = 12, MAX_SAMPLES = 64;
 	ImGui::SliderScalar(T(TKEY("samples"), "Samples"), ImGuiDataType_U32, &settings.Samples, &MIN_SAMPLES, &MAX_SAMPLES, "%u", ImGuiSliderFlags_AlwaysClamp);
 	Tooltip(T(TKEY("samples_tooltip"), "Samples along each view ray through the fog. More: finer shadow edges and wakes, but the fog costs more, roughly in proportion."));
-	ImGui::Checkbox(T(TKEY("sim_split"), "Sim Over Two Frames"), &settings.SimSplit);
-	Tooltip(T(TKEY("sim_split_tooltip"), "At 57 fps and over, the fog's swirl and its flow each step every other frame, over both frames' time: about 0.09 ms less a frame. The fog's body moves in 30 Hz steps; its clumps, the cuts round legs and the draw stay at the frame rate."));
-	ImGui::Checkbox(T(TKEY("cells_split"), "Cells Over Two Frames"), &settings.CellsSplit);
-	Tooltip(T(TKEY("cells_split_tooltip"), "The fog's cells (their depth and light for the draw) are updated in every other band of rows a frame: about 0.03 ms less a frame. Half of them are a frame older."));
+	ImGui::Checkbox(T(TKEY("split"), "Sim and Cells Over Two Frames"), &settings.Split);
+	Tooltip(T(TKEY("split_tooltip"), "The fog's cells (their depth and light for the draw) are updated in every other band of rows a frame, and at 57 fps and over its swirl and its flow each step every other frame, over both frames' time: about 0.12 ms less a frame. Half the cells are a frame older and the fog's body moves in 30 Hz steps; its clumps, the cuts round legs and the draw stay at the frame rate."));
 	ImGui::Checkbox(T(TKEY("noise_one_fetch"), "Cheaper Noise"), &settings.NoiseOneFetch);
 	Tooltip(T(TKEY("noise_one_fetch_tooltip"), "The clump noise from one texture holding both its sizes: half the noise reads a sample. The fine detail sits at a slightly different scale, so the clump pattern changes a little."));
 	const char* const resolutions[] = { T(TKEY("march_full"), "Full"), T(TKEY("march_checkerboard"), "Checkerboard"), T(TKEY("march_quarter"), "Quarter"), T(TKEY("march_native"), "Native") };
@@ -197,6 +193,9 @@ void FluidFieldGroundFog::LoadSettings(json& o_json)
 {
 	try {
 		settings = o_json;
+		// 5m6: Split was SimSplit and CellsSplit (always equal in the presets)
+		if (!o_json.contains("Split") && o_json.contains("SimSplit") && o_json["SimSplit"].is_boolean())
+			settings.Split = o_json["SimSplit"].get<bool>();
 	} catch (const json::exception& e) {
 		logger::warn("[Fluid Field] Malformed Ground Fog settings, using defaults: {}", e.what());
 		settings = {};
@@ -745,7 +744,7 @@ void FluidFieldGroundFog::Prepass()
 	idle = fogginess <= IDLE_RESUME && (idle || idleFor >= IDLE_AFTER);
 	// 5f2: at 57 fps and over, the stir and the flow on alternate frames, each over both frames' time (capped as the step)
 	using Part = FluidFieldSim::FogSolver::Part;
-	const bool split = settings.SimSplit && step <= 1.0f / 57.0f;
+	const bool split = settings.Split && step <= 1.0f / 57.0f;
 	if (split)
 		simParity = !simParity;
 	const Part part = !split ? Part::Both : (simParity ? Part::Stir : Part::Flow);
@@ -1314,7 +1313,7 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 	context->CSSetUnorderedAccessViews(0, 4, cellUAVs, nullptr);
 	// 5f3: every other band of 8 rows of cells a frame, but all of them where the rows not written would be stale: the
 	// first draw, a cut or a resize, a frame not drawn, the per-cell light switched on or off
-	const bool halfRows = settings.CellsSplit && fogTop3HalfCS && historyValid && globals::state->frameCount - fogDrawFrame <= 1 && perCell == lastPerCell;
+	const bool halfRows = settings.Split && fogTop3HalfCS && historyValid && globals::state->frameCount - fogDrawFrame <= 1 && perCell == lastPerCell;
 	lastPerCell = perCell;
 	context->CSSetShader(halfRows ? fogTop3HalfCS.get() : fogTopCS[3].get(), nullptr, 0);
 	context->Dispatch((GRID_RESOLUTION + 7) / 8, (GRID_RESOLUTION + 7) / 8 / (halfRows ? 2 : 1), 1);
