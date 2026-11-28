@@ -54,7 +54,6 @@ namespace FluidFieldSim
 		drawFloor = CreateLayer(device, a_resolution, LEVELS, DXGI_FORMAT_R32G32_FLOAT, name, "Draw Floor");
 		targets = CreateLayer(device, a_resolution, 1, DXGI_FORMAT_R32_UINT, name, "Targets");  // 5c4: the shelter in bits 16-23
 		depth = CreateLayer(device, a_resolution, LEVELS, DXGI_FORMAT_R32_FLOAT, name, "Depth");
-		velocity = CreateLayer(device, a_resolution, LEVELS, DXGI_FORMAT_R16G16_FLOAT, name, "Velocity");
 		column = CreateLayer(device, a_resolution, LEVELS, DXGI_FORMAT_R16G16B16A16_FLOAT, name, "Column");
 		flux[0] = CreateLayer(device, a_resolution, LEVELS, DXGI_FORMAT_R16G16B16A16_FLOAT, name, "Flux A");
 		flux[1] = CreateLayer(device, a_resolution, LEVELS, DXGI_FORMAT_R16G16B16A16_FLOAT, name, "Flux B");
@@ -103,7 +102,7 @@ namespace FluidFieldSim
 
 	void FogSolver::ReleaseResources()
 	{
-		bed = drift = drawFloor = targets = depth = velocity = column = force = contactLow = contactHigh = flux[0] = flux[1] = {};
+		bed = drift = drawFloor = targets = depth = column = force = contactLow = contactHigh = flux[0] = flux[1] = {};
 		swirl[0] = swirl[1] = pressure[0] = pressure[1] = carry[0] = carry[1] = {};
 		pushers = contacts = {};
 		constants = nullptr;
@@ -164,8 +163,6 @@ namespace FluidFieldSim
 		c.sourceRate = layer.sourceRate;
 		c.evaporateRate = layer.evaporateRate;
 		c.fluxDamping = layer.fluxDamping;
-		c.confinement = layer.confinement;
-		c.hollowGain = layer.hollowGain;
 		c.windX = layer.wind[0];
 		c.windY = layer.wind[1];
 		c.windPhase = layer.windPhase;
@@ -362,7 +359,7 @@ namespace FluidFieldSim
 
 	void FogSolver::Inputs(ID3D11DeviceContext* context, const FogLayerParams& layer)
 	{
-		ID3D11ShaderResourceView* srvs[] = { bed.srv.get(), velocity.srv.get(), flux[0].srv.get(), layer.occlusion, drift.srv.get(), targets.srv.get(), layer.sunLight };
+		ID3D11ShaderResourceView* srvs[] = { bed.srv.get(), flux[0].srv.get(), layer.occlusion, drift.srv.get(), targets.srv.get(), layer.sunLight };
 		ID3D11UnorderedAccessView* uavs[] = { depth.uav.get(), flux[1].uav.get(), force.uav.get() };
 		Dispatch(context, inputsCS.get(), srvs, uavs, 0, LEVELS);
 	}
@@ -377,7 +374,7 @@ namespace FluidFieldSim
 	void FogSolver::Depth(ID3D11DeviceContext* context)
 	{
 		ID3D11ShaderResourceView* srvs[] = { flux[0].srv.get(), bed.srv.get(), targets.srv.get() };
-		ID3D11UnorderedAccessView* uavs[] = { depth.uav.get(), velocity.uav.get(), column.uav.get() };
+		ID3D11UnorderedAccessView* uavs[] = { depth.uav.get(), column.uav.get() };
 		Dispatch(context, depthCS.get(), srvs, uavs, 0, LEVELS);
 	}
 

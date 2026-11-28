@@ -39,16 +39,14 @@ namespace FluidFieldSim
 		float sourceRate = 0.1f;     ///< Per second, toward Ground Thickness
 		float evaporateRate = 3.0f;  ///< Per second, of depth over Pool Depth
 		float fluxDamping = 3.0f;    ///< Per second
-		float confinement = 2.0f;
-		float hollowGain = 0.5f;  ///< Settled depth per unit of hollowness
-		float wind[2]{};          ///< The weather's wind carrying the fog, world units per second
-		float windPhase = 0.0f;   ///< 5j: the wind's clock (Tree Wind's), for its gusts
-		float storminess = 0.0f;  ///< 5j: 0 to 1, Tree Wind's: stronger, more frequent gusts
-		float fogginess = 1.0f;   ///< 5j: how foggy it is, 0 none to 1 (FogShare.hlsli)
-		float weatherFog = 0.0f;  ///< 5j: the weather's own share of it
-		float snowShare = 0.8f;   ///< 5j: snow's receptivity this season (Fogginess::SnowShare); a change rebuilds every bed
-		float windStrip = 0.0f;   ///< 5l4: the share of the fog the wind takes in the open at its mean speed, where it blows
-		float sunDry = 0.0f;      ///< 5l13: in full sun it dries at this times the forming rate (0 at night)
+		float wind[2]{};             ///< The weather's wind carrying the fog, world units per second
+		float windPhase = 0.0f;      ///< 5j: the wind's clock (Tree Wind's), for its gusts
+		float storminess = 0.0f;     ///< 5j: 0 to 1, Tree Wind's: stronger, more frequent gusts
+		float fogginess = 1.0f;      ///< 5j: how foggy it is, 0 none to 1 (FogShare.hlsli)
+		float weatherFog = 0.0f;     ///< 5j: the weather's own share of it
+		float snowShare = 0.8f;      ///< 5j: snow's receptivity this season (Fogginess::SnowShare); a change rebuilds every bed
+		float windStrip = 0.0f;      ///< 5l4: the share of the fog the wind takes in the open at its mean speed, where it blows
+		float sunDry = 0.0f;         ///< 5l13: in full sun it dries at this times the forming rate (0 at night)
 		/** @brief 5l13: GroundFogCS's LightFar (w the sun on the ground, toroidal, 64 u a texel); none when null. */
 		ID3D11ShaderResourceView* sunLight = nullptr;
 		bool waterForms = true;  ///< 5j: still water forms its own layer (false indoors: fogless there for now)
@@ -72,7 +70,7 @@ namespace FluidFieldSim
 	/**
 	 * @brief D194: heavy fog on a toroidal grid round the player, moved by a virtual-pipe model (FogCommon.hlsli); D195: up
 	 * to two levels a cell. Each step: beds and flow targets where the ground changed, movers splatted, inputs (seeding, sources, evaporation, pushes,
-	 * cuts, confinement), flux, depth, and the contact map. Owns its GPU resources.
+	 * cuts), flux, depth, and the contact map. Owns its GPU resources.
 	 */
 	// C4324: the aligned Constants member pads the solver
 #pragma warning(push)
@@ -175,8 +173,9 @@ namespace FluidFieldSim
 			std::int32_t prevGridMin[2];
 			float cellSize, deltaTime;
 			std::uint32_t resolution;
-			float gravity, groundThickness, poolDepth, sourceRate, evaporateRate, fluxDamping, confinement, hollowGain;
+			float gravity, groundThickness, poolDepth, sourceRate, evaporateRate, fluxDamping;
 			std::uint32_t bedAll;
+			std::uint32_t pad[2];  ///< FogCB's SlotTiles start on a register
 			std::int32_t slots[256 * 4];
 			std::int32_t tileMin[2];
 			std::int32_t landCell[2];
@@ -231,7 +230,7 @@ namespace FluidFieldSim
 		Layer drift;
 		std::int32_t driftMin[2]{};
 		std::uint32_t driftAge = DRIFT_INTERVAL;
-		Layer bed, drawFloor, depth, velocity, column, force, contactLow, contactHigh;
+		Layer bed, drawFloor, depth, column, force, contactLow, contactHigh;
 		/** @brief Item 6a: per cell, the level each level flows into per direction (FogTargetsCS), two bits apiece. */
 		Layer targets;
 		/** @brief Item 6a: the ground last step's beds were built from; a change rebuilds the cells it touches. */

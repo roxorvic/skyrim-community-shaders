@@ -16,8 +16,6 @@ cbuffer FogCB : register(b0)
 	float SourceRate;     // Per second, toward Ground Thickness where fog may form
 	float EvaporateRate;  // Per second, of the depth over Pool Depth
 	float FluxDamping;    // Per second
-	float Confinement;    // Vorticity confinement strength
-	float HollowGain;     // Settled depth added per unit of hollowness
 	uint BedAll;          // 6a: every cell's bed is rebuilt (a reset, another cell size, tile window or land map)
 	int4 SlotTiles[256];  // Ground tiles: per resident slot, xy the tile there, z 1 once valid, w 1 if changed since last step
 	int2 TileMin;

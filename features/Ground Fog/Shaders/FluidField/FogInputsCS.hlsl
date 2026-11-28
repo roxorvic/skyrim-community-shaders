@@ -2,17 +2,16 @@
 // forms toward Ground Thickness where it may (less on slopes), evaporates over Pool Depth, 5j: both times the share the
 // place holds at this fogginess (FogShare.hlsli);
 // movers and the ambient drift push it (as flux; the wind pushes in FogFluxCS) and movers cut it; rain strikes the top level, denting it here and
-// there (the flow fills the dents back in); vorticity confinement keeps swirls alive.
+// there (the flow fills the dents back in).
 
 #define FOG_BEDS t0
-#define FOG_TARGETS t5
+#define FOG_TARGETS t4
 #include "FluidField/FogCommon.hlsli"
 
-Texture2DArray<float2> Velocity : register(t1);  // Last step's
-Texture2DArray<float4> FluxIn : register(t2);
-Texture2D<float> PrecipOcclusion : register(t3);  // Depth from above; HasOcclusion 0: none
-Texture2D<float> DriftField : register(t4);       // FogDriftCS's stream function, already times Drift
-Texture2D<float4> SunLight : register(t6);        // 5l13: GroundFogCS's LightFar, w the sun on the ground; toroidal, 64 u a texel
+Texture2DArray<float4> FluxIn : register(t1);
+Texture2D<float> PrecipOcclusion : register(t2);  // Depth from above; HasOcclusion 0: none
+Texture2D<float> DriftField : register(t3);       // FogDriftCS's stream function, already times Drift
+Texture2D<float4> SunLight : register(t5);        // 5l13: GroundFogCS's LightFar, w the sun on the ground; toroidal, 64 u a texel
 SamplerState LinearSampler : register(s0);
 RWTexture2DArray<float> Depth : register(u0);
 RWTexture2DArray<float4> Flux : register(u1);  // Ping-pong: typed loads of RGBA16F are optional on D3D11
@@ -47,6 +46,8 @@ float SunOnGround(float2 xy)
 
 /** A slope's share of the fog forming on flats. */
 static const float SLOPE_SOURCE = 0.35;
+/** Settled depth added per unit of hollowness. */
+static const float HOLLOW_GAIN = 0.5;
 
 /** Settled depth: Ground Thickness where fog may form, deeper in hollows (ground lower than round it), up to Pool Depth;
  * 5j: times the shares the place holds (FogShares), as the live source and evaporation settle it. */
@@ -77,7 +78,7 @@ float Settled(int2 cell, uint level, float4 bed)
 		}
 	}
 	const float hollow = count > 0.0 ? max(sum / count - bed.x, 0.0) : 0.0;
-	return min(PoolDepth * share.y, (GroundThickness * Forming(bed) + hollow * HollowGain) * share.x);
+	return min(PoolDepth * share.y, (GroundThickness * Forming(bed) + hollow * HOLLOW_GAIN) * share.x);
 }
 
 /** Whether rain reaches a point: the precipitation occlusion map sees it from above (as Skylighting reads it). */
@@ -124,16 +125,6 @@ float Flatness(int2 cell, uint level, float floorHeight)
 	// A neighbour a level away (a ledge, a closed level) is no slope
 	const float2 rise = float2(abs(e - w) < 2.0 * LEVEL_STEP ? e - w : 0.0, abs(n - s) < 2.0 * LEVEL_STEP ? n - s : 0.0) / (2.0 * CellSize);
 	return lerp(1.0, SLOPE_SOURCE, smoothstep(0.15, 0.35, length(rise)));
-}
-
-float Curl(int2 cell, uint level)
-{
-	const int2 last = GridMin + int(Resolution) - 1;
-	const float2 e = Velocity[uint3(TexelOf(min(cell + int2(1, 0), last)), level)];
-	const float2 w = Velocity[uint3(TexelOf(max(cell - int2(1, 0), GridMin)), level)];
-	const float2 n = Velocity[uint3(TexelOf(min(cell + int2(0, 1), last)), level)];
-	const float2 s = Velocity[uint3(TexelOf(max(cell - int2(0, 1), GridMin)), level)];
-	return ((e.y - w.y) - (n.x - s.x)) / (2.0 * CellSize);
 }
 
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
@@ -195,15 +186,7 @@ float Curl(int2 cell, uint level)
 
 	// Flux is depth per second across a face: a flow of v carries depth * v / CellSize
 	float4 flux = FluxIn[id];
-	float2 drive = push + (Drift > 0.0 ? AmbientDrift(cell) : 0.0);
-	if (Confinement > 0.0 && depth > 0.01) {
-		// Vorticity confinement: a push along the swirl, toward stronger curl
-		const float curl = Curl(cell, level);
-		const float2 gradient = float2(abs(Curl(cell + int2(1, 0), level)) - abs(Curl(cell - int2(1, 0), level)), abs(Curl(cell + int2(0, 1), level)) - abs(Curl(cell - int2(0, 1), level)));
-		const float length2 = dot(gradient, gradient);
-		if (length2 > 1e-12)
-			drive += Confinement * CellSize * curl * float2(gradient.y, -gradient.x) * rsqrt(length2) * DeltaTime;
-	}
+	const float2 drive = push + (Drift > 0.0 ? AmbientDrift(cell) : 0.0);
 	// A push sets the flow at least to its own speed, so a mover held still does not pump it ever faster
 	const float4 driven = float4(max(drive.x, 0.0), max(-drive.x, 0.0), max(drive.y, 0.0), max(-drive.y, 0.0)) * depth / CellSize;
 	Flux[id] = max(flux, driven);
