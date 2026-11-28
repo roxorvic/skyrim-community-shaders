@@ -250,10 +250,15 @@ static const float GROUND_FIX_REACH = 200.0;
  * far away, where the map's 128-unit texels average the hills). */
 static const float LOD_PATH = 4.0;
 static const float LOD_DENSITY = 0.5;
+/** 5l11: the distant fog's own detail: two noise layers this wide drifting across each other (world units a second, the
+ * banks' way and across it), so it neither lies flat nor stands still; how thin and thick they make it. */
+static const float LOD_DETAIL_SPAN = 1500.0;
+static const float2 LOD_DETAIL_DRIFT = float2(24.0, 14.0);
+static const float2 LOD_DETAIL_RANGE = float2(0.55, 1.35);
 /** The fluff's furthest reach over the deepest fog: the band rays are clipped to. */
 static const float FLUFF_REACH = 1.0 + BILLOW + LIFT + WISP_REACH;
-/** Share of MaxDistance over which the fog fades out at the end of the rays. */
-static const float DISTANCE_FADE = 0.2;
+/** Share of MaxDistance over which the fog fades out at the end of the rays (5l11: and the distant fog in, wider: it switched). */
+static const float DISTANCE_FADE = 0.4;
 static const float TILE_TEXEL = 8.0;
 static const int TILE_SLOTS = 16;
 static const uint TILE_MAY_FORM = 1, TILE_ROCK = 2, TILE_STEEP = 4, TILE_WATER = 8;
@@ -934,7 +939,10 @@ float4 DistantFog(float depth, float3 direction, float surfaceDistance, float3 l
 	// 5l5: or level water over its bed (the near fog's water layer ends at MaxDistance: a lake's fog stopped at a line)
 	const float water = smoothstep(tolerance, 2.0 * tolerance, landscapeDistance - distance) * sceneLevel;
 	const float onGround = max((1.0 - smoothstep(tolerance, 2.0 * tolerance, abs(distance - landscapeDistance))) * landscapeFlat, water);
-	const float thickness = FarDepth * FogShare(R_BASE) * Banks(surface.xy);
+	const float2 detailAt = surface.xy / LOD_DETAIL_SPAN;
+	const float detail = BankNoise.SampleLevel(WrapSampler, detailAt + SharedData::Timer * LOD_DETAIL_DRIFT / LOD_DETAIL_SPAN, 0) *
+	                     BankNoise.SampleLevel(WrapSampler, detailAt.yx * 0.77 + SharedData::Timer * float2(-LOD_DETAIL_DRIFT.y, LOD_DETAIL_DRIFT.x) / LOD_DETAIL_SPAN, 0);
+	const float thickness = FarDepth * FogShare(R_BASE) * Banks(surface.xy) * lerp(LOD_DETAIL_RANGE.x, LOD_DETAIL_RANGE.y, saturate(detail * 2.0));
 	const float path = min(thickness / max(abs(direction.z), 0.02), LOD_PATH * thickness);
 	const float transmittance = exp(-LOD_DENSITY * Density * path * weight * onGround);
 	return float4((1.0 - transmittance) * light, transmittance);
