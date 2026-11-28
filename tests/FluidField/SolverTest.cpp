@@ -844,6 +844,38 @@ int main(int argc, char** argv)
 		pass &= Check("20. a blast clears by its element", within(ratios[1][0], 1.31f) && within(ratios[1][1], 0.75f) && within(ratios[1][2], 0.5f), std::format("fire {:.2f}, shock {:.2f}, frost {:.2f} of the old", ratios[1][0], ratios[1][1], ratios[1][2]));
 	}
 
+	// 21. 5k4: a rock (60 high, r 48) in a 35 u/s wind at the game's rates: its lee (up to 400 u downwind) is no balder than the
+	//     open beside it, within 1.5x (before, the uniform tilt emptied it and forming could not refill it: test-5i-analysis 6)
+	{
+		FogLayerParams layer;
+		layer.drift = 0.0f;
+		layer.wind[0] = 35.0f;
+		const float rockX = 300.0f, rockR = 48.0f;
+		Run run(gpu, solver, [&](float x, float y) {
+			const bool rock = std::hypot(x - rockX, y - centre) < rockR;
+			return std::pair{ rock ? 60.0f : 0.0f, std::uint32_t{ rock ? ROCK : MAY_FORM } };
+		});
+		run.Step(layer, 900);
+		const auto depth = run.Depth();
+		int lee = 0, leeBare = 0, open = 0, openBare = 0;
+		for (int cy = 0; cy < static_cast<int>(N); cy++)
+			for (int cx = 0; cx < static_cast<int>(N); cx++) {
+				const float x = (cx + 0.5f) * CELL, y = (cy + 0.5f) * CELL;
+				if (x < rockX + rockR + 16.0f || x > rockX + rockR + 400.0f)
+					continue;
+				const bool bare = depth[At(cx, cy)] <= 0.5f * layer.groundThickness;
+				if (std::abs(y - centre) < rockR) {
+					lee++;
+					leeBare += bare;
+				} else if (std::abs(y - centre) > 4.0f * rockR && y > 64.0f && y < N * CELL - 64.0f) {
+					open++;
+					openBare += bare;
+				}
+			}
+		const float leeShare = static_cast<float>(leeBare) / static_cast<float>(std::max(lee, 1)), openShare = static_cast<float>(openBare) / static_cast<float>(std::max(open, 1));
+		pass &= Check("21. a rock's lee keeps its fog in the wind", leeShare <= 1.5f * openShare + 0.02f, std::format("thinner than half: lee {:.2f}, open {:.2f}", leeShare, openShare));
+	}
+
 	std::printf("%s\n", pass ? "All cases passed" : "Some cases FAILED");
 	return pass ? 0 : 1;
 }

@@ -70,6 +70,9 @@ namespace FluidFieldSim
 	 * to two levels a cell. Each step: beds and flow targets where the ground changed, movers splatted, inputs (seeding, sources, evaporation, pushes,
 	 * cuts, confinement), flux, depth, and the contact map. Owns its GPU resources.
 	 */
+	// C4324: the aligned Constants member pads the solver
+#pragma warning(push)
+#pragma warning(disable: 4324)
 	class FogSolver
 	{
 	public:
@@ -232,6 +235,10 @@ namespace FluidFieldSim
 		float lastSnowShare = 0.0f;  ///< 5j
 		ID3D11ShaderResourceView* lastFlow = nullptr;
 		bool lastWaterForms = true;
+		/** @brief 5k4: the wind's direction the exposure was baked for, and the turn (radians) that rebakes it (item F: ~10 deg). */
+		bool lastWindy = false;
+		float lastWindAngle = 0.0f;
+		static constexpr float WIND_TURN = 0.1745f;
 		float lastCellSize = 0.0f;
 		Layer flux[2];  ///< Ping-pong; flux[0] holds the step's result
 		/** @brief Items 9a/9b (FogCommon.hlsli SWIRL_CELLS, CARRY_TEXELS); swirl[0] and pressure[0] hold each step's result. */
@@ -254,4 +261,5 @@ namespace FluidFieldSim
 		Constants stepConstants{};
 		bool seeded = false;
 	};
+#pragma warning(pop)
 }

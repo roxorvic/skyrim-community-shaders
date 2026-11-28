@@ -17,6 +17,13 @@ static const float WIND_HEAD = 0.2;
  * that much deeper at rest (a straight wall's foot 0.63 of it). Only moves fog. */
 static const float WALL_POOL = 0.5;
 
+/** 5k4: a level's exposure to the wind (FogTargetsCS Exposure): its tilt is the wind's times it, so a lee keeps its fog; the
+ * lower level (under an overhang) is open. */
+float ExposureOf(int2 cell, uint level)
+{
+	return level == 0 ? float(Targets[TexelOf(cell)] >> 24) / 255.0 : 1.0;
+}
+
 /** 5c4: a level's shelter (FogTargetsCS Shelter); the lower level has none. */
 float ShelterOf(int2 cell, uint level)
 {
@@ -36,7 +43,7 @@ float ShelterOf(int2 cell, uint level)
 	}
 	const float surface = bed.x + depth;
 	const float shelter = ShelterOf(cell, level);
-	const float2 wind = WindAt((float2(cell) + 0.5) * CellSize);  // 5j: with its gusts
+	const float2 wind = WindAt((float2(cell) + 0.5) * CellSize) * ExposureOf(cell, level);  // 5j: with its gusts; 5k4: in the lee less
 	const float4 old = FluxIn[id] * exp(-FluxDamping * DeltaTime);
 	float outflow[4] = { old.x, old.y, old.z, old.w };
 	[unroll] for (int d = 0; d < 4; d++)

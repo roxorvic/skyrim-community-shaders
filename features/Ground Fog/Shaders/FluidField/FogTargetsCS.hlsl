@@ -2,11 +2,12 @@
 // none, 0 or 1, two bits apiece) baked for FogFluxCS and FogDepthCS. A target depends on both cells and on the
 // neighbour being in the grid: rebaked where the cell or a neighbour changed (BedChanged), and along the grid's edge.
 // 5c4: and in bits 16-23 how sheltered the cell's top level is (Shelter), which reads the beds SHELTER_CELLS round it.
+// 5k4: and in bits 24-31 how exposed it is to the wind (Exposure), rebaked everywhere when the wind turns (FogSolver).
 
 #define FOG_BEDS t0
 #include "FluidField/FogCommon.hlsli"
 
-RWTexture2D<uint> Targets : register(u0);  // Bits level * 8 + direction * 2: the target level + 1; 16-23 Shelter (5c4)
+RWTexture2D<uint> Targets : register(u0);  // Bits level * 8 + direction * 2: the target level + 1; 16-23 Shelter (5c4); 24-31 Exposure (5k4)
 
 /** 5c4: cold air pools at the feet of walls and in corners. A wall is a cell whose top level is closed or rises faster than
  * a level a cell (rock and ledges too); each within SHELTER_REACH cells counts by its distance, falling to 0 at the reach,
@@ -38,6 +39,34 @@ uint Shelter(int2 cell)
 	return uint(round(saturate(sum / SHELTER_CORNER) * 255.0));
 }
 
+/** 5k4 (item F.1): the top level's exposure to the wind, 0 in a lee to 1 in the open: the steepest rise of the beds upwind
+ * (a closed cell is a wall) over their distance, EXPOSURE_SAMPLES every EXPOSURE_STEP along the wind's mean direction, through
+ * 1 - smoothstep(LEE.x, LEE.y) (SolverTest 21: the softest that keeps a rock's lee as foggy as the open). 1 with no wind. */
+static const uint EXPOSURE_SAMPLES = 16;
+static const float EXPOSURE_STEP = 48.0;
+static const float2 LEE = float2(0.05, 0.2);
+
+uint Exposure(int2 cell)
+{
+	const float2 wind = float2(WindX, WindY);
+	const float speed = length(wind);
+	const float4 bed = Bed[uint3(TexelOf(cell), 0)];
+	if (speed <= 0.0 || bed.z == KIND_CLOSED)
+		return 255;
+	const float2 centre = (float2(cell) + 0.5) * CellSize, upwind = -wind / speed;
+	float steepest = 0.0;
+	[loop] for (uint k = 1; k <= EXPOSURE_SAMPLES; k++)
+	{
+		const float distance = k * EXPOSURE_STEP;
+		const int2 other = int2(floor((centre + upwind * distance) / CellSize));
+		if (!InGrid(other))
+			break;
+		const float4 around = Bed[uint3(TexelOf(other), 0)];
+		steepest = max(steepest, around.z == KIND_CLOSED ? LEE.y : (around.x - bed.x) / distance);
+	}
+	return uint(round((1.0 - smoothstep(LEE.x, LEE.y, steepest)) * 255.0));
+}
+
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
 	if (any(id.xy >= Resolution))
 		return;
@@ -59,5 +88,5 @@ uint Shelter(int2 cell)
 		[unroll] for (uint d = 0; d < 4; d++)
 			packed |= uint(Target(cell, level, DIRECTIONS[d]) + 1) << (level * 8 + d * 2);
 	}
-	Targets[id.xy] = packed | (Shelter(cell) << 16);
+	Targets[id.xy] = packed | (Shelter(cell) << 16) | (Exposure(cell) << 24);
 }

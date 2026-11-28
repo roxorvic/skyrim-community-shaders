@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cassert>
 #include <climits>
+#include <cmath>
 #include <cstring>
 #include <string>
 
@@ -188,7 +189,15 @@ namespace FluidFieldSim
 		// 6a: w flags a slot changed since last step (an upload, a reassignment); the beds over it are rebuilt
 		for (std::size_t i = 0; i < 256; i++)
 			c.slots[i * 4 + 3] = std::equal(&ground.slots[i * 4], &ground.slots[i * 4 + 4], &lastSlots[i * 4]) ? 0 : 1;
-		c.bedAll = !seeded || grid.cellSize != lastCellSize || ground.tileMin[0] != lastTileMin[0] || ground.tileMin[1] != lastTileMin[1] ||
+		// 5k4: the wind's exposure (FogTargetsCS) follows its direction: every cell rebaked when it turns by over WIND_TURN
+		const bool windy = layer.wind[0] != 0.0f || layer.wind[1] != 0.0f;
+		const float windAngle = windy ? std::atan2(layer.wind[1], layer.wind[0]) : 0.0f;
+		const bool windTurned = windy != lastWindy || (windy && std::abs(std::remainder(windAngle - lastWindAngle, 6.2831853f)) > WIND_TURN);
+		if (windTurned) {
+			lastWindy = windy;
+			lastWindAngle = windAngle;
+		}
+		c.bedAll = !seeded || windTurned || grid.cellSize != lastCellSize || ground.tileMin[0] != lastTileMin[0] || ground.tileMin[1] != lastTileMin[1] ||
 		                   ground.landCell[0] != lastLandCell[0] || ground.landCell[1] != lastLandCell[1] || ground.landVersion != lastLandVersion || ground.land != lastLand || layer.snowShare != lastSnowShare ||
 		                   ground.flow != lastFlow || layer.waterForms != lastWaterForms ?
 		               1u :
