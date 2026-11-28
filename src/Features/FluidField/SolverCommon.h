@@ -56,6 +56,20 @@ namespace FluidFieldSim
 		return lobe(k) + (lobe(k + 1) - lobe(k)) * u * u * (3.0f - 2.0f * u);
 	}
 
+	/**
+	 * @brief 5k2: a spell's response by its element (AirSources): the share of the fog it clears a step (a mover's cut) and how
+	 * hard it shoves the fog aside (its sideways spread), fire, shock, frost. Fire clears 1.5x the old cut's (0.3, shove 200),
+	 * shock 0.75x at half fire's spread, frost 0.5x with none (holes only), as fog destroyed by a still stream in 2 s
+	 * (SolverTest 20; tools/fog-issues/steps-5k/cutsweep.txt). Blasts against the old blast (0.6, 900) alike, except fire: a cut
+	 * of 1 clears 1.31x at most (blastsweep.txt).
+	 */
+	struct SpellResponse
+	{
+		float cut, shove;
+	};
+	inline constexpr SpellResponse SPELL_RESPONSE[3] = { { 0.9f, 200.0f }, { 0.1f, 100.0f }, { 0.02f, 0.0f } };
+	inline constexpr SpellResponse BLAST_RESPONSE[3] = { { 1.0f, 900.0f }, { 0.33f, 450.0f }, { 0.12f, 0.0f } };
+
 	/** @brief A fire the fog clears round (its heat dries the air): where, and how far round. */
 	struct HeatSource
 	{

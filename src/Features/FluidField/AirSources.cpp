@@ -79,13 +79,12 @@ namespace FluidFieldSim
 		constexpr float LANDED_SPEED = 50.0f;
 		/** @brief Faster than this between two updates is a jump (spawned, reused), not flight. */
 		constexpr float MAX_PROJECTILE_SPEED = 20000.0f;
-		/** @brief How far below its path a projectile's wake parts the fog; how much a spell's heat or chill thins it there. */
+		/** @brief How far below its path a projectile's wake parts the fog. */
 		constexpr float PROJECTILE_WAKE = 100.0f;
-		constexpr float SPELL_CUT = 0.3f;
-		/** @brief A spell's wake: its width, and how hard it shoves the fog aside. */
+		/** @brief An elemental spell's wake: its width (its cut and shove by its element: SolverCommon's SPELL_RESPONSE). */
 		constexpr float WAKE_RADIUS = 50.0f;
-		constexpr float SPELL_SHOVE = 200.0f;
-		/** @brief Explosions shove for this long after they start, this hard, and cut this much. */
+		/** @brief Explosions shove for this long after they start, this hard, and cut this much (one no spell projectile was seen
+		 * to carry: a trap's, a script's). */
 		constexpr float BLAST_SECONDS = 0.4f;
 		constexpr float BLAST_SHOVE = 900.0f;
 		constexpr float BLAST_CUT = 0.6f;
@@ -122,11 +121,12 @@ namespace FluidFieldSim
 			return name.find("Spine") != std::string_view::npos || name.find("Pelvis") != std::string_view::npos || name.find("Neck") != std::string_view::npos;
 		}
 
-		/** @brief Explosions seen by the hook since the last update: where, how wide, how old. */
+		/** @brief Explosions seen by the hook since the last update: where, how wide, how old, and its form. */
 		struct Blast
 		{
 			RE::NiPoint3 position;
 			float radius, age;
+			const RE::TESForm* base;
 		};
 		std::mutex blastMutex;
 		std::vector<Blast> blasts;
@@ -151,7 +151,7 @@ namespace FluidFieldSim
 				if (data.age < BLAST_SECONDS && Listening()) {
 					std::scoped_lock lock(blastMutex);
 					if (blasts.size() < MOST_HEARD)
-						blasts.push_back({ a_this->GetPosition(), data.radius, data.age });
+						blasts.push_back({ a_this->GetPosition(), data.radius, data.age, a_this->GetBaseObject() });
 				}
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -170,6 +170,41 @@ namespace FluidFieldSim
 				return RE::BSEventNotifyControl::kContinue;
 			}
 		};
+
+		/** @brief 5k2: a spell's element, from its costliest effect: the resist it is checked against, else a vanilla damage
+		 * keyword (mods reuse both); an absorb effect is a drain. Indexes SPELL_RESPONSE up to FROST. */
+		enum Element : uint8_t
+		{
+			FIRE,
+			SHOCK,
+			FROST,
+			NO_ELEMENT,
+			DRAIN
+		};
+		Element Classify(RE::MagicItem* a_spell)
+		{
+			const auto* effect = a_spell->GetCostliestEffectItem();
+			const auto* base = effect ? effect->baseEffect : nullptr;
+			if (!base)
+				return NO_ELEMENT;
+			switch (base->data.resistVariable) {
+			case RE::ActorValue::kResistFire:
+				return FIRE;
+			case RE::ActorValue::kResistShock:
+				return SHOCK;
+			case RE::ActorValue::kResistFrost:
+				return FROST;
+			default:
+				break;
+			}
+			if (base->HasKeywordString("MagicDamageFire"))
+				return FIRE;
+			if (base->HasKeywordString("MagicDamageShock"))
+				return SHOCK;
+			if (base->HasKeywordString("MagicDamageFrost"))
+				return FROST;
+			return base->GetArchetype() == RE::EffectSetting::Archetype::kAbsorb ? DRAIN : NO_ELEMENT;
+		}
 
 		/** @brief Smallest whole-body radius, for creatures without the parts above. */
 		constexpr float MIN_BODY_RADIUS = 24.0f;
@@ -483,14 +518,26 @@ namespace FluidFieldSim
 					const auto position = projectile->GetPosition();
 					if (std::abs(position.x - a_playerPos.x) > a_outerReach || std::abs(position.y - a_playerPos.y) > a_outerReach)
 						continue;
+					// 5k2: its spell's element, once per spell; the explosion it carries answers as it does
+					const auto& launched = projectile->GetProjectileRuntimeData();
+					Element element = NO_ELEMENT;
+					if (launched.spell) {
+						const auto [at, added] = elements.try_emplace(launched.spell, NO_ELEMENT);
+						if (added)
+							at->second = Classify(launched.spell);
+						element = static_cast<Element>(at->second);
+						if (launched.explosion)
+							blastElements[launched.explosion] = element;
+					}
 					// Beams and flames stand at the caster while they reach out: by their 3D's extent, moving or not
 					if (projectile->As<RE::BeamProjectile>() || projectile->As<RE::ConeProjectile>() || projectile->As<RE::FlameProjectile>()) {
 						const auto* root = projectile->Get3D();
-						if (!root || root->worldBound.radius < 1.0f)
+						// 5k2: only an elemental one stirs the fog
+						if (!root || root->worldBound.radius < 1.0f || element >= NO_ELEMENT)
 							continue;
 						const RE::NiPoint3 reach = root->worldBound.center * 2.0f - position;
 						const float r = std::max(root->worldBound.radius * 0.25f, SPELL_RADIUS);
-						pushers.push_back({ .from = { position.x, position.y }, .to = { reach.x, reach.y }, .radius = r, .shove = SPELL_SHOVE * a_strength, .velocity = {}, .cut = SPELL_CUT, .bottom = std::min(position.z, reach.z) - r - PROJECTILE_WAKE, .top = std::max(position.z, reach.z) + r, .pad = Shed(clock * STILL_SHED, projectile->GetFormID()) });
+						pushers.push_back({ .from = { position.x, position.y }, .to = { reach.x, reach.y }, .radius = r, .shove = SPELL_RESPONSE[element].shove * a_strength, .velocity = {}, .cut = SPELL_RESPONSE[element].cut, .bottom = std::min(position.z, reach.z) - r - PROJECTILE_WAKE, .top = std::max(position.z, reach.z) + r, .pad = Shed(clock * STILL_SHED, projectile->GetFormID()) });
 						continue;
 					}
 					// Its motion since the last update: a landed one (an arrow stuck in the ground) no longer touches the fog
@@ -504,10 +551,18 @@ namespace FluidFieldSim
 					if (!tracked || speed < LANDED_SPEED || speed > MAX_PROJECTILE_SPEED)
 						continue;
 					const bool arrow = projectile->As<RE::ArrowProjectile>() != nullptr;
-					const float r = arrow ? ARROW_RADIUS : SPELL_RADIUS;
+					// 5k2: a drain touches no fog; a spell with no element pushes as an arrow, as wide as it is
+					if (!arrow && element == DRAIN)
+						continue;
+					const bool wake = !arrow && element < NO_ELEMENT;
+					const auto* form = projectile->GetProjectileBase();
+					const float r = arrow ? ARROW_RADIUS : wake ? SPELL_RADIUS :
+					                                              std::clamp(form ? form->data.collisionRadius : ARROW_RADIUS, ARROW_RADIUS, SPELL_RADIUS);
+					const SpellResponse response = wake ? SPELL_RESPONSE[element] : SpellResponse{ 0.0f, 0.0f };
+					const float width = wake ? WAKE_RADIUS : r * 2.0f;
 					const float share = speed > 0.0f ? std::min(speed * PROJECTILE_PUSH, MAX_PROJECTILE_PUSH) / speed * a_strength : 0.0f;
-					// Its wake parts the fog under its path too, and a spell's heat or chill thins it
-					pushers.push_back({ .from = { from.x, from.y }, .to = { position.x, position.y }, .radius = arrow ? r * 2.0f : WAKE_RADIUS, .shove = arrow ? 0.0f : SPELL_SHOVE * a_strength, .velocity = { velocity.x * share, velocity.y * share }, .cut = arrow ? 0.0f : SPELL_CUT, .bottom = std::min(from.z, position.z) - r - PROJECTILE_WAKE, .top = std::max(from.z, position.z) + r, .pad = Shed(clock * SHED_RATE * speed / (2.0f * (arrow ? r * 2.0f : WAKE_RADIUS)), projectile->GetFormID()) });
+					// Its wake parts the fog under its path too, and an elemental spell's heat, charge or chill thins it
+					pushers.push_back({ .from = { from.x, from.y }, .to = { position.x, position.y }, .radius = width, .shove = response.shove * a_strength, .velocity = { velocity.x * share, velocity.y * share }, .cut = response.cut, .bottom = std::min(from.z, position.z) - r - PROJECTILE_WAKE, .top = std::max(from.z, position.z) + r, .pad = Shed(clock * SHED_RATE * speed / (2.0f * width), projectile->GetFormID()) });
 					if (a_playerPos.GetSquaredDistance(position) < a_contactReach * a_contactReach)
 						contact(from, position, r, std::min(from.z, position.z) - r, std::max(from.z, position.z) + r);
 				}
@@ -523,9 +578,15 @@ namespace FluidFieldSim
 			shouters.clear();
 		}
 		for (const auto& blast : newBlasts) {
+			// 5k2: by the element of the spell whose projectile carried it
+			const auto known = blastElements.find(blast.base);
+			const uint8_t element = known != blastElements.end() ? known->second : NO_ELEMENT;
+			if (element == DRAIN)
+				continue;
+			const SpellResponse response = element < NO_ELEMENT ? BLAST_RESPONSE[element] : SpellResponse{ known != blastElements.end() ? 0.0f : BLAST_CUT, BLAST_SHOVE };
 			const float r = std::max(blast.radius * 0.5f, 60.0f);
 			const float fade = 1.0f - blast.age / BLAST_SECONDS;
-			pushers.push_back({ .from = { blast.position.x, blast.position.y }, .to = { blast.position.x, blast.position.y }, .radius = r, .shove = BLAST_SHOVE * fade * a_strength, .velocity = {}, .cut = BLAST_CUT * fade, .bottom = blast.position.z - blast.radius, .top = blast.position.z + blast.radius, .pad = Shed(clock * STILL_SHED, SeedAt(blast.position.x, blast.position.y)) });
+			pushers.push_back({ .from = { blast.position.x, blast.position.y }, .to = { blast.position.x, blast.position.y }, .radius = r, .shove = response.shove * fade * a_strength, .velocity = {}, .cut = response.cut * fade, .bottom = blast.position.z - blast.radius, .top = blast.position.z + blast.radius, .pad = Shed(clock * STILL_SHED, SeedAt(blast.position.x, blast.position.y)) });
 		}
 		for (auto& [shouter, left] : shouts) {
 			const auto ref = shouter.get();

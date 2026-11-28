@@ -94,6 +94,10 @@ namespace FluidFieldSim
 		std::unordered_map<uint32_t, std::pair<RE::NiPoint3, uint32_t>> projectiles;
 		/** @brief Shouts still pushing: the shouter and seconds left. */
 		std::vector<std::pair<RE::ObjectRefHandle, float>> shouts;
+		/** @brief 5k2: each spell's element (AirSources.cpp Element), found once; each explosion form's, from the spell projectile
+		 * that carried it (forms live as long as the game's data). */
+		std::unordered_map<const RE::MagicItem*, uint8_t> elements;
+		std::unordered_map<const RE::TESForm*, uint8_t> blastElements;
 		uint32_t updateCounter = 0;
 		float clock = 0.0f;  ///< 4z6: seconds updated, for the shedding of sources without a history
 	};

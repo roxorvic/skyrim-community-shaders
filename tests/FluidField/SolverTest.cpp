@@ -818,6 +818,32 @@ int main(int argc, char** argv)
 		pass &= Check("19. the thicker of it and the weather's", std::abs(bothSeeded - 20.0f) < 1e-3f && std::abs(both - 20.0f) < 0.05f, std::format("{:.3f} seeded, {:.3f} after 10 s (20, not 30)", bothSeeded, both));
 	}
 
+	// 20. 5k2: spells by element: fog destroyed in 2 s (closed layer: only cuts remove fog) by a still stream (300 u, r 24) and
+	//     by a blast (r 96, fading over 0.4 s), against the old ones (0.3, 200; 0.6, 900): fire 1.5x (a blast 1.31x at most),
+	//     shock 0.75x, frost 0.5x
+	{
+		const auto destroyed = [&](float a_cut, float a_shove, bool a_blast) {
+			Run run(gpu, solver, [&](float, float) { return std::pair{ 0.0f, std::uint32_t{ MAY_FORM } }; });
+			run.Step(Closed(), 1);
+			const float before = Sum(run.Depth());
+			for (int i = 0; i < 60; i++) {
+				const float fade = a_blast ? std::max(1.0f - i * DT / 0.4f, 0.0f) : 1.0f;
+				const Mover m{ .from = { centre - (a_blast ? 0.0f : 150.0f), centre }, .to = { centre + (a_blast ? 0.0f : 150.0f), centre }, .radius = a_blast ? 96.0f : 24.0f, .shove = a_shove * fade, .velocity = { 0.0f, 0.0f }, .cut = a_cut * fade, .bottom = -100.0f, .top = 100.0f, .pad = 0.0f };
+				run.Step(Closed(), 1, fade > 0.0f ? std::span(&m, 1) : std::span<const Mover>());
+			}
+			return before - Sum(run.Depth());
+		};
+		const float stream = destroyed(0.3f, 200.0f, false), blast = destroyed(0.6f, 900.0f, true);
+		float ratios[2][3];
+		for (int e = 0; e < 3; e++) {
+			ratios[0][e] = destroyed(FluidFieldSim::SPELL_RESPONSE[e].cut, FluidFieldSim::SPELL_RESPONSE[e].shove, false) / stream;
+			ratios[1][e] = destroyed(FluidFieldSim::BLAST_RESPONSE[e].cut, FluidFieldSim::BLAST_RESPONSE[e].shove, true) / blast;
+		}
+		const auto within = [](float a_ratio, float a_want) { return std::abs(a_ratio / a_want - 1.0f) <= 0.1f; };
+		pass &= Check("20. a stream clears by its element", within(ratios[0][0], 1.5f) && within(ratios[0][1], 0.75f) && within(ratios[0][2], 0.5f), std::format("fire {:.2f}, shock {:.2f}, frost {:.2f} of the old", ratios[0][0], ratios[0][1], ratios[0][2]));
+		pass &= Check("20. a blast clears by its element", within(ratios[1][0], 1.31f) && within(ratios[1][1], 0.75f) && within(ratios[1][2], 0.5f), std::format("fire {:.2f}, shock {:.2f}, frost {:.2f} of the old", ratios[1][0], ratios[1][1], ratios[1][2]));
+	}
+
 	std::printf("%s\n", pass ? "All cases passed" : "Some cases FAILED");
 	return pass ? 0 : 1;
 }
