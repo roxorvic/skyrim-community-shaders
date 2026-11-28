@@ -326,6 +326,25 @@ namespace
 		const float forest = LandReceptivity(0.0f, 0.0f, 200);
 		pass &= Check("9. land receptivity", slope == 0.0f && valley == 1.0f && top == TOP_SHARE && forest == FOREST_SHARE,
 			std::format("slope {:.2f}, valley {:.2f}, top {:.2f}, forest {:.2f}", slope, valley, top, forest));
+		// 10. 5k1: case 4's stair with 6 u planks (an underside under each tread) holds no fog: its texels keep the pit floor
+		// under it; with a floor 10 u under each plank (a stair on a base) it is solid and keeps its ramp, as case 4
+		for (const bool base : { false, true }) {
+			Input open = stair;
+			for (int k = 0; k < 8; k++) {
+				Square(open.triangles, 256.0f + 32.0f * k, 256.0f, 288.0f + 32.0f * k, 768.0f, 20.0f * (k + 1) - 6.0f, Kind::Underside);
+				if (base)
+					Square(open.triangles, 256.0f + 32.0f * k, 256.0f, 288.0f + 32.0f * k, 768.0f, 20.0f * (k + 1) - 16.0f, Kind::Ground);
+			}
+			Build(open, texels);
+			uint32_t treads = 0, cleared = 0;
+			for (uint32_t x = 33; x < 64; x++) {
+				const float* tread = TexelAt(texels, x, 64);
+				treads++;
+				cleared += tread[0] == -200.0f && tread[2] <= NO_GROUND && !(static_cast<uint32_t>(tread[1]) & ROCK);
+			}
+			pass &= Check(base ? "10. a stair on a base under its planks keeps its ramp" : "10. an open stair holds no fog (the pit floor under it)", base ? cleared == 0 : cleared == treads,
+				std::format("{} of {} tread texels show the floor under the stair", cleared, treads));
+		}
 		std::printf("%s\n", pass ? "All cases passed" : "Some cases FAILED");
 		return pass ? 0 : 1;
 	}

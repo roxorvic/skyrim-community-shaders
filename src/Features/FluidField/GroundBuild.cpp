@@ -65,6 +65,10 @@ namespace FluidFieldSim::GroundBuild
 		/** @brief Indoors, a rock top this close to a neighbouring ground top is a step's or ledge's edge (its riser's faces), not a
 		 * rock: ground (item 9; as rock the draw skipped it and took the floor below, and fog hung over the riser). */
 		constexpr float STEP_EDGE = 8.0f;
+		/** @brief 5k1: indoors, a stair is open (thin treads with air under them) where a face down lies within this under its
+		 * navmesh ramp and nothing within HEADROOM under the lowest such face (the 5i shaft's tread undersides, measured: 0-28 u
+		 * under the ramp; tools/fog-issues/steps-5k/stairs.txt). Open stairs hold no fog: it would spill through their gaps. */
+		constexpr float TREAD_UNDER = 32.0f;
 		constexpr float NONE = std::numeric_limits<float>::max();
 		constexpr uint32_t JOB_MAGIC = 0x324A4746;  // "FGJ2" (5d3: Triangle has water)
 
@@ -349,10 +353,12 @@ namespace FluidFieldSim::GroundBuild
 		{
 			float z, ceiling;
 			bool steep, water;
+			bool open = false;  ///< 5k1: an open stair's (a ramp's)
 		};
 		std::vector<float> upper(COUNT, NO_GROUND), upperCeiling(COUNT, NONE), lower(COUNT, NO_GROUND), lowerCeiling(COUNT, NONE);
 		std::vector<uint8_t> upperFlags(COUNT, 0), lowerFlags(COUNT, 0), steepUpper(COUNT, 0), steepLower(COUNT, 0);
-		std::vector<float> rejected(COUNT, NO_GROUND);  // 5d5: the lowest floor of a texel none of whose floors counts
+		std::vector<float> rejected(COUNT, NO_GROUND);                  // 5d5: the lowest floor of a texel none of whose floors counts
+		std::vector<uint8_t> openUpper(COUNT, 0), openLower(COUNT, 0);  // 5k1
 		std::vector<Floor> floors;
 		for (int32_t y = lo; y <= hi; y++) {
 			for (int32_t x = lo; x <= hi; x++) {
@@ -404,7 +410,10 @@ namespace FluidFieldSim::GroundBuild
 						continue;
 					std::erase_if(floors, onRamp);
 					const auto over = std::ranges::find_if(stack, [&](const Surface& a_surface) { return a_surface.z > z + HEADROOM; });
-					floors.push_back({ z, over != stack.end() ? over->z : NONE, false, false });
+					// 5k1: the tread's lowest underside (a plank on a beam: the beam's), and the air under it
+					const auto underside = std::ranges::find_if(stack, [&](const Surface& a_surface) { return a_surface.face == DOWN && a_surface.z < z && z - a_surface.z <= TREAD_UNDER; });
+					const bool open = underside != stack.end() && std::ranges::none_of(stack, [&](const Surface& a_surface) { return a_surface.z < underside->z - 0.01f && underside->z - a_surface.z <= HEADROOM; });
+					floors.push_back({ z, over != stack.end() ? over->z : NONE, false, false, open });
 					std::ranges::sort(floors, {}, &Floor::z);
 				}
 				std::size_t kept[2];
@@ -428,6 +437,7 @@ namespace FluidFieldSim::GroundBuild
 					upperCeiling[i] = top.ceiling;
 					upperFlags[i] = top.water ? WATER : 0;
 					steepUpper[i] = top.steep;
+					openUpper[i] = top.open;
 				} else if (obstacle > NO_GROUND) {
 					upper[i] = obstacle;
 					upperFlags[i] = ROCK;
@@ -440,6 +450,7 @@ namespace FluidFieldSim::GroundBuild
 					lowerCeiling[i] = base.ceiling;
 					lowerFlags[i] = base.water ? WATER : 0;
 					steepLower[i] = base.steep;
+					openLower[i] = base.open;
 				}
 			}
 		}
@@ -570,6 +581,40 @@ namespace FluidFieldSim::GroundBuild
 					if (edge)
 						upperFlags[i] = 0;
 				}
+		}
+		// 5k1: an open stair holds no fog, as a dropped gallery (5d4): an upper one leaves the floor under it, a single one is an
+		// obstacle. Grown a texel into the stair round it (a tread's edge the underside test missed)
+		if (a_input.interior) {
+			const auto grow = [&](std::vector<uint8_t>& io_open, const std::vector<float>& a_heights) {
+				const std::vector<uint8_t> was(io_open);
+				for (int32_t y = 1; y < N - 1; y++)
+					for (int32_t x = 1; x < N - 1; x++) {
+						const std::size_t i = static_cast<std::size_t>(y) * N + x;
+						if (was[i] || a_heights[i] <= NO_GROUND || rampCount[i] == 0)
+							continue;
+						for (int32_t dy = -1; dy <= 1 && !io_open[i]; dy++)
+							for (int32_t dx = -1; dx <= 1 && !io_open[i]; dx++) {
+								const std::size_t j = static_cast<std::size_t>(y + dy) * N + (x + dx);
+								io_open[i] = was[j] && std::abs(a_heights[j] - a_heights[i]) <= GROW_STEP;
+							}
+					}
+			};
+			grow(openUpper, upper);
+			grow(openLower, lower);
+			for (std::size_t i = 0; i < COUNT; i++) {
+				if (openLower[i])
+					lower[i] = NO_GROUND;
+				if (!openUpper[i] || upper[i] <= NO_GROUND || (upperFlags[i] & ROCK))
+					continue;
+				if (lower[i] > NO_GROUND) {
+					upper[i] = lower[i];
+					upperCeiling[i] = lowerCeiling[i];
+					upperFlags[i] = lowerFlags[i];
+					steepUpper[i] = steepLower[i];
+					lower[i] = NO_GROUND;
+				} else
+					upperFlags[i] = ROCK;
+			}
 		}
 		// Steep: rising on both sides along an axis (a slope, not a ledge's single step), or a steep landscape mesh face
 		const auto finish = [&](const std::vector<float>& a_heights, std::size_t i, uint32_t a_flag, bool a_steepFace, float a_gap) {
