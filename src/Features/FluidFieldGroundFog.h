@@ -51,11 +51,6 @@ struct FluidFieldGroundFog : Feature
 		bool CellsSplit = true;         ///< 5f3: TOP 3 every other band of rows of cells a frame
 		bool NoiseOneFetch = false;     ///< 5f4: both noise octaves in one texture, two fetches a sample
 		uint MarchResolution = 0;       ///< 5f5: the rays marched a frame: 0 all, 1 a checkerboard, 2 a quarter (rebuilt), 3 every pixel (5h)
-		// Indoors (dungeons), their own tuning; GroundFogPlaces.json's per-kind multipliers apply on top
-		float InteriorFogDensity = 0.04f;
-		float InteriorGroundThickness = 13.0f;
-		float InteriorPoolDepth = 27.0f;
-		float InteriorEaseIn = 20.0f;
 	};
 
 	Settings settings;
@@ -69,9 +64,6 @@ struct FluidFieldGroundFog : Feature
 	bool showDrawnCells = false;
 	/** @brief Tuning sliders for the clump noise (GroundFogCS NoiseFlow, NoiseContrast). Not saved. */
 	float noiseFlow = 1.0f, noiseContrast = 1.0f;
-
-	/** @brief The settings in force: indoors (in a dungeon), the interior tuning in place of the outdoor one. */
-	Settings ActiveSettings() const;
 
 	/** @brief Draws the ImGui settings UI. */
 	virtual void DrawSettings() override;

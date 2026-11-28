@@ -46,11 +46,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	SimSplit,
 	CellsSplit,
 	NoiseOneFetch,
-	MarchResolution,
-	InteriorFogDensity,
-	InteriorGroundThickness,
-	InteriorPoolDepth,
-	InteriorEaseIn)
+	MarchResolution)
 
 namespace
 {
@@ -102,20 +98,6 @@ void FluidFieldGroundFog::DrawSettings()
 	Tooltip(T(TKEY("pool_depth_tooltip"), "How deep fog gathers in hollows, in world units."));
 	ImGui::SliderFloat(T(TKEY("ease_in"), "Ease In"), &settings.EaseIn, 2.0f, 120.0f, "%.0f s", ImGuiSliderFlags_AlwaysClamp);
 	Tooltip(T(TKEY("ease_in_tooltip"), "How long fog takes to form back where it was parted or drained away."));
-
-	if (ImGui::CollapsingHeader(T(TKEY("interiors"), "Interiors"))) {
-		ImGui::PushID("InteriorsSection");
-		ImGui::TextWrapped("%s", T(TKEY("interiors_hint"), "Dungeons, caves, mines and ruins use these instead of the values above. Each kind's own strength in GroundFogPlaces.json applies on top."));
-		ImGui::SliderFloat(T(TKEY("interior_fog_density"), "Density"), &settings.InteriorFogDensity, 0.0f, 0.2f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-		Tooltip(T(TKEY("fog_density_tooltip"), "How thick the fog is inside its layer."));
-		ImGui::SliderFloat(T(TKEY("interior_ground_thickness"), "Ground Thickness"), &settings.InteriorGroundThickness, 5.0f, 60.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
-		Tooltip(T(TKEY("ground_thickness_tooltip"), "How deep fog lies on open ground where it forms, in world units."));
-		ImGui::SliderFloat(T(TKEY("interior_pool_depth"), "Pool Depth"), &settings.InteriorPoolDepth, 10.0f, 120.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
-		Tooltip(T(TKEY("pool_depth_tooltip"), "How deep fog gathers in hollows, in world units."));
-		ImGui::SliderFloat(T(TKEY("interior_ease_in"), "Ease In"), &settings.InteriorEaseIn, 2.0f, 120.0f, "%.0f s", ImGuiSliderFlags_AlwaysClamp);
-		Tooltip(T(TKEY("ease_in_tooltip"), "How long fog takes to form back where it was parted or drained away."));
-		ImGui::PopID();
-	}
 
 	ImGui::SeparatorText(T(TKEY("actors"), "Actors"));
 	ImGui::SliderFloat(T(TKEY("fog_stir"), "Stirring"), &settings.Stir, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
@@ -225,10 +207,6 @@ void FluidFieldGroundFog::LoadSettings(json& o_json)
 	settings.GroundThickness = clamp(settings.GroundThickness, 5.0f, 60.0f, defaults.GroundThickness);
 	settings.PoolDepth = clamp(settings.PoolDepth, 10.0f, 120.0f, defaults.PoolDepth);
 	settings.EaseIn = clamp(settings.EaseIn, 2.0f, 120.0f, defaults.EaseIn);
-	settings.InteriorFogDensity = clamp(settings.InteriorFogDensity, 0.0f, 0.2f, defaults.InteriorFogDensity);
-	settings.InteriorGroundThickness = clamp(settings.InteriorGroundThickness, 5.0f, 60.0f, defaults.InteriorGroundThickness);
-	settings.InteriorPoolDepth = clamp(settings.InteriorPoolDepth, 10.0f, 120.0f, defaults.InteriorPoolDepth);
-	settings.InteriorEaseIn = clamp(settings.InteriorEaseIn, 2.0f, 120.0f, defaults.InteriorEaseIn);
 	settings.Stir = clamp(settings.Stir, 0.0f, 3.0f, defaults.Stir);
 	settings.Movers = settings.Movers <= 64 ? 64 : settings.Movers <= 128 ? 128 :
 	                                                                        256;
@@ -282,18 +260,6 @@ void FluidFieldGroundFog::DrawNavmeshOverlay()
 			drawList->AddTriangle(points[0], points[1], points[2], colour, 1.0f);
 		}
 	}
-}
-
-FluidFieldGroundFog::Settings FluidFieldGroundFog::ActiveSettings() const
-{
-	Settings active = settings;
-	if (currentPlace) {
-		active.FogDensity = settings.InteriorFogDensity;
-		active.GroundThickness = settings.InteriorGroundThickness;
-		active.PoolDepth = settings.InteriorPoolDepth;
-		active.EaseIn = settings.InteriorEaseIn;
-	}
-	return active;
 }
 
 void FluidFieldGroundFog::SaveSettings(json& o_json)
@@ -650,7 +616,7 @@ void FluidFieldGroundFog::UpdateFogginess(float a_deltaTime)
 	// 5l6: with the debug toggle, in game time over the default timescale, so it keeps up with the hours at a showcase's
 	// timescale
 	timeRate = followTimescale && calendar && calendar->timeScale ? std::max(calendar->timeScale->value / TIMESCALE, 1.0f) : 1.0f;
-	const float ease = snapFogginess ? 1.0f : 1.0f - std::exp(-a_deltaTime * timeRate / ActiveSettings().EaseIn);
+	const float ease = snapFogginess ? 1.0f : 1.0f - std::exp(-a_deltaTime * timeRate / settings.EaseIn);
 	fogginess += (target - fogginess) * ease;
 	windStrip += (strip - windStrip) * ease;
 	weatherFog += (weather - weatherFog) * ease;
@@ -662,11 +628,10 @@ void FluidFieldGroundFog::UpdateFogginess(float a_deltaTime)
 FluidFieldSim::FogLayerParams FluidFieldGroundFog::MakeLayer() const
 {
 	FluidFieldSim::FogLayerParams layer;
-	const auto active = ActiveSettings();
 	const float amount = currentPlace ? currentPlace->amount : 1.0f;
-	layer.groundThickness = active.GroundThickness * amount;
-	layer.poolDepth = std::max(active.PoolDepth, layer.groundThickness);
-	layer.sourceRate = timeRate / active.EaseIn;
+	layer.groundThickness = settings.GroundThickness * amount;
+	layer.poolDepth = std::max(settings.PoolDepth, layer.groundThickness);
+	layer.sourceRate = timeRate / settings.EaseIn;
 	// 5j: the engine's live wind, blended across weather changes as the sky is: Sky::windSpeed 0 to 1, Sky::windAngle
 	// counter-clockwise from +x, the way rain and snow drift (TreeWind.hlsli)
 	if (const auto* sky = RE::Sky::GetSingleton(); sky && !currentPlace) {
@@ -1094,10 +1059,9 @@ bool FluidFieldGroundFog::EnsureNoise()
 
 void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11UnorderedAccessView* a_main, ID3D11ShaderResourceView* a_depth, bool a_afterHaze)
 {
-	const auto active = ActiveSettings();
-	if (drawFailed || active.FogDensity <= 0.0f || !EnsureNoise()) {
-		drawSkipped = drawFailed ? "its shaders failed to compile" : active.FogDensity <= 0.0f ? "Density is 0" :
-		                                                                                         "its noise textures could not be made";
+	if (drawFailed || settings.FogDensity <= 0.0f || !EnsureNoise()) {
+		drawSkipped = drawFailed ? "its shaders failed to compile" : settings.FogDensity <= 0.0f ? "Density is 0" :
+		                                                                                           "its noise textures could not be made";
 		return;
 	}
 	auto* context = globals::d3d::context;
@@ -1234,13 +1198,13 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 		.gridMin = { gridMin[0], gridMin[1] },
 		.resolution = GRID_RESOLUTION,
 		.cellSize = cellSize,
-		.density = active.FogDensity * (currentPlace ? currentPlace->density : std::lerp(LEAST_DENSITY, 1.0f, fogginess)),
+		.density = settings.FogDensity * (currentPlace ? currentPlace->density : std::lerp(LEAST_DENSITY, 1.0f, fogginess)),
 		.stepCount = settings.Samples,
 		// To the loaded landscape's edge: settled fog past the simulated grid, fading out where Exponential Height Fog takes over
 		.maxDistance = (FluidFieldSim::GroundTiles::LAND_REACH + 0.5f) * FluidFieldSim::LandscapeCache::CELL_UNITS,
-		.maxDepth = std::max(active.PoolDepth, active.GroundThickness),
+		.maxDepth = std::max(settings.PoolDepth, settings.GroundThickness),
 		.albedo = { 0.1375f * tint[0], 0.1375f * tint[1], 0.1375f * tint[2] },  // Grey at the old luma (4w4: its blue tinted lit fog)
-		.farDepth = active.GroundThickness * (currentPlace ? currentPlace->amount : 1.0f),
+		.farDepth = settings.GroundThickness * (currentPlace ? currentPlace->amount : 1.0f),
 		.slotTiles = {},
 		.tileMin = { ground.GetTileMin()[0], ground.GetTileMin()[1] },
 		.landCell = { ground.GetLandCell()[0], ground.GetLandCell()[1] },
@@ -1540,7 +1504,7 @@ void FluidFieldGroundFog::DrawDebug(ID3D11UnorderedAccessView* a_main, ID3D11Sha
 	constants.landCell[1] = ground.GetLandCell()[1];
 	constants.resolution = GRID_RESOLUTION;
 	constants.cellSize = cellSize;
-	constants.poolDepth = std::max(ActiveSettings().PoolDepth, ActiveSettings().GroundThickness);
+	constants.poolDepth = std::max(settings.PoolDepth, settings.GroundThickness);
 	constants.gridMin[0] = gridMin[0];
 	constants.gridMin[1] = gridMin[1];
 	constants.drawnCells = a_drawnCells ? 1 : 0;
