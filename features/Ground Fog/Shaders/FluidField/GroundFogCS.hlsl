@@ -246,10 +246,11 @@ static const float BANK_DRIFT = 8.0;
 static const float GROUND_FIX = 16.0;
 static const float GROUND_FIX_REACH = 200.0;
 /** The distant fog: the longest slant path through it, in thicknesses; its density as a share of the near fog's (the near
- * fog's soft top averages about half); how far off the LOD ground a surface may lie and still be it, world units (more
- * far away, where the map's 128-unit texels average the hills). */
+ * fog's soft top averages about half; 5n8: 0.5 -> 0.35, clearer, now that it starts at the grid's edge); its light, a share
+ * of the near fog's (5n8: dimmer). Victor tunes both by eye. */
 static const float LOD_PATH = 4.0;
-static const float LOD_DENSITY = 0.5;
+static const float LOD_DENSITY = 0.35;
+static const float LOD_LIGHT = 0.8;
 /** 5l11: the distant fog's own detail: two noise layers this wide drifting across each other (world units a second, the
  * banks' way and across it), so it neither lies flat nor stands still; how thin and thick they make it. */
 static const float LOD_DETAIL_SPAN = 1500.0;
@@ -261,7 +262,7 @@ static const float FLUFF_REACH = 1.0 + BILLOW + LIFT + WISP_REACH;
  * a wall or rock (cellWall over 1 / WALL_RIM) the fog keeps 5g's 2 u fade (Victor: fog meeting a wall is pooled there). */
 static const float EDGE_DEPTH = 0.5;
 static const float WALL_RIM = 4.0;
-/** Share of MaxDistance over which the fog fades out at the end of the rays (5l11: and the distant fog in, wider: it switched). */
+/** Share of MaxDistance over which the fog fades out at the end of the rays (5n8: past the grid, where only the distant fog lies). */
 static const float DISTANCE_FADE = 0.4;
 static const float TILE_TEXEL = 8.0;
 static const int TILE_SLOTS = 16;
@@ -410,20 +411,20 @@ float2 UnpackLight(float packed)
 
 /**
  * The fog over ground of the given height (x depth, yz velocity, w churn): the column (bilinear) of each nearest cell's
- * level whose floor is that ground's (D195; cells a level away left out), handing over to the settled depth at the grid's
- * edge. o_light: its sun and sky visibility (TOP 3's), likewise.
+ * level whose floor is that ground's (D195; cells a level away left out), fading out over the grid's edge band (5n8: the
+ * distant fog takes over there, DistantFog; it handed over to the settled depth, which over water was none). o_light: its
+ * sun and sky visibility (TOP 3's), likewise.
  */
-float4 FogColumn(float2 xy, float ground, float forming, out float2 o_light, out float3 o_local)
+float4 FogColumn(float2 xy, float ground, out float2 o_light, out float3 o_local)
 {
 	const float2 c = xy / CellSize - 0.5;
 	const float2 logical = c - float2(GridMin);
 	const float fromEdge = min(min(logical.x, logical.y), min(float(Resolution) - 1.0 - logical.x, float(Resolution) - 1.0 - logical.y));
 	const float3 farLight = LightFar.SampleLevel(WrapSampler, xy / (TOP_TEXEL * TOP_TEXELS), 0).xyz;
-	const float settled = FarDepth * forming * farLight.z * Banks(xy) * (AnyYoung != 0 ? Grown(xy) : 1.0);  // 5g: grown out of new ground
 	o_light = farLight.xy;
 	o_local = 0.0;
 	if (fromEdge < 0.0)
-		return float4(settled, 0.0, 0.0, 0.0);
+		return 0.0;
 	const int2 base = int2(floor(c));
 	const float2 f = c - float2(base);
 	const uint mask = Resolution - 1;
@@ -451,7 +452,7 @@ float4 FogColumn(float2 xy, float ground, float forming, out float2 o_light, out
 	o_light = lerp(farLight, weights > 1e-4 ? light / weights : farLight, edge);
 	// No local light in the settled fog past the grid
 	o_local = weights > 1e-4 ? local / weights * edge : 0.0;
-	return float4(lerp(settled, simulated.x, edge), simulated.yzw * edge);
+	return simulated * edge;
 }
 
 /** The stir's window (FogCommon.hlsli SWIRL_CELLS): cells a side, and the band at its edge the carry fades out over. */
@@ -589,6 +590,13 @@ bool InsideGrid(float2 xy)
 {
 	const float2 logical = xy / CellSize - 0.5 - float2(GridMin);
 	return min(min(logical.x, logical.y), min(float(Resolution) - 1.0 - logical.x, float(Resolution) - 1.0 - logical.y)) >= EDGE_BAND;
+}
+
+/** 5n8: the simulated fog's share at a point: 1 inside the grid's edge band, 0 past the grid (FogColumn's handover). */
+float GridShare(float2 xy)
+{
+	const float2 logical = xy / CellSize - 0.5 - float2(GridMin);
+	return saturate(min(min(logical.x, logical.y), min(float(Resolution) - 1.0 - logical.x, float(Resolution) - 1.0 - logical.y)) / EDGE_BAND);
 }
 
 #if defined(CELL_TOP_CHECK)
@@ -771,7 +779,7 @@ float FogAt(float3 position, out float shading, out float upInLayer, out float2 
 		const float height = position.z - ground - groundError * exp(-distance(position.xy, rayEndPoint.xy) / GROUND_FIX_REACH);
 		if (ground <= NO_GROUND || height < 0.0 || height > MaxDepth * FLUFF_REACH)
 			return 0.0;
-		column = FogColumn(position.xy, ground, forming, o_light, o_local);
+		column = FogColumn(position.xy, ground, o_light, o_local);
 	}
 	if (ground <= NO_GROUND)
 		return 0.0;
@@ -939,21 +947,22 @@ static float sceneLevel = 0.0;
 
 /**
  * The distant fog past the loaded landscape: a layer of Ground Thickness (in banks) on the surface the pixel shows, where
- * that surface lies on the LOD terrain (not water, not treetops or rock tops). One lookup, no march. Fades in as the near
- * fog fades out.
+ * that surface lies on the LOD terrain (not water, not treetops or rock tops). One lookup, no march. 5n8: fades in where
+ * the simulated fog fades out, at the grid's edge (over land and water alike; from 60% of MaxDistance, a lake had none
+ * between).
  */
 float4 DistantFog(float depth, float3 direction, float surfaceDistance, float3 light)
 {
 	if (depth >= 1.0 || HasLod == 0)
 		return float4(0.0, 0.0, 0.0, 1.0);
 	const float distance = surfaceDistance;
-	const float weight = smoothstep(MaxDistance * (1.0 - DISTANCE_FADE), MaxDistance, distance) * (1.0 - smoothstep(FarDistance * 0.85, FarDistance, distance));
+	const float3 surface = FrameBuffer::CameraPosAdjust.xyz + direction * distance;
+	const float weight = (1.0 - GridShare(surface.xy)) * (1.0 - smoothstep(FarDistance * 0.85, FarDistance, distance));
 	if (weight <= 0.0)
 		return float4(0.0, 0.0, 0.0, 1.0);
-	const float3 surface = FrameBuffer::CameraPosAdjust.xyz + direction * distance;
 	// Landscape where the scene's depth is the landscape's own: trees and rocks stand in front, water lies over its bed
 	const float tolerance = max(16.0, distance * 0.005);
-	// 5l5: or level water over its bed (the near fog's water layer ends at MaxDistance: a lake's fog stopped at a line)
+	// 5l5: or level water over its bed
 	const float water = smoothstep(tolerance, 2.0 * tolerance, landscapeDistance - distance) * sceneLevel;
 	const float onGround = max((1.0 - smoothstep(tolerance, 2.0 * tolerance, abs(distance - landscapeDistance))) * landscapeFlat, water);
 	const float2 detailAt = surface.xy / LOD_DETAIL_SPAN;
@@ -962,7 +971,7 @@ float4 DistantFog(float depth, float3 direction, float surfaceDistance, float3 l
 	const float thickness = FarDepth * FogShare(R_BASE) * Banks(surface.xy) * lerp(LOD_DETAIL_RANGE.x, LOD_DETAIL_RANGE.y, saturate(detail * 2.0));
 	const float path = min(thickness / max(abs(direction.z), 0.02), LOD_PATH * thickness);
 	const float transmittance = exp(-LOD_DENSITY * Density * path * weight * onGround);
-	return float4((1.0 - transmittance) * light, transmittance);
+	return float4((1.0 - transmittance) * light * LOD_LIGHT, transmittance);
 }
 
 /** The fog over one view ray to a surface (camera-relative), or to MaxDistance where depth is the sky. o_fogDistance: how
@@ -1073,9 +1082,8 @@ uint2 QuarterOffset()
 #endif
 
 #if defined(TOP)
-// The fog top map, for the rays' bounds. TOP 0: each texel's highest fog top: the simulated fog over its cells' beds, and
-// where the settled fog may lie (in the grid's edge band and past it), the highest ground plus the settled fog's deepest;
-// over that, the most the ground map and the ray's end may shift it. TOP 1: dilated a texel (the march's bilinear reach
+// The fog top map, for the rays' bounds. TOP 0: each texel's highest fog top: the simulated fog over its cells' beds (5n8:
+// none past the grid, the distant fog's); over that, the most the ground map and the ray's end may shift it. TOP 1: dilated a texel (the march's bilinear reach
 // into the neighbours). TOP 2: one max mip from the one before, a texel of it wider on every side (2d). TOP 3: the light (sun and sky visibility) once per cell
 // and level at the fog's mid-height, and past the grid once per TOP_TEXEL at the settled fog's; the march reads it. 4l:
 // with Light Limit Fix on All, its lights per cell and level too; 4s: and Screen Space GI's bounce. TOP 4 (2b): the cells' highest fog top, from TOP 3's.
@@ -1119,25 +1127,6 @@ Texture2D<float> TopIn : register(t16);  // TOP 0: CellFogTopOf per cell (5e3, T
 				}
 			}
 		}
-	}
-	if (band) {
-		// A texel lies in one ground tile
-		float ground = TOP_NONE;
-		const int2 tile = world >> 4;
-		const int4 slot = SlotTiles[(tile.y & (TILE_SLOTS - 1)) * TILE_SLOTS + (tile.x & (TILE_SLOTS - 1))];
-		const bool missing = any(tile < TileMin) || any(tile >= TileMin + TILE_SLOTS) || slot.z == 0 || any(slot.xy != tile);
-		if (!missing)
-			ground = GroundMax.Load(int3(world & (TILE_SLOTS * 16 - 1), 0));
-		if (missing && all(abs(int2(floor(lo / LAND_CELL)) - LandCell) <= LAND_REACH)) {
-			const int2 l0 = int2(floor(lo / LAND_TEXEL)), l1 = int2(floor((hi - 0.01) / LAND_TEXEL));
-			[loop] for (int ly = l0.y; ly <= l1.y; ly++)
-			{
-				[loop] for (int lx = l0.x; lx <= l1.x; lx++)
-					ground = max(ground, LandMap.Load(int3(int2(lx, ly) & (LAND_TEXELS - 1), 0)).x);
-			}
-		}
-		if (ground > NO_GROUND)
-			top = max(top, ground + FarDepth * BANK_RANGE.y * FLUFF_REACH);
 	}
 	TopOut[id.xy] = top > TOP_NONE ? top + LEVEL_STEP + GROUND_FIX : TOP_NONE;
 }

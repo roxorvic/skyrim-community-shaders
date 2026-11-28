@@ -705,9 +705,9 @@ void FluidFieldGroundFog::Prepass()
 		ground.DumpJobs(playerPos.x, playerPos.y);
 	ground.Update(globals::d3d::device, context, field.GetLandscape(), field.GetWater(), playerPos.x, playerPos.y, field.GetDeltaTime());
 	FluidFieldSim::LandscapeDepth::SetEnabled(!interior);
-	// The distant fog fades in from 60% of the near fog's reach (GroundFogCS DISTANCE_FADE, 5l11): landscape wholly inside that,
+	// 5n8: the distant fog fades in over the grid's edge band (GroundFogCS EDGE_BAND, 24 cells): landscape wholly inside that,
 	// less a margin, is never read (item 8)
-	FluidFieldSim::LandscapeDepth::SetNearSkip(0.6f * (FluidFieldSim::GroundTiles::LAND_REACH + 0.5f) * FluidFieldSim::LandscapeCache::CELL_UNITS - 512.0f);
+	FluidFieldSim::LandscapeDepth::SetNearSkip((0.5f * GRID_RESOLUTION - 24.0f) * CELL_SIZE - 512.0f);
 	globals::profiler->EndPass();
 	const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
 	groundMs += (ms - groundMs) * 0.05f;
