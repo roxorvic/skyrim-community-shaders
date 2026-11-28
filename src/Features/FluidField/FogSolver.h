@@ -33,7 +33,7 @@ namespace FluidFieldSim
 	/** @brief The layer's look and behaviour for a step. */
 	struct FogLayerParams
 	{
-		float gravity = 150.0f;  ///< Reduced gravity, world units per second squared: how fast fog runs downhill
+		float gravity = 200.0f;  ///< Reduced gravity, world units per second squared: how fast fog runs downhill (5n4: 150 -> 200, a third faster)
 		float groundThickness = 20.0f;
 		float poolDepth = 40.0f;
 		float sourceRate = 0.1f;     ///< Per second, toward Ground Thickness
