@@ -180,11 +180,10 @@ void FluidFieldGroundFog::DrawDebugSection()
 		ImGui::Text(T(TKEY("draw_status"), "Fog draw: %s; %u a frame, into render target %u"), drawSkipped ? drawSkipped : "drawn", drawsAFrame, drawTarget);
 		ImGui::Text(T(TKEY("movers_status"), "Movers: %zu pushing and %zu cutting found, %zu and %zu kept, %.3f ms a frame"), airSources.GetGathered()[0], airSources.GetGathered()[1], airSources.GetPushers().size(), airSources.GetContacts().size(), moversMs);
 		if (const auto* sky = RE::Sky::GetSingleton(); sky && sky->currentWeather) {
-			// 5j: where the fog's wind blows toward (degrees clockwise from north); TEMP (5j7): the weather record's direction, for the check
+			// 5j: where the fog's wind blows toward (degrees clockwise from north)
 			const float toward = std::fmod(810.0f - std::fmod(sky->windAngle * 180.0f / std::numbers::pi_v<float>, 360.0f), 360.0f);
-			const float recordToward = std::fmod(static_cast<float>(sky->currentWeather->data.windDirection) / 256.0f * 360.0f + 180.0f, 360.0f);
 			ImGui::Text(T(TKEY("fogginess_status"), "Fogginess %.2f (weather's %.2f): hour %.2f, weather %.2f (EHF x%.2f), season %.2f, wind thins %.2f"), fogginess, weatherFog, fogTerms[0], fogTerms[1], fogTerms[2], fogTerms[3], fogTerms[4]);
-			ImGui::Text(T(TKEY("wind_status"), "Wind %.2f (its weather's %.2f), blowing toward %.0f deg from north, storminess %.2f; TEMP: by its weather's direction %.0f deg"), sky->windSpeed, sky->currentWeather->data.windSpeed / 255.0f, toward, storminess, recordToward);
+			ImGui::Text(T(TKEY("wind_status"), "Wind %.2f (its weather's %.2f), blowing toward %.0f deg from north, storminess %.2f"), sky->windSpeed, sky->currentWeather->data.windSpeed / 255.0f, toward, storminess);
 		}
 	}
 	ImGui::Checkbox(T(TKEY("debug_ground"), "Show Ground Map"), &showGround);

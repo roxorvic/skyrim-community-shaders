@@ -59,7 +59,7 @@ namespace FluidFieldSim
 		 * legs it pushes with. */
 		constexpr float LEG_SIZE = 0.2f;
 		constexpr float LEAST_PUSH = 18.0f;
-		constexpr float LEG_PUSH_SHARE = 0.5f;
+		constexpr float LEG_PUSH_SHARE = 0.6f;  // 5l7: Victor, 2026-11-28: a nudge stronger
 		constexpr float LEG_SMOOTH = 0.15f;
 		constexpr std::size_t MOST_LEGS = 16;
 		/** @brief 5k3: a creature's legs by its skeleton's shape (steps-5k/skel-legs.txt, vanilla creatures' bind poses): an end
