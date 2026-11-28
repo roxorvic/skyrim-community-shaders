@@ -1518,6 +1518,27 @@ Plan and checks: `C:/dev/cs-deploy/tools/fog-issues/steps-5m-plan.md`; source: t
 - **5m10. The mesh change log is handed over** (TakeChanges): one reader.
 - **5m11. Movers, small**: no sort of the actors, the blade's padding scales, the stir wakes for what the splat reaches.
 
+### 5n. Streams by element, the blast's shockwave, slopes a little faster, rain holes to 30 m, the morning at 6:00, the sun's drying from 7:00, the distant fog from the grid's edge (added 2026-11-28)
+
+Plan and checks: `C:/dev/cs-deploy/tools/fog-issues/steps-5n-plan.md`; source: Victor's 5l test (`requests-5l-test.md`),
+its analysis (`test-5l-analysis.md`) and his decisions of 2026-11-28 at its end.
+
+- **5n1. Concentration streams** (AirSources, SolverCommon STREAM_RESPONSE): r 26 (pre-5l2 Flames'), 175 u along the aim
+  (not the 3D's extent: Frostbite's is a 32 u puff, Sparks' 523 u), every element shoving as fire (frost parts the fog it
+  hardly clears), shock 0.74x fire's clearing; a fire stream widens 25% a second of casting, to twice.
+- **5n2. Bolts** (fire-and-forget beams: Lightning Bolt, Chain Lightning): their 3D's length, r 26, shock's stream
+  response, held 0.3 s fading so a beam of a frame or two still clears.
+- **5n3. The blast's shockwave** (SolverCommon ShockRing): a ring of 12-32 pushers from a quarter of the radius to 1.5
+  radii, pushing outward, over 0.4-1.2 s by the radius (0.6 s for a Fireball); moves the fog, destroys none.
+- **5n4. Gravity 150 -> 200**: calm fog runs down a 20 degree slope at 24 u/s, not 18.
+- **5n5. Rain holes to 30 m** (GroundFogCS RainHoles), fading out over the last quarter: no seam.
+- **5n6. The morning fog peaks at the night's end + 1 h** (6:00 in vanilla's climate), rising from 3:00, gone by 9:30.
+- **5n7. The sun dries from the night's end + 2 h to + 4 h** (7:00 to 9:00), at twice the strength (SUN_DRY 2); the TEMP
+  5l8 line shows sunDay.
+- **5n8. The distant fog takes over at the sim grid's edge** (DistantFog, FogColumn, TOP 0, the landscape depth's near
+  skip): over land and water alike, no settled fog past the grid any more; LOD_DENSITY 0.35 and LOD_LIGHT 0.8 (clearer and
+  dimmer), for Victor to tune.
+
 ### 4m. Wisps fade out within the fog's reach (added 2026-11-24, march review)
 
 **Why:** wisps fade out from the fog's top to twice its top, which with full billow and lift is 3.6 times the depth; the
