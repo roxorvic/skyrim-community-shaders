@@ -518,6 +518,9 @@ static float groundError = 0.0;
  * under the stairs' ramp keep it, a drop's face does not get a curtain of it. 5d2: a stair's rise (indoors the floor is
  * the navmesh's ramp there; BFB01's risers, measured: mostly 18 to 24 u). */
 static const float INDOOR_BELOW = 22.0;
+/** 5k1: only a ray going down can see a tread's top, so only it takes fog under the layer's bottom (climbing, it would be
+ * the air under the treads, seen from below). Set per ray by FogOverRay. */
+static bool rayDown = true;
 
 /** A mean floor this low: the level has none there. */
 static const float NO_FLOOR = -1.0e6;
@@ -759,7 +762,7 @@ float FogAt(float3 position, out float shading, out float upInLayer, out float2 
 	const float height = inside ? max(position.z - ground, 0.0) : position.z - ground;
 	if (height < 0.0 || height > MaxDepth * FLUFF_REACH)
 		return 0.0;
-	const float below = inside ? saturate(1.0 - (ground - position.z) / INDOOR_BELOW) : 1.0;
+	const float below = inside ? (rayDown ? saturate(1.0 - (ground - position.z) / INDOOR_BELOW) : step(ground, position.z)) : 1.0;
 	if (below <= 0.0)
 		return 0.0;
 	const float depth = column.x;
@@ -976,6 +979,7 @@ float4 FogOverRay(float depth, float2 uv, float2 pixel, out float o_fogDistance)
 	// there. Only on the landscape: on a log or rock near the ground it flipped texel by texel along their edges (combs).
 	// 5a4: only for rays ending past the grid's interior (inside it the fog is drawn down to the geometry)
 	rayEndPoint = endPoint;
+	rayDown = direction.z < 0.0;
 	groundError = 0.0;
 	[branch] if (!InsideGrid(endPoint.xy))
 	{
