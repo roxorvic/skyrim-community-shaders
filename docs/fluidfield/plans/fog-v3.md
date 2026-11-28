@@ -1472,6 +1472,29 @@ Victor's decisions of 2026-11-27 at its end.
   rule; non-elemental streams have no effect; fire blasts accepted at 1.31x; the strong lee thresholds; closed-riser
   hanging stairs count as open.
 
+### 5l. Slope stripes, streams by one width, rain and wind that thin it gradually, the lake's far fog, the sun's drying (added 2026-11-28)
+
+Plan and checks: `C:/dev/cs-deploy/tools/fog-issues/steps-5l-plan.md`; source: `tools/fog-issues/test-5k-analysis.md`,
+Victor's requests of 2026-11-28 (`requests-1128.md`) and his decisions of the same day (in the plan).
+
+- **5l1. No stripes on slopes** (FogBedCS): the draw floor is the cluster's height at the cell's centre (bilinear weights
+  of its texels); a 12 u cell over 8 u texels put the plain mean 2 u off centre, alternating cell by cell.
+- **5l2. Every stream one width** (AirSources): beams, cones and flames 24 u wide, no longer than their projectile's
+  range; a beam's 3D spans its bolt, which made Sparks the widest stream. TEMP line once per spell.
+- **5l3. Rain dents once a tick** (FogInputsCS), not on every step of it.
+- **5l4. The wind thins it where it blows** (FogInputsCS, CPU fogginess): the fogginess is the calm's; the wind's share
+  is taken against the forming at a rate by the gusts and the exposure.
+- **5l5. The lake's far fog** (GF DistantFog): level water over its bed takes the distant fog as the landscape does.
+- **5l6. Fog follows the timescale** behind a debug toggle (off by default).
+- **5l7. Horse legs push 0.6 of a body part**; the TEMP weather-direction text is gone.
+- **5l8. The least wind drift 15 -> 30 u/s**; TEMP once-a-second wind and fogginess line.
+- **5l9. Rain thins the fogginess less** (RAIN_THIN 0.5 -> 0.25).
+- **5l10. Density follows the fogginess** outdoors (0.4 of Density at 0 to all of it at 1).
+- **5l11. The far fog fades in over 40% of the reach** with two drifting noise layers of its own.
+- **5l12. Free rims are less dense**: full density from half of Ground Thickness, except against walls (pooled fog).
+- **5l13. The sun dries the fog it shines on** (GF TOP 3 writes the sun on the ground under the grid, view-independent; the
+  sim reads it): in full sun it settles at half the shade's.
+
 ### 4m. Wisps fade out within the fog's reach (added 2026-11-24, march review)
 
 **Why:** wisps fade out from the fog's top to twice its top, which with full billow and lift is 3.6 times the depth; the
