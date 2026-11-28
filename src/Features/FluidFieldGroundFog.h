@@ -243,6 +243,14 @@ private:
 	/** @brief Main-thread milliseconds of the ground update, smoothed (the UI shows it). */
 	float groundMs = 0.0f;
 	float moversMs = 0.0f;  ///< Likewise, of gathering the movers
+	/** @brief TEMP 5k6: this second's frames, ground and movers ms (sums and most), and the ground's totals at its start. */
+	struct SecondReadout
+	{
+		std::chrono::steady_clock::time_point start{};
+		uint32_t frames = 0;
+		float ground = 0.0f, groundMost = 0.0f, movers = 0.0f, moversMost = 0.0f;
+		FluidFieldSim::GroundTiles::Activity from{};
+	} second;
 	winrt::com_ptr<ID3D11ComputeShader> groundFogCS;
 	winrt::com_ptr<ID3D11ComputeShader> groundFogCompositeCS;        ///< Lays the half-resolution fog over the scene
 	winrt::com_ptr<ID3D11ComputeShader> groundFogCompositeNativeCS;  ///< 5h: the same for Native, compiled on first use

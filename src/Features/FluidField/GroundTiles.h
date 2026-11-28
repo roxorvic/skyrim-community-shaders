@@ -65,6 +65,8 @@ namespace FluidFieldSim
 
 		/** @brief Scans done since the last Clear; a rectangle is settled once a later scan covered it and nothing is left to read there. */
 		uint32_t GetScanCount() const { return scanCount; }
+		/** @brief TEMP 5k6: milliseconds spent in the reference scans since the start (they are never reset). */
+		double GetScanMs() const { return scanMs; }
 		/** @brief TEMP 5g8: references still to read (5i: or captured, not yet bucketed), and read since the last Clear. */
 		std::size_t GetPending() const { return queue.size() + inRead.size(); }
 		uint32_t GetReferencesRead() const { return referencesRead; }
@@ -147,6 +149,7 @@ namespace FluidFieldSim
 		uint32_t framesToScan = 0;
 		uint32_t scanCount = 0;
 		uint32_t referencesRead = 0;  // TEMP 5g8
+		double scanMs = 0.0;          // TEMP 5k6
 		float scanCentre[2]{}, scanRadius = 0.0f;
 		std::vector<InRead> inRead;  ///< Captured, not yet in the buckets (main thread)
 		uint64_t nextSerial = 0;
@@ -230,6 +233,17 @@ namespace FluidFieldSim
 		/** @brief Tiles waiting for the worker, and the tiles kept provisional (for the UI). */
 		std::size_t GetQueued() const;
 		uint32_t GetProvisional() const;
+		/** @brief TEMP 5k6: running totals for the once-a-second readout: scans and their ms, uploads, builds started and
+		 * finished (finished resets at a load), and the queue now. */
+		struct Activity
+		{
+			uint32_t scans;
+			double scanMs;
+			int32_t uploads;
+			uint32_t started, finished;
+			std::size_t queued;
+		};
+		Activity GetActivity() const { return { meshes.GetScanCount(), meshes.GetScanMs(), uploadSerial, buildsStarted, timedBuilds.load(), GetQueued() }; }
 
 	private:
 		/** @brief What the worker needs for one tile: a copy of the inputs over it, so it never touches the game. */
@@ -292,6 +306,7 @@ namespace FluidFieldSim
 		int32_t landCell[2]{};
 		uint32_t landVersion = 0;
 		int32_t uploadSerial = 0;
+		uint32_t buildsStarted = 0;  // TEMP 5k6
 		std::array<float, SLOTS * SLOTS> slotYouth{};
 		std::array<float, 28> landYouth{};
 		bool anyYoung = false;

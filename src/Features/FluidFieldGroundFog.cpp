@@ -769,7 +769,25 @@ void FluidFieldGroundFog::Prepass()
 	const auto moversStart = std::chrono::steady_clock::now();
 	// Speeds from the frame's real time: the sim's step is capped, so under 30 fps it is shorter than the frame
 	airSources.Update(playerPos, CONTACT_RADIUS * UNITS_PER_METRE, cellSize * static_cast<float>(half), *globals::game::deltaTime, settings.Stir, SHOVE_SPEED * settings.Stir, std::min(settings.Movers, FluidFieldSim::FogSolver::MAX_MOVERS), ground.GetHeat());
-	moversMs += (std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - moversStart).count() - moversMs) * 0.05f;
+	const float moverMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - moversStart).count();
+	moversMs += (moverMs - moversMs) * 0.05f;
+	// TEMP 5k6: once a second while the fog runs, the main thread's ground and movers cost (mean, most) and what the ground did
+	{
+		const auto now = std::chrono::steady_clock::now();
+		const auto activity = ground.GetActivity();
+		second.frames++;
+		second.ground += ms;
+		second.groundMost = std::max(second.groundMost, ms);
+		second.movers += moverMs;
+		second.moversMost = std::max(second.moversMost, moverMs);
+		if (now - second.start >= std::chrono::seconds(1)) {
+			if (second.start != std::chrono::steady_clock::time_point{} && now - second.start < std::chrono::seconds(2))
+				logger::info("[Fluid Field] TEMP 5k6 second: {} frames; ground {:.3f} ms mean, {:.3f} most; movers {:.3f} mean, {:.3f} most; {} scans, {:.2f} ms; {} uploads; builds {} started, {} finished; {} queued",
+					second.frames, second.ground / second.frames, second.groundMost, second.movers / second.frames, second.moversMost, activity.scans >= second.from.scans ? activity.scans - second.from.scans : activity.scans, activity.scanMs - second.from.scanMs,
+					activity.uploads - second.from.uploads, activity.started - second.from.started, activity.finished >= second.from.finished ? activity.finished - second.from.finished : activity.finished, activity.queued);
+			second = { .start = now, .from = activity };
+		}
+	}
 	globals::profiler->EndPass();
 	const int32_t contactHalf = static_cast<int32_t>(FluidFieldSim::FogSolver::CONTACT_RESOLUTION / 2);
 	contactMin[0] = static_cast<int32_t>(std::floor(playerPos.x / FluidFieldSim::FogSolver::CONTACT_CELL)) - contactHalf;

@@ -243,6 +243,7 @@ namespace FluidFieldSim
 		// Look for new references every so often (and at once after a Clear)
 		if (framesToScan == 0 || framesToScan-- == 0) {
 			framesToScan = SCAN_INTERVAL;
+			const auto scanStart = std::chrono::steady_clock::now();  // TEMP 5k6
 			heat.clear();
 			tes->ForEachReferenceInRange(player, a_radius, [&](RE::TESObjectREFR* a_ref) {
 				if (a_ref && !a_ref->IsDisabled())
@@ -262,6 +263,7 @@ namespace FluidFieldSim
 					heat.empty() ? std::string() : std::format(", the first at ({:.0f}, {:.0f}, {:.0f}) clearing {:.0f}", heat[0].x, heat[0].y, heat[0].z, heat[0].radius));
 			}
 			scanCount++;
+			scanMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - scanStart).count();
 			scanCentre[0] = a_centreX;
 			scanCentre[1] = a_centreY;
 			scanRadius = a_radius;
@@ -901,6 +903,7 @@ namespace FluidFieldSim
 			meshes.Copy(min, max, job->chunks);
 			job->navmesh = navmesh;
 			fresh.push_back(std::move(job));
+			buildsStarted++;
 			slot.inFlight = true;
 			slot.dirty = false;
 			slot.dump = false;
