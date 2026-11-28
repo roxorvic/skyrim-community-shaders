@@ -944,6 +944,20 @@ int main(int argc, char** argv)
 		pass &= Check("22. Sparks under Flames at one reach", oldRatio > 1.0f && std::abs(newRatio / 0.74f - 1.0f) <= 0.1f, std::format("Sparks over Flames: 5l {:.2f}, 5n {:.2f} (0.74 wanted)", oldRatio, newRatio));
 		pass &= Check("22. Frostbite parts the fog", oldFrost == 0 && frost.second >= 0.4f * fire.second && frost.first <= 0.1f * fire.first,
 			std::format("cells under half: 5l {}, 5n {} (fire {}); destroyed {:.2f} of fire's", oldFrost, frost.second, fire.second, frost.first / fire.first));
+		// 5n2: a bolt (Chain Lightning's 491 u) seen for one step, and held BOLT_SECONDS fading, 1 s after it struck
+		const auto bolt = [&](float a_hold) {
+			Run run(gpu, solver, [&](float, float) { return std::pair{ 0.0f, std::uint32_t{ MAY_FORM } }; });
+			run.Step(Closed(), 1);
+			const auto before = run.Depth();
+			for (int i = 0; i < 30; i++) {
+				const float fade = 1.0f - i * DT / a_hold;
+				const Mover m{ .from = { centre - 245.0f, centre }, .to = { centre + 245.0f, centre }, .radius = 26.0f, .shove = streams[1].shove * fade, .velocity = { 0.0f, 0.0f }, .cut = streams[1].cut * fade, .bottom = -100.0f, .top = 100.0f, .pad = 0.0f };
+				run.Step(Closed(), 1, fade > 0.0f ? std::span(&m, 1) : std::span<const Mover>());
+			}
+			return Sum(before) - Sum(run.Depth());
+		};
+		const float once = bolt(DT), held = bolt(FluidFieldSim::BOLT_SECONDS);
+		pass &= Check("22. a bolt registers", held >= 1.5f * once, std::format("destroyed in 1 s: one step {:.0f}, held {:.0f}", once, held));
 	}
 
 	// 23. 5l3: hard rain on a flat at the test's rates for 20 s, at 30 and at 60 steps a second: the share of the dry layer it

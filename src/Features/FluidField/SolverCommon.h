@@ -72,6 +72,9 @@ namespace FluidFieldSim
 	/** @brief 5n1: a concentration stream's (Flames, Sparks, Frostbite) by its element: every one shoves as fire does (frost
 	 * too: it parts the fog more than it clears it); shock clears 0.74x fire's fog in 2 s, frost 0.05x (SolverTest 22). */
 	inline constexpr SpellResponse STREAM_RESPONSE[3] = { { 0.9f, 200.0f }, { 0.4f, 200.0f }, { 0.02f, 200.0f } };
+	/** @brief 5n2: a bolt's beam (fire and forget: Lightning Bolt) lives a few frames; AirSources holds it this long, fading,
+	 * so it clears as much at any frame rate (SolverTest 22: twice a frame's; longer adds little, steps-5n-plan). */
+	inline constexpr float BOLT_SECONDS = 0.3f;
 
 	/** @brief A fire the fog clears round (its heat dries the air): where, and how far round. */
 	struct HeatSource

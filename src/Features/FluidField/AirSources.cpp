@@ -272,6 +272,7 @@ namespace FluidFieldSim
 		shouts.clear();
 		projectiles.clear();
 		casts.clear();
+		bolts.clear();
 		history.clear();
 		bones.clear();
 		pushers.clear();
@@ -294,6 +295,7 @@ namespace FluidFieldSim
 			blasts.clear();
 			shouters.clear();
 			shouts.clear();
+			bolts.clear();
 		}
 
 		std::vector<RE::Actor*> candidates;
@@ -539,13 +541,13 @@ namespace FluidFieldSim
 						const RE::NiPoint3 bound = root->worldBound.center * 2.0f - position;
 						const float pitch = projectile->GetAngleX(), heading = projectile->GetAngleZ();
 						const RE::NiPoint3 aim{ std::sin(heading) * std::cos(pitch), std::cos(heading) * std::cos(pitch), -std::sin(pitch) };
-						// 5n1: a concentration stream reaches along its aim, its element's stream response; a bolt spans its 3D
+						// 5n1: a concentration stream reaches along its aim; a bolt spans its 3D. 5n2: both by their element's stream response
 						const bool concentration = launched.spell->GetCastingType() == RE::MagicSystem::CastingType::kConcentration;
 						RE::NiPoint3 reach = concentration ? position + aim * std::min(STREAM_REACH, range) : bound;
 						const float length = reach.GetDistance(position);
 						if (length > range)
 							reach = position + (reach - position) * (range / length);
-						const SpellResponse response = concentration ? STREAM_RESPONSE[element] : SPELL_RESPONSE[element];
+						const SpellResponse& response = STREAM_RESPONSE[element];
 						float r = STREAM_RADIUS;
 						if (concentration && element == FIRE) {
 							auto& [start, seen] = casts[launched.shooter.native_handle()];
@@ -562,7 +564,11 @@ namespace FluidFieldSim
 																																																																														  "flame",
 								static_cast<int>(element), static_cast<int>(launched.spell->GetCastingType()), root->worldBound.radius, boundLength, off, reach.GetDistance(position), range);
 						}
-						pushers.push_back({ .from = { position.x, position.y }, .to = { reach.x, reach.y }, .radius = r, .shove = response.shove * a_strength, .velocity = {}, .cut = response.cut, .bottom = std::min(position.z, reach.z) - r - PROJECTILE_WAKE, .top = std::max(position.z, reach.z) + r, .pad = Shed(clock * STILL_SHED, projectile->GetFormID()) });
+						const Mover stream{ .from = { position.x, position.y }, .to = { reach.x, reach.y }, .radius = r, .shove = response.shove * a_strength, .velocity = {}, .cut = response.cut, .bottom = std::min(position.z, reach.z) - r - PROJECTILE_WAKE, .top = std::max(position.z, reach.z) + r, .pad = Shed(clock * STILL_SHED, projectile->GetFormID()) };
+						if (concentration)
+							pushers.push_back(stream);
+						else
+							bolts[projectile->GetFormID()] = { stream, BOLT_SECONDS };
 						continue;
 					}
 					// Its motion since the last update: a landed one (an arrow stuck in the ground) no longer touches the fog
@@ -593,6 +599,14 @@ namespace FluidFieldSim
 				}
 			}
 		}
+		for (auto& [id, bolt] : bolts) {
+			const float fade = bolt.second / BOLT_SECONDS;
+			pushers.push_back(bolt.first);
+			pushers.back().shove *= fade;
+			pushers.back().cut *= fade;
+			bolt.second -= a_deltaTime;
+		}
+		std::erase_if(bolts, [](const auto& a_entry) { return a_entry.second.second <= 0.0f; });
 		// Explosions and shouts the hooks saw
 		std::vector<Blast> newBlasts;
 		{

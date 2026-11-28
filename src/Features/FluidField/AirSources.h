@@ -96,6 +96,8 @@ namespace FluidFieldSim
 		std::unordered_map<uint32_t, std::pair<RE::NiPoint3, uint32_t>> projectiles;
 		/** @brief 5n1: each caster's fire stream: when its cast began (clock) and the update it was last seen. */
 		std::unordered_map<uint32_t, std::pair<float, uint32_t>> casts;
+		/** @brief 5n2: bolts still clearing (by projectile form ID): the last seen beam and seconds left. */
+		std::unordered_map<uint32_t, std::pair<Mover, float>> bolts;
 		/** @brief Shouts still pushing: the shouter and seconds left. */
 		std::vector<std::pair<RE::ObjectRefHandle, float>> shouts;
 		/** @brief 5k2: each spell's element (AirSources.cpp Element), found once; each explosion form's, from the spell projectile
