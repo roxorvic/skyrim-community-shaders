@@ -88,6 +88,9 @@ namespace FluidFieldSim
 		constexpr float MAX_PROJECTILE_PUSH = 400.0f;
 		constexpr float ARROW_RADIUS = 6.0f;
 		constexpr float SPELL_RADIUS = 18.0f;
+		/** @brief 5l2: a beam's, cone's or flame's width (SolverTest 20's stream, where the elements' responses were set), and
+		 * how far it reaches at most: its projectile's range (a beam's 3D spans the bolt, which made Sparks the widest stream). */
+		constexpr float STREAM_RADIUS = 24.0f;
 		/** @brief A projectile slower than this has landed (an arrow stuck in the ground): it no longer moves the fog. */
 		constexpr float LANDED_SPEED = 50.0f;
 		/** @brief Faster than this between two updates is a jump (spawned, reused), not flight. */
@@ -576,8 +579,17 @@ namespace FluidFieldSim
 						// 5k2: only an elemental one stirs the fog
 						if (!root || root->worldBound.radius < 1.0f || element >= NO_ELEMENT)
 							continue;
-						const RE::NiPoint3 reach = root->worldBound.center * 2.0f - position;
-						const float r = std::max(root->worldBound.radius * 0.25f, SPELL_RADIUS);
+						RE::NiPoint3 reach = root->worldBound.center * 2.0f - position;
+						const auto* base = projectile->GetProjectileBase();
+						const float length = reach.GetDistance(position);
+						if (base && length > base->data.range)
+							reach = position + (reach - position) * (base->data.range / length);
+						const float r = STREAM_RADIUS;
+						// TEMP 5l2: once per spell, what its 3D gave before
+						if (streamsLogged.insert(launched.spell).second)
+							logger::info("[Fluid Field] TEMP 5l2 stream {:08X} {}: element {}, 3D radius {:.0f}, reach {:.0f} (range {:.0f})", launched.spell->GetFormID(), projectile->As<RE::BeamProjectile>() ? "beam" : projectile->As<RE::ConeProjectile>() ? "cone" :
+																																																																   "flame",
+								static_cast<int>(element), root->worldBound.radius, length, base ? base->data.range : -1.0f);
 						pushers.push_back({ .from = { position.x, position.y }, .to = { reach.x, reach.y }, .radius = r, .shove = SPELL_RESPONSE[element].shove * a_strength, .velocity = {}, .cut = SPELL_RESPONSE[element].cut, .bottom = std::min(position.z, reach.z) - r - PROJECTILE_WAKE, .top = std::max(position.z, reach.z) + r, .pad = Shed(clock * STILL_SHED, projectile->GetFormID()) });
 						continue;
 					}

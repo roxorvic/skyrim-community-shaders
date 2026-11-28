@@ -7,6 +7,7 @@
 #include <deque>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace FluidFieldSim
@@ -99,6 +100,7 @@ namespace FluidFieldSim
 		 * that carried it (forms live as long as the game's data). */
 		std::unordered_map<const RE::MagicItem*, uint8_t> elements;
 		std::unordered_map<const RE::TESForm*, uint8_t> blastElements;
+		std::unordered_set<const RE::MagicItem*> streamsLogged;  ///< TEMP 5l2
 		uint32_t updateCounter = 0;
 		float clock = 0.0f;  ///< 4z6: seconds updated, for the shedding of sources without a history
 	};

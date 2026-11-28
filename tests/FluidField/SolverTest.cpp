@@ -893,6 +893,29 @@ int main(int argc, char** argv)
 		pass &= Check("21. a rock's lee keeps its fog in the wind", leeShare <= 1.5f * openShare + 0.02f, std::format("thinner than half: lee {:.2f}, open {:.2f}", leeShare, openShare));
 	}
 
+	// 22. 5l2: Sparks cleared more than Flames: the old stream width was a quarter of its 3D's radius, and a beam's 3D spans
+	//     the bolt (Sparks' range 1,024 u: r ~128 over ~900 u) where a flame's is a puff (r 18 over ~300 u) [estimate: the TEMP
+	//     5l2 line shows the real ones]; with every stream SolverTest 20's (r 24, 300 u), shock clears half of what fire does
+	{
+		const auto destroyed = [&](float a_cut, float a_shove, float a_radius, float a_length) {
+			Run run(gpu, solver, [&](float, float) { return std::pair{ 0.0f, std::uint32_t{ MAY_FORM } }; });
+			run.Step(Closed(), 1);
+			const float before = Sum(run.Depth());
+			const Mover m{ .from = { centre - 0.5f * a_length, centre }, .to = { centre + 0.5f * a_length, centre }, .radius = a_radius, .shove = a_shove, .velocity = { 0.0f, 0.0f }, .cut = a_cut, .bottom = -100.0f, .top = 100.0f, .pad = 0.0f };
+			for (int i = 0; i < 60; i++)
+				run.Step(Closed(), 1, std::span(&m, 1));
+			return before - Sum(run.Depth());
+		};
+		const auto& fire = FluidFieldSim::SPELL_RESPONSE[0];
+		const auto& shock = FluidFieldSim::SPELL_RESPONSE[1];
+		const float oldRatio = destroyed(shock.cut, shock.shove, 128.0f, 900.0f) / destroyed(fire.cut, fire.shove, 18.0f, 300.0f);
+		const float newRatio = destroyed(shock.cut, shock.shove, 24.0f, 300.0f) / destroyed(fire.cut, fire.shove, 24.0f, 300.0f);
+		const auto& frost = FluidFieldSim::SPELL_RESPONSE[2];
+		const float frostRatio = destroyed(frost.cut, frost.shove, 24.0f, 300.0f) / destroyed(fire.cut, fire.shove, 24.0f, 300.0f);
+		pass &= Check("22. streams by element at 24 u", std::abs(newRatio / 0.5f - 1.0f) <= 0.1f && std::abs(frostRatio * 3.0f - 1.0f) <= 0.1f, std::format("fire 1, shock {:.2f}, frost {:.2f} (1, 0.5, 0.33 wanted)", newRatio, frostRatio));
+		pass &= Check("22. a beam clears less than a flame", oldRatio > 1.0f && newRatio < 0.6f, std::format("Sparks over Flames: old widths {:.2f}, one width {:.2f}", oldRatio, newRatio));
+	}
+
 	std::printf("%s\n", pass ? "All cases passed" : "Some cases FAILED");
 	return pass ? 0 : 1;
 }
