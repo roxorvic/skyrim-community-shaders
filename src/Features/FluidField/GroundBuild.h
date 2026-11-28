@@ -67,6 +67,10 @@ namespace FluidFieldSim::GroundBuild
 
 	/** @brief Rasterizes one tile: TILE_TEXELS² texels of top height, flags, lower height, flags + gap (GroundTiles). */
 	void Build(const Input& a_input, std::vector<float>& o_texels);
+	/** @brief 5k5: a job with no surface at all (no triangle, no landscape: an interior's empty tile) builds to every texel no
+	 * ground, whatever its navmesh (nothing for it to grow from): Empty fills that without the walk. */
+	bool IsEmpty(const Input& a_input);
+	void Empty(std::vector<float>& o_texels);
 	/** @brief A job as a file (TEMP dumps, the offline harness). */
 	bool Save(const std::filesystem::path& a_path, const Input& a_input);
 	bool Load(const std::filesystem::path& a_path, Input& o_input);

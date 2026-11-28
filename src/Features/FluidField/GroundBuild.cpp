@@ -648,6 +648,24 @@ namespace FluidFieldSim::GroundBuild
 		}
 	}
 
+	bool IsEmpty(const Input& a_input)
+	{
+		if (!a_input.triangles.empty())
+			return false;
+		for (std::size_t i = 0; i < a_input.land.size(); i += 2)
+			if (a_input.land[i] > NO_GROUND)
+				return false;
+		return true;
+	}
+
+	void Empty(std::vector<float>& o_texels)
+	{
+		for (std::size_t i = 0; i + 3 < o_texels.size(); i += 4) {
+			o_texels[i] = o_texels[i + 2] = NO_GROUND;
+			o_texels[i + 1] = o_texels[i + 3] = 0.0f;
+		}
+	}
+
 	bool Save(const std::filesystem::path& a_path, const Input& a_input)
 	{
 		std::ofstream file(a_path, std::ios::binary | std::ios::trunc);

@@ -328,13 +328,16 @@ namespace FluidFieldSim
 		};
 		std::deque<Provisional> provisional;  ///< At most PROVISIONAL_KEPT, oldest first
 		std::jthread trimmer;                 ///< 5g: TrimCache, once a session
-		/** @brief TEMP 5g8: seconds since enteredAt of each load milestone (-1 not yet), and the workers' counts. */
+		/** @brief TEMP 5g8: seconds since enteredAt of each load milestone (-1 not yet), and the workers' counts. 5k5: counted only
+		 * while Update runs (a gap over RUN_GAP seconds is the game's, not ours); reused (5i7) and empty (5k5) builds. */
 		struct LoadTiming
 		{
 			double under = -1.0, reach = -1.0, firstFinal = -1.0, reachFinal = -1.0, statics = -1.0;
 			bool logged = false;
+			double running = 0.0;
+			std::chrono::steady_clock::time_point last{};
 		} timing;
-		std::atomic<uint32_t> timedBuilds{ 0 }, timedCacheHits{ 0 };
+		std::atomic<uint32_t> timedBuilds{ 0 }, timedCacheHits{ 0 }, timedReused{ 0 }, timedEmpty{ 0 };
 		std::atomic<uint64_t> timedBuildMicros{ 0 };
 	};
 }

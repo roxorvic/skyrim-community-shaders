@@ -71,6 +71,8 @@ namespace FluidFieldSim
 		constexpr float SCAN_RADIUS = (GroundTiles::SLOTS / 2 + 1) * GroundTiles::TILE_UNITS * 1.5f;
 		/** @brief A reference waiting this long for its 3D is dropped (disabled, never loads). */
 		constexpr double PENDING_SECONDS = 10.0;
+		/** @brief TEMP 5k5: a gap between updates longer than this is the game stalled, not our load (seconds). */
+		constexpr double RUN_GAP = 0.25;
 		/** @brief 5j: a land map texel's flags plus these times its receptivity and its snow's share in 255ths (LandMap.hlsli
 		 * LAND_RECEPTIVE, LAND_SNOW); under 2^24, exact in its float. */
 		constexpr float LAND_RECEPTIVE = 16.0f, LAND_SNOW = 4096.0f;
@@ -483,7 +485,7 @@ namespace FluidFieldSim
 		navmeshRead = false;
 		enteredAt = std::chrono::steady_clock::now();
 		timing = {};
-		timedBuilds = timedCacheHits = 0;
+		timedBuilds = timedCacheHits = timedReused = timedEmpty = 0;
 		timedBuildMicros = 0;
 		std::scoped_lock lock(mutex);
 		jobs.clear();
@@ -819,7 +821,11 @@ namespace FluidFieldSim
 
 		// TEMP 5g8: when the ground round the player arrived after this load
 		if (!timing.logged) {
-			const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - enteredAt).count();
+			// 5k5: only the seconds this ran (cold loads stalled the game for 26-34 s after their first frames: test-5i-analysis 1)
+			const auto now = std::chrono::steady_clock::now();
+			timing.running += timing.last == std::chrono::steady_clock::time_point{} ? 0.0 : std::min(std::chrono::duration<double>(now - timing.last).count(), RUN_GAP);
+			timing.last = now;
+			const double seconds = timing.running;
 			const int32_t px = static_cast<int32_t>(std::floor(a_playerX / TILE_UNITS)), py = static_cast<int32_t>(std::floor(a_playerY / TILE_UNITS));
 			int built = 0, final = 0;
 			for (int32_t y = py - 3; y <= py + 3; y++)
@@ -841,8 +847,8 @@ namespace FluidFieldSim
 			if (timing.reachFinal >= 0.0 || seconds >= 60.0) {
 				timing.logged = true;
 				const uint32_t builds = timedBuilds;
-				logger::info("[Fluid Field] TEMP 5g load: under the player {:.2f} s, sim reach {:.2f} s, first settled {:.2f} s, reach settled {:.2f} s, statics read {:.2f} s ({} references), {} builds at {:.0f} ms, {} cache hits",
-					timing.under, timing.reach, timing.firstFinal, timing.reachFinal, timing.statics, meshes.GetReferencesRead(), builds, builds ? static_cast<double>(timedBuildMicros) / 1000.0 / builds : 0.0, timedCacheHits.load());
+				logger::info("[Fluid Field] TEMP 5g load (5k5: seconds running, {:.1f} s since the load): under the player {:.2f} s, sim reach {:.2f} s, first settled {:.2f} s, reach settled {:.2f} s, statics read {:.2f} s ({} references), {} builds at {:.0f} ms ({} reused, {} empty), {} cache hits",
+					std::chrono::duration<double>(now - enteredAt).count(), timing.under, timing.reach, timing.firstFinal, timing.reachFinal, timing.statics, meshes.GetReferencesRead(), builds, builds ? static_cast<double>(timedBuildMicros) / 1000.0 / builds : 0.0, timedReused.load(), timedEmpty.load(), timedCacheHits.load());
 			}
 		}
 
@@ -958,9 +964,10 @@ namespace FluidFieldSim
 				Build(*job, result.texels, job->dump ? std::filesystem::path(path).replace_extension(".job") : std::filesystem::path(), jobGeneration);
 				timedBuildMicros += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - buildStart).count());
 				timedBuilds++;
-				// A tile with no ground at all is never cached (an interior read before its room loaded)
+				// A tile with no ground at all is cached only settled indoors (5k5: an interior's empty tiles, rebuilt every entry
+				// before); read before its room loaded it is not settled
 				const bool anyGround = std::ranges::any_of(std::views::iota(std::size_t{ 0 }, result.texels.size() / 4), [&](std::size_t i) { return result.texels[i * 4] > NO_GROUND; });
-				if (job->settled && anyGround) {
+				if (job->settled && (anyGround || job->interior)) {
 					std::error_code error;
 					std::filesystem::create_directories(path.parent_path(), error);
 					const auto temporary = std::filesystem::path(path).concat(std::format(".{}.tmp", a_index));
@@ -1044,10 +1051,16 @@ namespace FluidFieldSim
 			}
 		}
 		if (reused) {
+			timedReused++;
 			GroundBuild::Settle(o_texels);
 			return;
 		}
-		GroundBuild::Build(input, o_texels);
+		// 5k5: an empty job skips the walk (same texels)
+		if (GroundBuild::IsEmpty(input)) {
+			timedEmpty++;
+			GroundBuild::Empty(o_texels);
+		} else
+			GroundBuild::Build(input, o_texels);
 		if (!a_job.settled) {
 			std::scoped_lock lock(mutex);
 			std::erase_if(provisional, [&](const Provisional& a_entry) { return a_entry.key == Key(a_job.x, a_job.y); });

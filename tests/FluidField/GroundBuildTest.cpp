@@ -345,6 +345,22 @@ namespace
 			pass &= Check(base ? "10. a stair on a base under its planks keeps its ramp" : "10. an open stair holds no fog (the pit floor under it)", base ? cleared == 0 : cleared == treads,
 				std::format("{} of {} tread texels show the floor under the stair", cleared, treads));
 		}
+		// 11. 5k5: an empty job (no triangle, no landscape; a navmesh over part of it) is IsEmpty, and Empty gives Build's bytes,
+		// settled or provisional; a job with one triangle is not empty
+		Input empty{ .x = 0, .y = 0, .settled = true, .interior = true };
+		empty.land.assign(static_cast<std::size_t>(JOB_TEXELS) * JOB_TEXELS * 2, NO_GROUND);
+		Square(empty.navmesh, 128.0f, 128.0f, 512.0f, 512.0f, 2.0f, Kind::Ground);
+		std::vector<float> fast(texels.size());
+		Empty(fast);
+		bool same = IsEmpty(empty);
+		for (const bool settled : { true, false }) {
+			empty.settled = settled;
+			Build(empty, texels);
+			same = same && std::memcmp(fast.data(), texels.data(), texels.size() * sizeof(float)) == 0;
+		}
+		Input one = empty;
+		Square(one.triangles, 2000.0f, 2000.0f, 2008.0f, 2008.0f, 0.0f, Kind::Ground);
+		pass &= Check("11. an empty job's fast path equals its build", same && !IsEmpty(one), same ? "same bytes, settled and provisional" : "DIFFER");
 		std::printf("%s\n", pass ? "All cases passed" : "Some cases FAILED");
 		return pass ? 0 : 1;
 	}
