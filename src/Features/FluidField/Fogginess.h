@@ -25,9 +25,10 @@ namespace FluidFieldSim::Fogginess
 	/** @brief How much of its fog hard rain (Wetness Effects' 0 to 1) takes; EHF's density ratio's weight (1: as it says). */
 	// 5l9 (Victor, 2026-11-28: less): halved; with the dents (5l3) hard rain then leaves ~0.4 of the dry layer, not ~0.27
 	constexpr float RAIN_THIN = 0.25f, EHF_WEIGHT = 0.5f;
-	/** @brief The hour: the fog through the night, hours after the sunrise's peak it is thickest and it is gone, and a fog
-	 * weather's thinning at midday. */
-	constexpr float NIGHT = 0.5f, DAWN_AFTER = 0.5f, CLEAR_AFTER = 3.5f, FOG_NOON = 0.2f;
+	/** @brief The hour: the fog through the night; 5n6: hours after the night's end it is thickest (6:00 in vanilla's
+	 * climate; after the sunrise colours' peak it was 8:00), hours it rises over before that, hours after its peak it is
+	 * gone; a fog weather's thinning at midday. */
+	constexpr float NIGHT = 0.5f, DAWN_AFTER = 1.0f, RISE = 3.0f, CLEAR_AFTER = 3.5f, FOG_NOON = 0.2f;
 	/** @brief The season's at mid-winter (mid Morning Star), mid-spring, mid-summer and mid-autumn, linear between. */
 	constexpr std::array<float, 4> SEASON = { 1.0f, 0.75f, 0.55f, 0.9f };
 	/** @brief The most wind thins it, and the wind (0 to 1) from which it thins to where it thins most. */
@@ -57,15 +58,16 @@ namespace FluidFieldSim::Fogginess
 		return std::clamp(score * std::lerp(1.0f, std::clamp(a_ehfRatio, 0.25f, 4.0f), EHF_WEIGHT), 0.0f, 1.0f);
 	}
 
-	/** @brief The hour's fog: NIGHT through the night, rising to 1 at a_dawn (just after the sunrise's peak), gone from
-	 * CLEAR_AFTER hours after it until a_dayEnd (the sunset's start), back to NIGHT by a_nightStart. Hours 0 to 24. */
-	inline float Hour(float a_hour, float a_nightEnd, float a_dawn, float a_dayEnd, float a_nightStart)
+	/** @brief The hour's fog: NIGHT through the night, rising over RISE hours to 1 at DAWN_AFTER past a_nightEnd (the climate's
+	 * night end, Util::Climate::DayHours), gone from CLEAR_AFTER hours after that until a_dayEnd (the sunset's start), back
+	 * to NIGHT by a_nightStart. Hours 0 to 24. */
+	inline float Hour(float a_hour, float a_nightEnd, float a_dayEnd, float a_nightStart)
 	{
-		const float clear = a_dawn + CLEAR_AFTER;
-		if (a_hour >= a_nightEnd && a_hour < a_dawn)
-			return std::lerp(NIGHT, 1.0f, Smooth(a_nightEnd, a_dawn, a_hour));
-		if (a_hour >= a_dawn && a_hour < clear)
-			return 1.0f - Smooth(a_dawn, clear, a_hour);
+		const float dawn = a_nightEnd + DAWN_AFTER, rise = dawn - RISE, clear = dawn + CLEAR_AFTER;
+		if (a_hour >= rise && a_hour < dawn)
+			return std::lerp(NIGHT, 1.0f, Smooth(rise, dawn, a_hour));
+		if (a_hour >= dawn && a_hour < clear)
+			return 1.0f - Smooth(dawn, clear, a_hour);
 		if (a_hour >= clear && a_hour < a_dayEnd)
 			return 0.0f;
 		if (a_hour >= a_dayEnd && a_hour < a_nightStart)

@@ -716,14 +716,18 @@ int main(int argc, char** argv)
 
 	// 15. 5j: the fogginess (Fogginess.h, CPU): none at a clear midday, exactly; thickest just after dawn, half through the night;
 	//     a fog weather thinned only a little at midday; winter most, then autumn, spring, summer; vanilla's fog weather
-	//     foggy, its clear and rain weathers not (fog distance, max, wind from Skyrim.esm)
+	//     foggy, its clear and rain weathers not (fog distance, max, wind from Skyrim.esm). 5n6: in vanilla's climate
+	//     (SkyrimClimate: sunrise 5:30-10:00, sunset 16:00-20:30, so DayHours' night end 5:00, night start 21:00) the fog
+	//     rises from 3:00 to its peak at 6:00 and is gone by 9:30 (it peaked at 8:00, the sunrise colours' peak + 0.5)
 	{
 		namespace F = FluidFieldSim::Fogginess;
-		const auto hour = [](float a_hour) { return F::Hour(a_hour, 5.0f, 6.5f, 17.0f, 20.0f); };
+		const auto hour = [](float a_hour) { return F::Hour(a_hour, 5.0f, 16.0f, 21.0f); };
 		const float clearNoon = F::Combine(hour(12.0f), 0.0f, F::Season(0.5f), F::WindThin(0.1f));
 		const float foggyNoon = F::Combine(hour(12.0f), 1.0f, 1.0f, 0.0f);
-		pass &= Check("15. fogginess by the hour", clearNoon == 0.0f && hour(6.5f) == 1.0f && hour(2.0f) == F::NIGHT && hour(23.0f) == F::NIGHT && std::abs(foggyNoon - 0.8f) < 1e-6f,
-			std::format("clear noon {}, dawn {:.2f}, 02:00 {:.2f}, foggy noon {:.3f}", clearNoon, hour(6.5f), hour(2.0f), foggyNoon));
+		pass &= Check("15. fogginess by the hour", clearNoon == 0.0f && hour(6.0f) == 1.0f && hour(2.0f) == F::NIGHT && hour(23.0f) == F::NIGHT && std::abs(foggyNoon - 0.8f) < 1e-6f,
+			std::format("clear noon {}, dawn {:.2f}, 02:00 {:.2f}, foggy noon {:.3f}", clearNoon, hour(6.0f), hour(2.0f), foggyNoon));
+		pass &= Check("15. the morning in vanilla's climate", hour(3.0f) == F::NIGHT && hour(5.0f) > hour(4.0f) && std::abs(hour(8.0f) - 0.39f) < 0.01f && hour(9.5f) == 0.0f,
+			std::format("03:00 {:.2f}, 04:00 {:.2f}, 05:00 {:.2f}, 06:00 {:.2f}, 07:00 {:.2f}, 08:00 {:.2f}, 09:00 {:.2f}, 09:30 {:.2f}", hour(3.0f), hour(4.0f), hour(5.0f), hour(6.0f), hour(7.0f), hour(8.0f), hour(9.0f), hour(9.5f)));
 		pass &= Check("15. winter, autumn, spring, summer", F::Season(0.5f) > F::Season(9.5f) && F::Season(9.5f) > F::Season(3.5f) && F::Season(3.5f) > F::Season(6.5f),
 			std::format("{:.2f} {:.2f} {:.2f} {:.2f}", F::Season(0.5f), F::Season(9.5f), F::Season(3.5f), F::Season(6.5f)));
 		const float fog = F::Weather(F::WeatherKind(2, 0.95f), 13.0f / 255.0f, 25000.0f, 0.0f, 1.0f);

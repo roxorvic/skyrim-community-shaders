@@ -587,7 +587,7 @@ void FluidFieldGroundFog::UpdateFogginess(float a_deltaTime)
 		const float weatherKind = sky->lastWeather ? std::lerp(kind(sky->lastWeather), kind(sky->currentWeather), pct) : kind(sky->currentWeather);
 		weather = F::Weather(weatherKind, sky->windSpeed, sky->fogFar, rain, ehf);
 		const auto day = sky->currentClimate ? Util::Climate::GetDayHours(*sky->currentClimate) : Util::Climate::DayHours{ 5.0f, 6.0f, 7.0f, 17.0f, 18.5f, 20.0f };
-		const float hour = F::Hour(calendar->GetHour(), day.nightEnd, day.sunrisePeak + F::DAWN_AFTER, day.dayEnd, day.nightStart);
+		const float hour = F::Hour(calendar->GetHour(), day.nightEnd, day.dayEnd, day.nightStart);
 		// 5l13: the sun's day (full from the sunrise's end to the sunset's start) times how sunny the weather is
 		const auto sunny = [](const RE::TESWeather* a_weather) {
 			using Flag = RE::TESWeather::WeatherDataFlag;
