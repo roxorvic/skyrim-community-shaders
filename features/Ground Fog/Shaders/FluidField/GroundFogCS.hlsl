@@ -695,9 +695,11 @@ float4 CellFog(float3 position, out bool o_inside, out float o_ground, out float
 	return column / total;
 }
 
-/** Within this of the camera, world units (15 m), rain drops dent the fog (4f): this share of the ripples' drops, each
- * this many times a ripple's size (at their size, every drop, the dents were too many and too faint). */
-static const float RAIN_REACH = 1050.0;
+/** Within this of the camera, world units (5n5: 30 m, fading out from RAIN_FADE of it; at 15 m, cut off, it showed a seam),
+ * rain drops dent the fog (4f): this share of the ripples' drops, each this many times a ripple's size (at their size,
+ * every drop, the dents were too many and too faint). */
+static const float RAIN_REACH = 2100.0;
+static const float RAIN_FADE = 0.75;
 static const float RAIN_SHARE = 0.4;
 /** A hole's size against a ripple's (its spread, from small to large), and how long it lasts, seconds (Wetness Effects'
  * ripples last 0.5 s: holes that short closed too fast). Fog's own, not Wetness Effects' settings. */
@@ -712,7 +714,8 @@ static const float RAIN_HOLE_LIFE = 1.2;
 float RainHoles(float3 position, float ground)
 {
 	const float rain = SharedData::wetnessEffectsSettings.Raining;
-	if (rain <= 0.0 || !SharedData::wetnessEffectsSettings.EnableRipples || distance(position, FrameBuffer::CameraPosAdjust.xyz) > RAIN_REACH)
+	const float away = distance(position, FrameBuffer::CameraPosAdjust.xyz);
+	if (rain <= 0.0 || !SharedData::wetnessEffectsSettings.EnableRipples || away > RAIN_REACH)
 		return 1.0;
 	static const float UINT_TO_FLOAT = 1.0 / 4294967295.0;
 	float2 gridUV = position.xy * SharedData::wetnessEffectsSettings.RaindropGridSizeRcp;
@@ -746,7 +749,7 @@ float RainHoles(float3 position, float ground)
 			}
 		}
 	}
-	return lerp(1.0, left, saturate(rain * 2.0));
+	return lerp(1.0, left, saturate(rain * 2.0) * (1.0 - smoothstep(RAIN_FADE * RAIN_REACH, RAIN_REACH, away)));
 }
 
 /** Fog extinction per world unit at a position, the depth of fog over it (its self-shadow), how high in the layer it lies
