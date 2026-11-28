@@ -169,6 +169,8 @@ namespace FluidFieldSim
 		c.windY = layer.wind[1];
 		c.windPhase = layer.windPhase;
 		c.storminess = layer.storminess;
+		c.fogginess = layer.fogginess;
+		c.weatherFog = layer.weatherFog;
 		c.drift = layer.drift;
 		c.time = layer.time;
 		c.rain = layer.rain;

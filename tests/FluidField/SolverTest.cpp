@@ -706,6 +706,52 @@ int main(int argc, char** argv)
 		pass &= Check("15. fog weathers foggy, others not", fog > 0.9f && clear == 0.0f && rain < 0.15f, std::format("SkyrimFog {:.2f}, SkyrimClear {:.2f}, SkyrimOvercastRain {:.2f}", fog, clear, rain));
 	}
 
+	// 16. 5j: the fogginess on a flat at the game's rates: seeded with what the live sim settles to (no pop), held there; at 0
+	//     (a clear midday) none is left anywhere within 4 s
+	{
+		FogLayerParams layer;
+		layer.drift = 0.0f;
+		layer.fogginess = 0.8f;  // a fog weather's midday: 0.9 of Ground Thickness on the least receptive ground
+		Run run(gpu, solver, [&](float, float) { return std::pair{ 0.0f, std::uint32_t{ MAY_FORM } }; });
+		run.Step(layer, 1);
+		const float seeded = run.Depth()[At(N / 2, N / 2)];
+		run.Step(layer, 300);
+		const float held = run.Depth()[At(N / 2, N / 2)];
+		layer.fogginess = 0.0f;
+		run.Step(layer, 120);
+		const auto cleared = run.Depth();
+		const float most = *std::ranges::max_element(cleared);
+		pass &= Check("16. seeded as it settles, and held", std::abs(seeded - 18.0f) < 1e-3f && std::abs(held - seeded) < 0.05f, std::format("seeded {:.3f}, after 10 s {:.3f} (expected 18)", seeded, held));
+		pass &= Check("16. none at fogginess 0", most < 0.01f, std::format("most left {:.5f}", most));
+	}
+
+	// 17. 5j: a hollow 40 deep in a flat: as the fogginess rises from 0 it fills before the flat; as it falls it clears last
+	{
+		FogLayerParams layer;
+		layer.drift = 0.0f;
+		layer.fogginess = 0.0f;
+		Run run(gpu, solver, [&](float x, float y) {
+			const float r = std::sqrt((x - centre) * (x - centre) + (y - centre) * (y - centre));
+			return std::pair{ r < 160.0f ? -20.0f * (1.0f + std::cos(r / 160.0f * 3.14159265f)) : 0.0f, std::uint32_t{ MAY_FORM } };
+		});
+		run.Step(layer, 1);
+		int hollowIn = -1, flatIn = -1, hollowOut = -1, flatOut = -1;
+		for (int i = 0; i < 1200; i++) {
+			layer.fogginess = i < 600 ? i / 600.0f : 1.0f - (i - 600) / 600.0f;
+			run.Step(layer, 1);
+			const auto depth = run.Depth();
+			const float hollow = depth[At(N / 2, N / 2)], flat = depth[At(4, 4)];
+			if (i < 600) {
+				hollowIn = hollowIn < 0 && hollow > 1.0f ? i : hollowIn;
+				flatIn = flatIn < 0 && flat > 1.0f ? i : flatIn;
+			} else {
+				hollowOut = hollow > 1.0f ? i : hollowOut;
+				flatOut = flat > 1.0f ? i : flatOut;
+			}
+		}
+		pass &= Check("17. a hollow fills first, clears last", hollowIn >= 0 && flatIn > hollowIn && hollowOut > flatOut, std::format("over 1 u at step {} (hollow) and {} (flat); last over it {} and {}", hollowIn, flatIn, hollowOut, flatOut));
+	}
+
 	std::printf("%s\n", pass ? "All cases passed" : "Some cases FAILED");
 	return pass ? 0 : 1;
 }

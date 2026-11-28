@@ -56,7 +56,10 @@ cbuffer GroundFogCB : register(b0)
 	float4 SlotYouth[64];  // 5g: per resident slot, how new its tile is (GroundYouth.hlsli)
 	float4 LandYouth[7];   // 5g: per land map cell, 5 x 5 round LandCell row by row (25 used)
 	uint AnyYoung;         // 5g: any youth between 0 and 1
+	float Fogginess;       // 5j: how foggy it is, 0 none to 1 (FogShare.hlsli)
+	float WeatherFog;      // 5j: the weather's own share of it
 };
+#include "FluidField/FogShare.hlsli"
 
 // 4z4: in the composite t19 and t22 hold Exponential Height Fog's volumes (the haze); the cells' textures go unused there
 #if defined(COMPOSITE)
@@ -404,7 +407,7 @@ float4 FogColumn(float2 xy, float ground, float forming, out float2 o_light, out
 	const float2 c = xy / CellSize - 0.5;
 	const float2 logical = c - float2(GridMin);
 	const float fromEdge = min(min(logical.x, logical.y), min(float(Resolution) - 1.0 - logical.x, float(Resolution) - 1.0 - logical.y));
-	const float settled = FarDepth * forming * Banks(xy) * (AnyYoung != 0 ? Grown(xy) : 1.0);  // 5g: grown out of new ground
+	const float settled = FarDepth * forming * FogShare(R_BASE) * Banks(xy) * (AnyYoung != 0 ? Grown(xy) : 1.0);  // 5g: grown out of new ground
 	const float2 farLight = LightFar.SampleLevel(WrapSampler, xy / (TOP_TEXEL * TOP_TEXELS), 0);
 	o_light = farLight;
 	o_local = 0.0;
@@ -741,7 +744,7 @@ float FogAt(float3 position, out float shading, out float upInLayer, out float2 
 	if (!inside) {
 		float forming = 0.0;
 		ground = Ground(position, forming, carries, ceiling);
-		settled = FarDepth * forming * (AnyYoung != 0 ? Grown(position.xy) : 1.0);
+		settled = FarDepth * forming * FogShare(R_BASE) * (AnyYoung != 0 ? Grown(position.xy) : 1.0);
 		const float height = position.z - ground - groundError * exp(-distance(position.xy, rayEndPoint.xy) / GROUND_FIX_REACH);
 		if (ground <= NO_GROUND || height < 0.0 || height > MaxDepth * FLUFF_REACH)
 			return 0.0;
@@ -924,7 +927,7 @@ float4 DistantFog(float depth, float3 direction, float surfaceDistance, float3 l
 	// Landscape where the scene's depth is the landscape's own: trees and rocks stand in front, water lies over its bed
 	const float tolerance = max(16.0, distance * 0.005);
 	const float onGround = (1.0 - smoothstep(tolerance, 2.0 * tolerance, abs(distance - landscapeDistance))) * landscapeFlat;
-	const float thickness = FarDepth * Banks(surface.xy);
+	const float thickness = FarDepth * FogShare(R_BASE) * Banks(surface.xy);
 	const float path = min(thickness / max(abs(direction.z), 0.02), LOD_PATH * thickness);
 	const float transmittance = exp(-LOD_DENSITY * Density * path * weight * onGround);
 	return float4((1.0 - transmittance) * light, transmittance);
@@ -1440,7 +1443,7 @@ float CellLightPacked(uint3 texel, int2 cell, float3 lightPoint, float floorHeig
 		const float4 column = Column[texel];
 		const float2 drawFloor = DrawFloor[texel];
 		const bool open = bed.z != 2.0 && drawFloor.x > NO_FLOOR;
-		const float settled = bed.z == 0.0 ? FarDepth * bed.y * grown : 0.0;
+		const float settled = bed.z == 0.0 ? FarDepth * Forming(bed) * FogShare(bed.y) * grown : 0.0;  // 5j: as the sim settles it
 		// A top-level cell under a rock or log (the sim keeps fog out of it whole; floorless where wholly covered): filled
 		// from the ground cells round it, radially weighted, so the march's 2 x 2 blend never steps at a log's foot (its
 		// edge traced the cell grid); the log's own surface draws the edge. 5a1: only from the neighbours within a level of the
@@ -1474,7 +1477,7 @@ float CellLightPacked(uint3 texel, int2 cell, float3 lightPoint, float floorHeig
 					const float w = kx != 0 && ky != 0 ? 0.5 : 1.0;
 					const float4 otherColumn = Column[other];
 					fill += otherColumn * w;
-					fillB += float4(otherFloor.y, FarDepth * otherBed.y * grown, 0.0, 0.0) * w;
+					fillB += float4(otherFloor.y, FarDepth * Forming(otherBed) * FogShare(otherBed.y) * grown, 0.0, 0.0) * w;
 					floorFill += otherFloor.x * w;
 					weights += w;
 				}

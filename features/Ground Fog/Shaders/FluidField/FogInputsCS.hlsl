@@ -1,5 +1,6 @@
 // Ground fog v3 (D194), pass 1, per level: cells new to the grid (a scroll, a reset) start from the settled field; fog
-// forms toward Ground Thickness where it may (less on slopes), evaporates over Pool Depth;
+// forms toward Ground Thickness where it may (less on slopes), evaporates over Pool Depth, 5j: both times the share the
+// place holds at this fogginess (FogShare.hlsli);
 // movers and the ambient drift push it (as flux; the wind pushes in FogFluxCS) and movers cut it; rain strikes the top level, denting it here and
 // there (the flow fills the dents back in); vorticity confinement keeps swirls alive.
 
@@ -21,13 +22,15 @@ static const float CUT_RATE = 45.0;
 /** A slope's share of the fog forming on flats. */
 static const float SLOPE_SOURCE = 0.35;
 
-/** Settled depth: Ground Thickness where fog may form, deeper in hollows (ground lower than round it), up to Pool Depth. */
+/** Settled depth: Ground Thickness where fog may form, deeper in hollows (ground lower than round it), up to Pool Depth;
+ * 5j: times the shares the place holds (FogShares), as the live source and evaporation settle it. */
 float Settled(int2 cell, uint level, float4 bed)
 {
+	const float2 share = FogShares(bed);
 	if (bed.z != KIND_GROUND || bed.y <= 0.0)
 		return 0.0;
 	if (level == 1)
-		return GroundThickness * bed.y;
+		return GroundThickness * Forming(bed) * share.x;
 	// The ground round it, on two rings, inside the grid
 	static const float RINGS[2] = { 64.0, 192.0 };
 	float sum = 0.0, count = 0.0;
@@ -46,7 +49,7 @@ float Settled(int2 cell, uint level, float4 bed)
 		}
 	}
 	const float hollow = count > 0.0 ? max(sum / count - bed.x, 0.0) : 0.0;
-	return min(PoolDepth, GroundThickness * bed.y + hollow * HollowGain);
+	return min(PoolDepth * share.y, (GroundThickness * Forming(bed) + hollow * HollowGain) * share.x);
 }
 
 /** Whether rain reaches a point: the precipitation occlusion map sees it from above (as Skylighting reads it). */
@@ -131,11 +134,14 @@ float Curl(int2 cell, uint level)
 		TileYouth(int2(floor((float2(cell) + 0.5) * CellSize / (TILE_TEXEL * 128.0))), seedYouth);
 	if (seedYouth > 0.0 && seedYouth <= 1.0)
 		depth = max(depth, Settled(cell, level, bed));
-	// Over water fog forms none and is not drawn (for now), but it is no sink: shores do not drain into lakes and vanish
+	// 5j: toward the share of Ground Thickness the place holds at this fogginess, over its share of Pool Depth evaporating: as
+	// the fogginess falls the fog leaves, the most receptive places last. Over water fog forms none and is not drawn (for
+	// now), but it is no sink: shores do not drain into lakes and vanish
 	{
+		const float2 share = FogShares(bed);
 		if (bed.z == KIND_GROUND)
-			depth += max(GroundThickness - depth, 0.0) * saturate(SourceRate * bed.y * Flatness(cell, level, bed.x) * DeltaTime);
-		depth -= max(depth - PoolDepth, 0.0) * saturate(EvaporateRate * DeltaTime);
+			depth += max(GroundThickness * share.x - depth, 0.0) * saturate(SourceRate * Forming(bed) * Flatness(cell, level, bed.x) * DeltaTime);
+		depth -= max(depth - PoolDepth * share.y, 0.0) * saturate(EvaporateRate * DeltaTime);
 	}
 	// A cut is the share cleared in a step at CUT_RATE steps a second, so fires and spells clear alike at any frame rate
 	depth *= pow(1.0 - cut, DeltaTime * CUT_RATE);

@@ -183,7 +183,8 @@ private:
 		uint32_t hasBlueNoise;    ///< 4x6: Screen Space GI's blue noise bound at t35 for the march's jitter
 		float slotYouth[256];     ///< 5g: GroundFogCS SlotYouth, LandYouth, AnyYoung
 		float landYouth[28];
-		uint32_t anyYoung, pad[3];
+		uint32_t anyYoung;
+		float fogginess, weatherFog, pad;  ///< 5j: GroundFogCS Fogginess, WeatherFog
 	};
 	static_assert(sizeof(GroundFogConstants) == 48 + 256 * 16 + 128 + 72 * 16);
 

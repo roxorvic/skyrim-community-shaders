@@ -41,6 +41,8 @@ namespace FluidFieldSim
 		float wind[2]{};          ///< The weather's wind carrying the fog, world units per second
 		float windPhase = 0.0f;   ///< 5j: the wind's clock (Tree Wind's), for its gusts
 		float storminess = 0.0f;  ///< 5j: 0 to 1, Tree Wind's: stronger, more frequent gusts
+		float fogginess = 1.0f;   ///< 5j: how foggy it is, 0 none to 1 (FogShare.hlsli)
+		float weatherFog = 0.0f;  ///< 5j: the weather's own share of it
 		float drift = 25.0f;      ///< Ambient drift (slow eddies the fog wanders in), world units per second
 		float time = 0.0f;        ///< Seconds, for the ambient drift
 		float rain = 0.0f;        ///< How hard it rains, 0 to 1
@@ -178,9 +180,10 @@ namespace FluidFieldSim
 			float slotYouth[256];  ///< 5g: FogCommon.hlsli SlotYouth, LandYouth, AnyYoung
 			float landYouth[28];
 			std::uint32_t anyYoung;
-			float windPhase, storminess, pad;  ///< 5j: FogCommon.hlsli WindPhase, Storminess
+			float windPhase, storminess, fogginess;  ///< 5j: FogCommon.hlsli WindPhase, Storminess, Fogginess, WeatherFog
+			float weatherFog, pad[3];
 		};
-		static_assert(sizeof(Constants) == 1232 + 192 * 16 + 72 * 16);
+		static_assert(sizeof(Constants) == 1232 + 192 * 16 + 72 * 16 + 16);
 
 		static Layer CreateLayer(ID3D11Device* device, std::uint32_t resolution, std::uint32_t slices, DXGI_FORMAT format, const NameFn& name, const char* label);
 		static Buffer CreateMoverBuffer(ID3D11Device* device, const NameFn& name, const char* label);

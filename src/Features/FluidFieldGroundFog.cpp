@@ -646,6 +646,8 @@ FluidFieldSim::FogLayerParams FluidFieldGroundFog::MakeLayer() const
 		layer.windPhase = windPhase;
 		layer.storminess = storminess;
 	}
+	layer.fogginess = fogginess;
+	layer.weatherFog = weatherFog;
 	layer.time = fogTime;
 	// How hard it rains, from Wetness Effects (its puddle ripples read the same)
 	if (globals::features::wetnessEffects.loaded && !currentPlace) {
@@ -1202,6 +1204,8 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 	std::ranges::copy(ground.GetSlotYouth(), constants.slotYouth);
 	std::ranges::copy(ground.GetLandYouth(), constants.landYouth);
 	constants.anyYoung = ground.AnyYoung() ? 1u : 0u;
+	constants.fogginess = fogginess;
+	constants.weatherFog = weatherFog;
 	if (!Upload(context, groundFogCB, constants))
 		return;
 

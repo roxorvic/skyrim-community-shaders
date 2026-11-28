@@ -41,6 +41,8 @@ cbuffer FogCB : register(b0)
 	uint AnyYoung;         // 5g: any youth between 0 and 1
 	float WindPhase;       // 5j: the wind's clock (Tree Wind's), for its gusts (WindAt)
 	float Storminess;      // 5j: 0 to 1 (Tree Wind's): stronger, more frequent gusts
+	float Fogginess;       // 5j: how foggy it is, 0 none to 1 (FogShare.hlsli)
+	float WeatherFog;      // 5j: the weather's own share of it
 };
 
 /** Bed kinds (FogBed z). */
@@ -49,6 +51,7 @@ static const float KIND_GROUND = 0.0, KIND_ROCK = 1.0, KIND_CLOSED = 2.0, KIND_W
 static const float TILE_TEXEL = 8.0;
 static const int TILE_SLOTS = 16;
 static const uint TILE_MAY_FORM = 1, TILE_ROCK = 2, TILE_STEEP = 4, TILE_WATER = 8;
+#include "FluidField/FogShare.hlsli"
 #include "FluidField/GroundYouth.hlsli"
 /** Floors more than this apart in height are two levels, not one slope. */
 static const float LEVEL_STEP = 24.0;

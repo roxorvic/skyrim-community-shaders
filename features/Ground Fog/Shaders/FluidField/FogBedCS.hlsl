@@ -3,7 +3,8 @@
 // apart. The lowest cluster is the base, the next one the upper floor; higher ones are left out. Level 0 is the upper (or
 // the only) floor, level 1 the base under it (D195), closed where there is none. A bed is its cluster's highest member,
 // rock if that is a rock's top; a draw floor the mean of one cluster, never of two. Each with the share of it fog may form
-// on. Where no tile is resident, the loaded landscape (top only). 6a: only cells whose ground changed (BedChanged).
+// on, 5j: times how receptive the place is (Receptivity). Where no tile is resident, the loaded landscape (top only). 6a:
+// only cells whose ground changed (BedChanged).
 
 #include "FluidField/FogCommon.hlsli"
 #include "FluidField/LandMap.hlsli"
@@ -21,6 +22,35 @@ bool TileValid(int2 texel)
 	const int2 tile = texel >> 7;
 	const int4 slot = SlotTiles[(tile.y & (TILE_SLOTS - 1)) * TILE_SLOTS + (tile.x & (TILE_SLOTS - 1))];
 	return all(tile >= TileMin) && all(tile < TileMin + TILE_SLOTS) && slot.z != 0 && all(slot.xy == tile);
+}
+
+/** 5j: a hollow's depth (the ground round it over its own) from which it is more receptive, and where it is wholly: the
+ * 75th and 95th percentiles of the depth over the tiles' may-form texels (tools/fog-issues/steps-5j/hollowstats.txt). */
+static const float HOLLOW_FROM = 4.0, HOLLOW_FULL = 24.0;
+
+/** 5j: how readily fog forms at a cell and stays, R_BASE to 1 (FogShare.hlsli): the more of a hollow it is, its ground
+ * lower than the tiles' tops round it at 64 and 192 units (rock left out, as hollowstats.py takes them). */
+float Receptivity(float2 centre, float height)
+{
+	static const float RINGS[2] = { 64.0, 192.0 };
+	float sum = 0.0, count = 0.0;
+	[unroll] for (int r = 0; r < 2; r++)
+	{
+		[unroll] for (int k = 0; k < 8; k++)
+		{
+			const float angle = k * 0.785398;
+			const int2 texel = int2(floor((centre + float2(cos(angle), sin(angle)) * RINGS[r]) / TILE_TEXEL));
+			if (!TileValid(texel))
+				continue;
+			const float4 g = GroundTiles.Load(int3(texel & (TILE_SLOTS * 128 - 1), 0));
+			if (g.x > -1e6 && !(uint(g.y) & TILE_ROCK)) {
+				sum += g.x;
+				count += 1.0;
+			}
+		}
+	}
+	const float hollow = count >= 6.0 ? sum / count - height : 0.0;
+	return max(R_BASE, smoothstep(HOLLOW_FROM, HOLLOW_FULL, hollow));
 }
 
 /** A level's bed from its floors' summary: the highest, its flags, how many fog may form on and how many are water; 5d1:
@@ -157,6 +187,10 @@ float4 MakeBed(float height, uint flags, float count, float forming, float water
 		topBed = land > LAND_NONE ? float4(land, landForming, landWater > 0.5 ? KIND_WATER : KIND_GROUND, 1e30) : float4(0.0, 0.0, KIND_CLOSED, 1e30);
 		topFloor = float2(land > LAND_NONE ? land : NO_FLOOR, landForming);
 	}
+	// 5j: a ground level's forming share times how receptive the place is, its own top's
+	const float receptive = Receptivity((float2(cell) + 0.5) * CellSize, topBed.x);
+	topBed.y *= topBed.z == KIND_GROUND ? receptive : 1.0;
+	lowerBed.y *= lowerBed.z == KIND_GROUND ? receptive : 1.0;
 	Bed[uint3(id.xy, 0)] = topBed;
 	Bed[uint3(id.xy, 1)] = lowerBed;
 	DrawFloor[uint3(id.xy, 0)] = topFloor;
