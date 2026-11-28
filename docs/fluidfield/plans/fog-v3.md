@@ -1495,6 +1495,29 @@ Victor's requests of 2026-11-28 (`requests-1128.md`) and his decisions of the sa
 - **5l13. The sun dries the fog it shines on** (GF TOP 3 writes the sun on the ground under the grid, view-independent; the
   sim reads it): in full sun it settles at half the shade's.
 
+### 5m. Simplification: no draw without fog, work done once, dead parts gone (added 2026-11-28)
+
+Plan and checks: `C:/dev/cs-deploy/tools/fog-issues/steps-5m-plan.md`; source: the simplification review
+(`tools/fog-issues/simplification-review.md`) and Victor's decisions of 2026-11-28 in its section 7.
+
+- **5m1. Each base form classified once** (GroundTiles): its model class and "is a fire" cached by base form, cleared on
+  Clear; the reference scan, Capture and the tree count share it.
+- **5m2. No vorticity confinement in the depth sim** (FogInputsCS, FogDepthCS, FogSolver): the Velocity texture and the
+  confinement and hollowGain fields go (nobody set them; HOLLOW_GAIN is a shader constant).
+- **5m3. Bed and Targets only when something changed** (FogSolver, FogTargetsCS): skipped when the ground, the grid and the
+  wind did not change; a wind turn rebakes the targets only (TargetsAll), not the beds.
+- **5m4. No draw without fog** (Tier A): once the fogginess in use (the override counts) has stayed under 3% for the
+  field's drain time (SolverTest 27), nothing is drawn and t104/t107 are unbound; it draws again over 4%. The sim and the
+  ground keep running. Tier B (the sim stops too) comes after a session of Tier A.
+- **5m5. The four Interior sliders are gone**: interiors take the outdoor settings, GroundFogPlaces.json's kinds on top.
+- **5m6. "Sim and Cells Over Two Frames"**: one setting for the two (equal in every preset).
+- **5m7. The gallery pass keeps the open bit** (GroundBuild): a promoted floor takes its own open bit; CACHE_VERSION 28.
+- **5m8. Triangle without lean, terrain, flat** (never read; a rock's up face is Ground): 40 bytes, no padding; FGJ3 jobs.
+- **5m9. TEMP logs and dead parts**: the 4z1 mover log, the 5k3 leg dump; Plane = Surface; LandscapeCache's unread fields,
+  one quadrant helper; Release reuses ClearShaderCache. The 5k6, 5l2, 5l8 and 5g8 lines stay for now.
+- **5m10. The mesh change log is handed over** (TakeChanges): one reader.
+- **5m11. Movers, small**: no sort of the actors, the blade's padding scales, the stir wakes for what the splat reaches.
+
 ### 4m. Wisps fade out within the fog's reach (added 2026-11-24, march review)
 
 **Why:** wisps fade out from the fog's top to twice its top, which with full billow and lift is 3.6 times the depth; the
