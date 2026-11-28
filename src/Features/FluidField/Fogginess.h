@@ -23,7 +23,8 @@ namespace FluidFieldSim::Fogginess
 	constexpr float MAX_CLEAR = 0.875f, MAX_FOGGY = 0.95f;
 	constexpr float WIND_CALM = 0.17f, WIND_STRONG = 0.27f;
 	/** @brief How much of its fog hard rain (Wetness Effects' 0 to 1) takes; EHF's density ratio's weight (1: as it says). */
-	constexpr float RAIN_THIN = 0.5f, EHF_WEIGHT = 0.5f;
+	// 5l9 (Victor, 2026-11-28: less): halved; with the dents (5l3) hard rain then leaves ~0.4 of the dry layer, not ~0.27
+	constexpr float RAIN_THIN = 0.25f, EHF_WEIGHT = 0.5f;
 	/** @brief The hour: the fog through the night, hours after the sunrise's peak it is thickest and it is gone, and a fog
 	 * weather's thinning at midday. */
 	constexpr float NIGHT = 0.5f, DAWN_AFTER = 0.5f, CLEAR_AFTER = 3.5f, FOG_NOON = 0.2f;
