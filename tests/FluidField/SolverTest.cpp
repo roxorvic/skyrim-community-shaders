@@ -844,6 +844,23 @@ int main(int argc, char** argv)
 		pass &= Check("20. a blast clears by its element", within(ratios[1][0], 1.31f) && within(ratios[1][1], 0.75f) && within(ratios[1][2], 0.5f), std::format("fire {:.2f}, shock {:.2f}, frost {:.2f} of the old", ratios[1][0], ratios[1][1], ratios[1][2]));
 	}
 
+	// 26. 5l1: a 20 deg incline at the game's 12 u cells (over 8 u texels): the draw floor follows the slope with no cell-to-cell
+	//     zigzag (before, the texels' plain mean sat 2 u off each cell's centre, alternately: stripes on every slope)
+	{
+		const float rise = std::tan(20.0f * 3.14159265f / 180.0f);
+		Run run(gpu, solver, [&](float x, float) { return std::pair{ x * rise, std::uint32_t{ MAY_FORM } }; });
+		const StepParams grid{ .gridMin = { 0, 0 }, .cellSize = 12.0f, .deltaTime = DT };
+		solver.Step(gpu.context.get(), grid, Closed(), run.ground, FogMovers{});
+		const auto drawn = run.Read(solver.GetDrawFloorTexture(), 2, 0);
+		float zigzag = 0.0f, error = 0.0f;
+		for (int cx = 1; cx + 1 < static_cast<int>(N); cx++) {
+			const auto at = [&](int x) { return drawn[At(x, N / 2)]; };
+			zigzag = std::max(zigzag, std::abs(at(cx + 1) - 2.0f * at(cx) + at(cx - 1)));
+			error = std::max(error, std::abs(at(cx) - (cx + 0.5f) * 12.0f * rise));
+		}
+		pass &= Check("26. a slope's draw floor has no zigzag", zigzag < 0.05f && error < 0.05f, std::format("largest second difference {:.3f} u, off the slope {:.3f} u", zigzag, error));
+	}
+
 	// 21. 5k4: a rock (60 high, r 48) in a 35 u/s wind at the game's rates: its lee (up to 400 u downwind) is no balder than the
 	//     open beside it, within 1.5x (before, the uniform tilt emptied it and forming could not refill it: test-5i-analysis 6)
 	{

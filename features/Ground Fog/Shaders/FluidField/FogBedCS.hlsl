@@ -95,8 +95,11 @@ float4 MakeBed(float height, uint flags, float count, float forming, float water
 
 	// A cell is at most 2 x 2 texels (CellSize up to 16), two floors each; 5d1: each floor's texel and level (texel * 2 + 1
 	// for the lower one)
-	float heights[8];
+	float heights[8], weights[8];
 	uint flags[8], origins[8];
+	// 5l1: each texel's bilinear weight at the cell's centre: a 12 u cell over 8 u texels straddles them off its centre, so
+	// their plain mean sat 2 u up or down the slope, alternating cell by cell (stripes along every slope)
+	const float2 centre = (float2(cell) + 0.5) * CellSize;
 	uint count = 0;
 	[loop] for (int y = t0.y; y <= t1.y; y++)
 	{
@@ -108,12 +111,16 @@ float4 MakeBed(float height, uint flags, float count, float forming, float water
 			if (g.x < -1e6)
 				continue;
 			const uint origin = uint((y - t0.y) * 2 + (x - t0.x)) * 2;
+			const float2 tent = saturate(1.0 - abs(centre - (float2(x, y) + 0.5) * TILE_TEXEL) / TILE_TEXEL);
+			const float weight = max(tent.x * tent.y, 1e-3);
 			heights[count] = g.x;
+			weights[count] = weight;
 			flags[count] = uint(g.y);
 			origins[count] = origin;
 			count++;
 			if (g.z > -1e6) {
 				heights[count] = g.z;
+				weights[count] = weight;
 				flags[count] = uint(g.w);
 				origins[count] = origin + 1;
 				count++;
@@ -123,6 +130,7 @@ float4 MakeBed(float height, uint flags, float count, float forming, float water
 	[loop] for (uint i = 1; i < count; i++)
 	{
 		const float h = heights[i];
+		const float wt = weights[i];
 		const uint fl = flags[i];
 		const uint o = origins[i];
 		uint j = i;
@@ -131,10 +139,12 @@ float4 MakeBed(float height, uint flags, float count, float forming, float water
 			if (heights[j - 1] <= h)
 				break;
 			heights[j] = heights[j - 1];
+			weights[j] = weights[j - 1];
 			flags[j] = flags[j - 1];
 			origins[j] = origins[j - 1];
 		}
 		heights[j] = h;
+		weights[j] = wt;
 		flags[j] = fl;
 		origins[j] = o;
 	}
@@ -142,6 +152,7 @@ float4 MakeBed(float height, uint flags, float count, float forming, float water
 	// hide the fog behind them, and the 8-unit map caught them in stripes), its highest member and that one's flags
 	float4 counts[2] = { float4(0.0, 0.0, 0.0, 0.0), float4(0.0, 0.0, 0.0, 0.0) };
 	float4 members[2] = { float4(0.0, 0.0, -1e30, 0.0), float4(0.0, 0.0, -1e30, 0.0) };
+	float2 centred[2] = { float2(0.0, 0.0), float2(0.0, 0.0) };  // 5l1: the not-rock floors' weighted sum and weight
 	// 5d1: a texel's lower floor in the same cluster as its own upper one is hidden under it (the land under a road mesh,
 	// chained to the road through the heights between): it counts for nothing, so the draw floor is the road's, not a mean
 	// 12 u under it (the Riverwood road holes)
@@ -169,6 +180,7 @@ float4 MakeBed(float height, uint flags, float count, float forming, float water
 		const bool rock = (f & TILE_ROCK) != 0;
 		counts[cluster] += float4(1.0, (f & TILE_MAY_FORM) ? 1.0 : 0.0, (f & TILE_WATER) ? 1.0 : 0.0, (f & (TILE_ROCK | TILE_STEEP | (WaterForms != 0 ? 0u : TILE_WATER))) ? 0.0 : 1.0);  // 5j: over water where it forms
 		members[cluster].xy += rock ? 0.0 : float2(heights[k], 1.0);
+		centred[cluster] += rock ? 0.0 : float2(heights[k], 1.0) * weights[k];
 		members[cluster].zw = float2(heights[k], float(f));
 	}
 	const uint clusters = count == 0 ? 0 : min(cluster, 1) + 1;
@@ -195,10 +207,10 @@ float4 MakeBed(float height, uint flags, float count, float forming, float water
 	if (clusters > 0) {
 		const uint upper = clusters - 1;
 		topBed = MakeBed(members[upper].z, uint(members[upper].w), counts[upper].x, counts[upper].y, counts[upper].z, ceilings[upper]);
-		topFloor = members[upper].y > 0.0 ? float2(members[upper].x / members[upper].y, counts[upper].w / members[upper].y) : float2(NO_FLOOR, 0.0);
+		topFloor = members[upper].y > 0.0 ? float2(centred[upper].x / centred[upper].y, counts[upper].w / members[upper].y) : float2(NO_FLOOR, 0.0);
 		if (upper == 1) {
 			lowerBed = MakeBed(members[0].z, uint(members[0].w), counts[0].x, counts[0].y, counts[0].z, ceilings[0]);
-			lowerFloor = members[0].y > 0.0 ? float2(members[0].x / members[0].y, counts[0].w / members[0].y) : float2(NO_FLOOR, 0.0);
+			lowerFloor = members[0].y > 0.0 ? float2(centred[0].x / centred[0].y, counts[0].w / members[0].y) : float2(NO_FLOOR, 0.0);
 		}
 	} else {
 		float landForming, landWater;
@@ -207,7 +219,6 @@ float4 MakeBed(float height, uint flags, float count, float forming, float water
 		topFloor = float2(land > LAND_NONE ? land : NO_FLOOR, landForming + landWater);
 	}
 	// 5j: a ground level's forming share times how receptive the place is, its own top's; water's how still it is (none indoors)
-	const float2 centre = (float2(cell) + 0.5) * CellSize;
 	const float receptive = Receptivity(centre, topBed.x);
 	const float still = WaterForms != 0 ? Stillness(centre) : 0.0;
 	topBed.y = topBed.z == KIND_WATER ? still : topBed.y * (topBed.z == KIND_GROUND ? receptive : 1.0);
