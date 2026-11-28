@@ -588,14 +588,14 @@ void FluidFieldGroundFog::UpdateFogginess(float a_deltaTime)
 		weather = F::Weather(weatherKind, sky->windSpeed, sky->fogFar, rain, ehf);
 		const auto day = sky->currentClimate ? Util::Climate::GetDayHours(*sky->currentClimate) : Util::Climate::DayHours{ 5.0f, 6.0f, 7.0f, 17.0f, 18.5f, 20.0f };
 		const float hour = F::Hour(calendar->GetHour(), day.nightEnd, day.dayEnd, day.nightStart);
-		// 5l13: the sun's day (full from the sunrise's end to the sunset's start) times how sunny the weather is
+		// 5l13: the sun's day (5n7: full from 9:00 in vanilla's climate to the sunset's start) times how sunny the weather is
 		const auto sunny = [](const RE::TESWeather* a_weather) {
 			using Flag = RE::TESWeather::WeatherDataFlag;
 			return !a_weather ? 1.0f : a_weather->data.flags.any(Flag::kRainy, Flag::kSnow) ? 0.1f :
 			                       a_weather->data.flags.any(Flag::kCloudy)                 ? 0.4f :
 			                                                                                  1.0f;
 		};
-		sunDay = F::Smooth(day.sunrisePeak, day.dayStart, calendar->GetHour()) * (1.0f - F::Smooth(day.dayEnd, day.sunsetPeak, calendar->GetHour())) * (sky->lastWeather ? std::lerp(sunny(sky->lastWeather), sunny(sky->currentWeather), pct) : sunny(sky->currentWeather));
+		sunDay = F::SunDay(calendar->GetHour(), day.nightEnd, day.dayEnd, day.sunsetPeak) * (sky->lastWeather ? std::lerp(sunny(sky->lastWeather), sunny(sky->currentWeather), pct) : sunny(sky->currentWeather));
 		const float season = F::Season(static_cast<float>(calendar->GetMonth()) + std::clamp((calendar->GetDay() - 1.0f) / 30.0f, 0.0f, 1.0f));
 		const float thin = F::WindThin(sky->windSpeed);
 		// 5l4: the fogginess as if calm; what the wind takes, it takes where it blows (FogInputsCS), not everywhere at once
@@ -637,7 +637,7 @@ FluidFieldSim::FogLayerParams FluidFieldGroundFog::MakeLayer() const
 	}
 	layer.fogginess = fogginess;
 	layer.windStrip = currentPlace ? 0.0f : windStrip;
-	layer.sunDry = currentPlace ? 0.0f : SUN_DRY * sunDay;
+	layer.sunDry = currentPlace ? 0.0f : FluidFieldSim::Fogginess::SUN_DRY * sunDay;
 	layer.sunLight = currentPlace ? nullptr : lightFarSRV.get();
 	layer.weatherFog = weatherFog;
 	layer.snowShare = snowShare;
@@ -766,8 +766,8 @@ void FluidFieldGroundFog::Prepass()
 			// TEMP 5l8: the wind and the fogginess at the player, for the next test (wind upslope, downhill)
 			if (const auto* sky = RE::Sky::GetSingleton()) {
 				const auto layer = MakeLayer();
-				logger::info("[Fluid Field] TEMP 5l8 wind: {:.3f} (drift {:.0f} u/s, toward {:.0f} deg from north), storminess {:.2f}; fogginess {:.2f} (hour {:.2f}, weather {:.2f}, season {:.2f}, wind thins {:.2f}), wind strip {:.2f}, time rate {:.1f}, at ({:.0f}, {:.0f})",
-					sky->windSpeed, std::hypot(layer.wind[0], layer.wind[1]), std::fmod(810.0f - std::fmod(sky->windAngle * 180.0f / std::numbers::pi_v<float>, 360.0f), 360.0f), storminess, fogginess, fogTerms[0], fogTerms[1], fogTerms[3], fogTerms[4], windStrip, timeRate, playerPos.x, playerPos.y);
+				logger::info("[Fluid Field] TEMP 5l8 wind: {:.3f} (drift {:.0f} u/s, toward {:.0f} deg from north), storminess {:.2f}; fogginess {:.2f} (hour {:.2f}, weather {:.2f}, season {:.2f}, wind thins {:.2f}), wind strip {:.2f}, time rate {:.1f}, sun day {:.2f}, at ({:.0f}, {:.0f})",
+					sky->windSpeed, std::hypot(layer.wind[0], layer.wind[1]), std::fmod(810.0f - std::fmod(sky->windAngle * 180.0f / std::numbers::pi_v<float>, 360.0f), 360.0f), storminess, fogginess, fogTerms[0], fogTerms[1], fogTerms[3], fogTerms[4], windStrip, timeRate, sunDay, playerPos.x, playerPos.y);
 			}
 			second = { .start = now, .from = activity };
 		}

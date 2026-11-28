@@ -29,6 +29,10 @@ namespace FluidFieldSim::Fogginess
 	 * climate; after the sunrise colours' peak it was 8:00), hours it rises over before that, hours after its peak it is
 	 * gone; a fog weather's thinning at midday. */
 	constexpr float NIGHT = 0.5f, DAWN_AFTER = 1.0f, RISE = 3.0f, CLEAR_AFTER = 3.5f, FOG_NOON = 0.2f;
+	/** @brief 5l13: in full sun the fog dries this many times as fast as it forms (FogInputsCS SunDry: it settles at
+	 * 1 / (1 + SUN_DRY) of the shade's; 5n7: 1 -> 2); 5n7: the sun dries from SUN_FROM to SUN_FULL hours after the night's end
+	 * (7:00 to 9:00 in vanilla's climate; from the sunrise colours' peak to the day's start it was 7:30 to 10:00). */
+	constexpr float SUN_DRY = 2.0f, SUN_FROM = 2.0f, SUN_FULL = 4.0f;
 	/** @brief The season's at mid-winter (mid Morning Star), mid-spring, mid-summer and mid-autumn, linear between. */
 	constexpr std::array<float, 4> SEASON = { 1.0f, 0.75f, 0.55f, 0.9f };
 	/** @brief The most wind thins it, and the wind (0 to 1) from which it thins to where it thins most. */
@@ -85,6 +89,13 @@ namespace FluidFieldSim::Fogginess
 
 	/** @brief Snow's receptivity in a_month's season (0 Morning Star .. 11 Evening Star; winter Evening Star to Sun's Dawn). */
 	inline float SnowShare(std::uint32_t a_month) { return SNOW_SHARE * SNOW_SEASON[((a_month + 1) % 12) / 3]; }
+
+	/** @brief 5l13: the sun's drying by the hour, 0 to 1: rising after the night's end (SUN_FROM to SUN_FULL), gone over the
+	 * sunset (a_dayEnd to a_sunsetPeak); the caller times it by the weather's sun. */
+	inline float SunDay(float a_hour, float a_nightEnd, float a_dayEnd, float a_sunsetPeak)
+	{
+		return Smooth(a_nightEnd + SUN_FROM, a_nightEnd + SUN_FULL, a_hour) * (1.0f - Smooth(a_dayEnd, a_sunsetPeak, a_hour));
+	}
 
 	/** @brief How much the wind (0 to 1) thins it. */
 	inline float WindThin(float a_wind) { return WIND_THIN * Smooth(THIN_FROM, THIN_FULL, a_wind); }

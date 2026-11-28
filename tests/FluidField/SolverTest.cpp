@@ -1026,9 +1026,10 @@ int main(int argc, char** argv)
 		pass &= Check("24. the wind thins where it blows", std::abs(open - 0.5f) < 0.1f && lee > open, std::format("open {:.2f} of calm ({:.2f} to {:.2f}), lee {:.2f}", open, least, most, lee));
 	}
 
-	// 25. 5l13: the sun dries what it shines on: a flat, the sun on its west half (GroundFogCS's LightFar w, 64 u texels), SunDry 1,
-	//     30 s: the sunlit fog settles near half the shade's, a soft edge between
-	//     (no step a cell over 0.15 of the shade's: half of it over a 64 u texel's 4 cells is 0.125)
+	// 25. 5l13: the sun dries what it shines on: a flat, the sun on its west half (GroundFogCS's LightFar w, 64 u texels), SunDry
+	//     SUN_DRY (5n7: 2), 30 s: the sunlit fog settles near 1 / (1 + SUN_DRY) of the shade's, a soft edge between
+	//     (no step a cell over 0.15 of the shade's: half of it over a 64 u texel's 4 cells is 0.125); 5n7: in vanilla's climate it
+	//     dries from 7:00, fully from 9:00 to the sunset's start (16:00), none by its peak (18:30)
 	{
 		std::vector<std::uint32_t> sunTexels(512 * 512, 0);
 		for (int y = 0; y < 512; y++)
@@ -1042,7 +1043,8 @@ int main(int argc, char** argv)
 		winrt::check_hresult(gpu.device->CreateShaderResourceView(sunTexture.get(), nullptr, sunSRV.put()));
 		FogLayerParams layer;
 		layer.drift = 0.0f;
-		layer.sunDry = 1.0f;
+		namespace F = FluidFieldSim::Fogginess;
+		layer.sunDry = F::SUN_DRY;
 		layer.sunLight = sunSRV.get();
 		Run run(gpu, solver, [&](float, float) { return std::pair{ 0.0f, std::uint32_t{ MAY_FORM } }; });
 		run.Step(layer, 900);
@@ -1051,7 +1053,10 @@ int main(int argc, char** argv)
 		float sharpest = 0.0f;
 		for (int cx = 1; cx < static_cast<int>(N); cx++)
 			sharpest = std::max(sharpest, std::abs(depth[At(cx, N / 2)] - depth[At(cx - 1, N / 2)]));
-		pass &= Check("25. the sun dries what it shines on", std::abs(sunny / shade - 0.5f) < 0.08f && sharpest < 0.15f * shade, std::format("sunlit {:.2f} of the shade's, sharpest step a cell {:.2f} of it", sunny / shade, sharpest / shade));
+		pass &= Check("25. the sun dries what it shines on", std::abs(sunny / shade - 1.0f / (1.0f + F::SUN_DRY)) < 0.08f && sharpest < 0.15f * shade, std::format("sunlit {:.2f} of the shade's ({:.2f} wanted), sharpest step a cell {:.2f} of it", sunny / shade, 1.0f / (1.0f + F::SUN_DRY), sharpest / shade));
+		const auto sunDay = [&](float a_hour) { return F::SunDay(a_hour, 5.0f, 16.0f, 18.5f); };
+		pass &= Check("25. the sun's hours in vanilla's climate", sunDay(7.0f) == 0.0f && sunDay(8.0f) == 0.5f && sunDay(9.0f) == 1.0f && sunDay(16.0f) == 1.0f && sunDay(18.5f) == 0.0f,
+			std::format("07:00 {:.2f}, 08:00 {:.2f}, 09:00 {:.2f}, 12:00 {:.2f}, 17:00 {:.2f}, 18:30 {:.2f}", sunDay(7.0f), sunDay(8.0f), sunDay(9.0f), sunDay(12.0f), sunDay(17.0f), sunDay(18.5f)));
 	}
 
 	// 27. 5m4: how long the field takes to drain at fogginess 0, which the idle skip waits for (FluidFieldGroundFog IDLE_AFTER):
