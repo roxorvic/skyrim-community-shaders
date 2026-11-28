@@ -1080,6 +1080,35 @@ int main(int argc, char** argv)
 		pass &= Check("27. the field drains at fogginess 0", std::max(at30, at60) <= 6.0f, std::format("from {:.1f} deep to under 1e-3 in {:.2f} s at 30 steps a second, {:.2f} s at 60", full, at30, at60));
 	}
 
+	// 28. 5n3: a blast's shockwave (ShockRing, R 240) on a closed layer, 1 s: it moves the fog, destroys none; R/2 to R is
+	//     swept bare and the fog piles 1.5 to 2 R out (where the ring ends: test-5l-analysis section 2)
+	{
+		Run run(gpu, solver, [&](float, float) { return std::pair{ 0.0f, std::uint32_t{ MAY_FORM } }; });
+		run.Step(Closed(), 1);
+		const float R = 240.0f;
+		const auto start = run.Depth();
+		for (int i = 0; i < 30; i++) {
+			std::vector<Mover> ring;
+			FluidFieldSim::ShockRing(centre, centre, -R, R, R, i * DT, 1.0f, ring);
+			run.Step(Closed(), 1, ring);
+		}
+		const auto depth = run.Depth();
+		double band[5]{}, count[5]{};
+		for (int cy = 0; cy < static_cast<int>(N); cy++)
+			for (int cx = 0; cx < static_cast<int>(N); cx++) {
+				const float r = std::hypot((cx + 0.5f) * CELL - centre, (cy + 0.5f) * CELL - centre) / R;
+				const int b = r < 0.5f ? 0 : r < 1.0f ? 1 :
+				                         r < 1.5f     ? 2 :
+				                         r < 2.0f     ? 3 :
+				                                        4;
+				band[b] += depth[At(cx, cy)];
+				count[b]++;
+			}
+		const float swept = static_cast<float>(band[1] / count[1]), piled = static_cast<float>(band[3] / count[3]), was = start[At(0, 0)];
+		pass &= Check("28. a shockwave moves the fog out", std::abs(Sum(depth) - Sum(start)) <= 1e-3f * Sum(start) && swept < 1.0f && piled > was,
+			std::format("{:.2f} -> {:.2f}; mean depth within R/2 {:.2f}, R/2 to R {:.2f}, R to 1.5 R {:.2f}, 1.5 to 2 R {:.2f}, past {:.2f} (from {:.2f})", Sum(start), Sum(depth), band[0] / count[0], swept, band[2] / count[2], piled, band[4] / count[4], was));
+	}
+
 	std::printf("%s\n", pass ? "All cases passed" : "Some cases FAILED");
 	return pass ? 0 : 1;
 }

@@ -142,12 +142,13 @@ namespace FluidFieldSim
 			return name.find("Spine") != std::string_view::npos || name.find("Pelvis") != std::string_view::npos || name.find("Neck") != std::string_view::npos;
 		}
 
-		/** @brief Explosions seen by the hook since the last update: where, how wide, how old, and its form. */
+		/** @brief Explosions seen by the hook since the last update: where, how wide, how old, its form and its own ID. */
 		struct Blast
 		{
 			RE::NiPoint3 position;
 			float radius, age;
 			const RE::TESForm* base;
+			uint32_t id;
 		};
 		std::mutex blastMutex;
 		std::vector<Blast> blasts;
@@ -172,7 +173,7 @@ namespace FluidFieldSim
 				if (data.age < BLAST_SECONDS && Listening()) {
 					std::scoped_lock lock(blastMutex);
 					if (blasts.size() < MOST_HEARD)
-						blasts.push_back({ a_this->GetPosition(), data.radius, data.age, a_this->GetBaseObject() });
+						blasts.push_back({ a_this->GetPosition(), data.radius, data.age, a_this->GetBaseObject(), a_this->GetFormID() });
 				}
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -273,6 +274,7 @@ namespace FluidFieldSim
 		projectiles.clear();
 		casts.clear();
 		bolts.clear();
+		rings.clear();
 		history.clear();
 		bones.clear();
 		pushers.clear();
@@ -296,6 +298,7 @@ namespace FluidFieldSim
 			shouters.clear();
 			shouts.clear();
 			bolts.clear();
+			rings.clear();
 		}
 
 		std::vector<RE::Actor*> candidates;
@@ -626,7 +629,14 @@ namespace FluidFieldSim
 			const float r = std::max(blast.radius * 0.5f, 60.0f);
 			const float fade = 1.0f - blast.age / BLAST_SECONDS;
 			pushers.push_back({ .from = { blast.position.x, blast.position.y }, .to = { blast.position.x, blast.position.y }, .radius = r, .shove = response.shove * fade * a_strength, .velocity = {}, .cut = response.cut * fade, .bottom = blast.position.z - blast.radius, .top = blast.position.z + blast.radius, .pad = Shed(clock * STILL_SHED, SeedAt(blast.position.x, blast.position.y)) });
+			rings.try_emplace(blast.id, Ring{ blast.position.x, blast.position.y, blast.position.z, blast.radius, blast.age });
 		}
+		// 5n3: each blast's shockwave, on its own clock (the hook hears a blast for its first BLAST_SECONDS only)
+		for (auto& [id, ring] : rings) {
+			ShockRing(ring.x, ring.y, ring.z - ring.radius, ring.z + ring.radius, ring.radius, ring.age, a_strength, pushers);
+			ring.age += a_deltaTime;
+		}
+		std::erase_if(rings, [](const auto& a_entry) { return a_entry.second.age >= ShockSeconds(a_entry.second.radius); });
 		for (auto& [shouter, left] : shouts) {
 			const auto ref = shouter.get();
 			left -= a_deltaTime;

@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <vector>
 
 namespace FluidFieldSim
 {
@@ -75,6 +76,24 @@ namespace FluidFieldSim
 	/** @brief 5n2: a bolt's beam (fire and forget: Lightning Bolt) lives a few frames; AirSources holds it this long, fading,
 	 * so it clears as much at any frame rate (SolverTest 22: twice a frame's; longer adds little, steps-5n-plan). */
 	inline constexpr float BOLT_SECONDS = 0.3f;
+
+	/** @brief 5n3: an explosion's shockwave: a ring of pushers growing from a quarter of its radius to 1.5 radii over
+	 * ShockSeconds, pushing outward, fading; no cut or shove (it moves the fog, destroys none). Chords up to SHOCK_CHORD long
+	 * (12 to 32), within FogSplatCS's footprint; none for a blast narrower than the ring (Chain Lightning's 10 u). */
+	inline constexpr float SHOCK_PUSH = 900.0f, SHOCK_WIDTH = 48.0f, SHOCK_CHORD = 300.0f;
+	inline float ShockSeconds(float a_radius) { return std::clamp(0.6f * std::sqrt(a_radius / 320.0f), 0.4f, 1.2f); }
+	inline void ShockRing(float a_x, float a_y, float a_bottom, float a_top, float a_radius, float a_age, float a_strength, std::vector<Mover>& a_out)
+	{
+		const float seconds = ShockSeconds(a_radius);
+		if (a_radius < SHOCK_WIDTH || a_age >= seconds)
+			return;
+		const float s = a_age / seconds, ring = a_radius * (0.25f + 1.25f * (1.0f - (1.0f - s) * (1.0f - s))), push = SHOCK_PUSH * (1.0f - s) * a_strength;
+		const int count = std::clamp(static_cast<int>(std::ceil(6.2831853f * 1.5f * a_radius / SHOCK_CHORD)), 12, 32);
+		for (int k = 0; k < count; k++) {
+			const float a0 = 6.2831853f * k / count, a1 = 6.2831853f * (k + 1) / count, am = 0.5f * (a0 + a1);
+			a_out.push_back({ .from = { a_x + ring * std::cos(a0), a_y + ring * std::sin(a0) }, .to = { a_x + ring * std::cos(a1), a_y + ring * std::sin(a1) }, .radius = SHOCK_WIDTH, .shove = 0.0f, .velocity = { push * std::cos(am), push * std::sin(am) }, .cut = 0.0f, .bottom = a_bottom, .top = a_top, .pad = 0.0f });
+		}
+	}
 
 	/** @brief A fire the fog clears round (its heat dries the air): where, and how far round. */
 	struct HeatSource
