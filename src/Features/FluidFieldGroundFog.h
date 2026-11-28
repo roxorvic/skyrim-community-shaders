@@ -215,8 +215,10 @@ private:
 	static constexpr float CONTACT_RADIUS = 18.0f;
 	/** @brief The fog's drift at the weather's full wind speed, world units per second. */
 	static constexpr float MAX_WIND_DRIFT = 80.0f;
-	/** @brief The least drift any real wind gives, and the weather's wind value under which it is calm. */
-	static constexpr float MIN_WIND_DRIFT = 15.0f;
+	/** @brief The least drift any real wind gives, and the weather's wind value under which it is calm. 5l8 (Victor,
+	 * 2026-11-28): 30, which carries fog to the top of a 20 deg slope and halfway up a 30 deg one (15: a third of the way up
+	 * 20 deg; steps-5l/slope-exp-cell12-wind.txt). */
+	static constexpr float MIN_WIND_DRIFT = 30.0f;
 	static constexpr float CALM_WIND = 0.01f;
 	/** @brief How far the LOD fog (past the simulated fog) reaches, world units. */
 	static constexpr float FAR_DISTANCE = 30000.0f;

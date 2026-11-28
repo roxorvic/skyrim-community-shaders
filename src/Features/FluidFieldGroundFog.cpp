@@ -794,6 +794,12 @@ void FluidFieldGroundFog::Prepass()
 				logger::info("[Fluid Field] TEMP 5k6 second: {} frames; ground {:.3f} ms mean, {:.3f} most; movers {:.3f} mean, {:.3f} most; {} scans, {:.2f} ms; {} uploads; builds {} started, {} finished; {} queued",
 					second.frames, second.ground / second.frames, second.groundMost, second.movers / second.frames, second.moversMost, activity.scans >= second.from.scans ? activity.scans - second.from.scans : activity.scans, activity.scanMs - second.from.scanMs,
 					activity.uploads - second.from.uploads, activity.started - second.from.started, activity.finished >= second.from.finished ? activity.finished - second.from.finished : activity.finished, activity.queued);
+			// TEMP 5l8: the wind and the fogginess at the player, for the next test (wind upslope, downhill)
+			if (const auto* sky = RE::Sky::GetSingleton()) {
+				const auto layer = MakeLayer();
+				logger::info("[Fluid Field] TEMP 5l8 wind: {:.3f} (drift {:.0f} u/s, toward {:.0f} deg from north), storminess {:.2f}; fogginess {:.2f} (hour {:.2f}, weather {:.2f}, season {:.2f}, wind thins {:.2f}), wind strip {:.2f}, time rate {:.1f}, at ({:.0f}, {:.0f})",
+					sky->windSpeed, std::hypot(layer.wind[0], layer.wind[1]), std::fmod(810.0f - std::fmod(sky->windAngle * 180.0f / std::numbers::pi_v<float>, 360.0f), 360.0f), storminess, fogginess, fogTerms[0], fogTerms[1], fogTerms[3], fogTerms[4], windStrip, timeRate, playerPos.x, playerPos.y);
+			}
 			second = { .start = now, .from = activity };
 		}
 	}
