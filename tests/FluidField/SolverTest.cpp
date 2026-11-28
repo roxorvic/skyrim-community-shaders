@@ -9,6 +9,7 @@
 // Exit code 0 = every case passed, 1 = a case failed, 2 = setup failure.
 
 #include "FluidField/FogSolver.h"
+#include "FluidField/Fogginess.h"
 
 #include <DirectXPackedVector.h>
 #include <d3dcompiler.h>
@@ -685,6 +686,24 @@ int main(int argc, char** argv)
 		run.Step(Closed(), 1);
 		const float growing = drawn();
 		pass &= Check("14. new ground's fog grows", grown == 1.0f && std::abs(growing - 0.5f) < 1e-3f, std::format("drawn share grown {:.4f}, half grown {:.4f}", grown, growing));
+	}
+
+	// 15. 5j: the fogginess (Fogginess.h, CPU): none at a clear midday, exactly; thickest just after dawn, half through the night;
+	//     a fog weather thinned only a little at midday; winter most, then autumn, spring, summer; vanilla's fog weather
+	//     foggy, its clear and rain weathers not (fog distance, max, wind from Skyrim.esm)
+	{
+		namespace F = FluidFieldSim::Fogginess;
+		const auto hour = [](float a_hour) { return F::Hour(a_hour, 5.0f, 6.5f, 17.0f, 20.0f); };
+		const float clearNoon = F::Combine(hour(12.0f), 0.0f, F::Season(0.5f), F::WindThin(0.1f));
+		const float foggyNoon = F::Combine(hour(12.0f), 1.0f, 1.0f, 0.0f);
+		pass &= Check("15. fogginess by the hour", clearNoon == 0.0f && hour(6.5f) == 1.0f && hour(2.0f) == F::NIGHT && hour(23.0f) == F::NIGHT && std::abs(foggyNoon - 0.8f) < 1e-6f,
+			std::format("clear noon {}, dawn {:.2f}, 02:00 {:.2f}, foggy noon {:.3f}", clearNoon, hour(6.5f), hour(2.0f), foggyNoon));
+		pass &= Check("15. winter, autumn, spring, summer", F::Season(0.5f) > F::Season(9.5f) && F::Season(9.5f) > F::Season(3.5f) && F::Season(3.5f) > F::Season(6.5f),
+			std::format("{:.2f} {:.2f} {:.2f} {:.2f}", F::Season(0.5f), F::Season(9.5f), F::Season(3.5f), F::Season(6.5f)));
+		const float fog = F::Weather(F::WeatherKind(2, 0.95f), 13.0f / 255.0f, 25000.0f, 0.0f, 1.0f);
+		const float clear = F::Weather(F::WeatherKind(1, 0.85f), 25.0f / 255.0f, 80000.0f, 0.0f, 1.0f);
+		const float rain = F::Weather(F::WeatherKind(4, 0.90f), 25.0f / 255.0f, 15000.0f, 0.5f, 1.0f);
+		pass &= Check("15. fog weathers foggy, others not", fog > 0.9f && clear == 0.0f && rain < 0.15f, std::format("SkyrimFog {:.2f}, SkyrimClear {:.2f}, SkyrimOvercastRain {:.2f}", fog, clear, rain));
 	}
 
 	std::printf("%s\n", pass ? "All cases passed" : "Some cases FAILED");

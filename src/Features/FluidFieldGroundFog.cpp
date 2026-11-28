@@ -1,6 +1,7 @@
 #include "FluidFieldGroundFog.h"
 
 #include "../I18n/I18n.h"
+#include "CSEditor/SceneManager/SceneSettingsManager.h"
 #include "Deferred.h"
 #include "Features/CloudShadows.h"
 #include "Features/DynamicCubemaps.h"
@@ -17,9 +18,11 @@
 #include "Features/VolumetricShadows.h"
 #include "Features/WetnessEffects.h"
 #include "FluidField/Field.h"
+#include "FluidField/Fogginess.h"
 #include "Menu.h"
 #include "Profiler.h"
 #include "State.h"
+#include "Utils/Climate.h"
 #include "Utils/D3D.h"
 #include "Utils/DebugSection.h"
 #include "Utils/Game.h"
@@ -179,6 +182,7 @@ void FluidFieldGroundFog::DrawDebugSection()
 			// 5j: where the fog's wind blows toward (degrees clockwise from north); TEMP (5j7): the weather record's direction, for the check
 			const float toward = std::fmod(810.0f - std::fmod(sky->windAngle * 180.0f / std::numbers::pi_v<float>, 360.0f), 360.0f);
 			const float recordToward = std::fmod(static_cast<float>(sky->currentWeather->data.windDirection) / 256.0f * 360.0f + 180.0f, 360.0f);
+			ImGui::Text(T(TKEY("fogginess_status"), "Fogginess %.2f (weather's %.2f): hour %.2f, weather %.2f (EHF x%.2f), season %.2f, wind thins %.2f"), fogginess, weatherFog, fogTerms[0], fogTerms[1], fogTerms[2], fogTerms[3], fogTerms[4]);
 			ImGui::Text(T(TKEY("wind_status"), "Wind %.2f (its weather's %.2f), blowing toward %.0f deg from north, storminess %.2f; TEMP: by its weather's direction %.0f deg"), sky->windSpeed, sky->currentWeather->data.windSpeed / 255.0f, toward, storminess, recordToward);
 		}
 	}
@@ -197,6 +201,8 @@ void FluidFieldGroundFog::DrawDebugSection()
 	ImGui::SeparatorText(T(TKEY("tuning"), "Tuning (not saved)"));
 	ImGui::SliderFloat(T(TKEY("debug_noise_flow"), "Noise Scroll"), &noiseFlow, 0.0f, 8.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
 	Tooltip(T(TKEY("debug_noise_flow_tooltip"), "Tuning, not saved. How many times the fog's own speed its clump pattern scrolls at. 0: the pattern moves only with the curls a mover leaves. It was fixed at 6."));
+	ImGui::SliderFloat(T(TKEY("debug_fogginess"), "Fogginess Override"), &debugFogginess, -0.05f, 1.0f, debugFogginess < 0.0f ? T(TKEY("debug_fogginess_off"), "off") : "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	Tooltip(T(TKEY("debug_fogginess_tooltip"), "Tuning, not saved. Forces how foggy it is, 0 none to 1 full: receptive places (hollows, valleys, still water) fill first and clear last. Left of 0: off, the hour, weather, season and wind decide."));
 	ImGui::SliderFloat(T(TKEY("debug_noise_contrast"), "Clump Contrast"), &noiseContrast, 0.5f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	Tooltip(T(TKEY("debug_noise_contrast_tooltip"), "Tuning, not saved. Stretches the clump pattern round its middle. Higher: the layer breaks into clearer clumps and gaps."));
 }
@@ -589,6 +595,38 @@ void FluidFieldGroundFog::UpdateWind(float a_deltaTime)
 	storminess = sky->lastWeather ? std::lerp(Storminess(sky->lastWeather), Storminess(sky->currentWeather), pct) : Storminess(sky->currentWeather);
 }
 
+void FluidFieldGroundFog::UpdateFogginess(float a_deltaTime)
+{
+	namespace F = FluidFieldSim::Fogginess;
+	float target = 1.0f, weather = 0.0f;
+	const auto* sky = RE::Sky::GetSingleton();
+	const auto* calendar = RE::Calendar::GetSingleton();
+	if (!currentPlace && sky && calendar) {
+		const float pct = std::clamp(sky->currentWeatherPct, 0.0f, 1.0f);
+		const auto kind = [](const RE::TESWeather* a_weather) { return a_weather ? F::WeatherKind(a_weather->data.flags.underlying(), a_weather->fogData.dayMax) : 0.0f; };
+		const float rain = globals::features::wetnessEffects.loaded ? std::clamp(globals::features::wetnessEffects.GetCommonBufferData().Raining, 0.0f, 1.0f) : 0.0f;
+		// EHF's density over its own where a scene layer sets it (a weather's, a time of day's); shortcut: its lower layer only
+		float ehf = 1.0f;
+		if (globals::features::exponentialHeightFog.loaded)
+			if (const json* base = SceneSettingsManager::GetSingleton()->FindAppliedBaseline({ "ExponentialHeightFog", {}, "fogDensity" }); base && base->is_number() && base->get<float>() > 0.0f)
+				ehf = globals::features::exponentialHeightFog.settings.fogDensity / base->get<float>();
+		weather = F::Weather(sky->lastWeather ? std::lerp(kind(sky->lastWeather), kind(sky->currentWeather), pct) : kind(sky->currentWeather), sky->windSpeed, sky->fogFar, rain, ehf);
+		const auto day = sky->currentClimate ? Util::Climate::GetDayHours(*sky->currentClimate) : Util::Climate::DayHours{ 5.0f, 6.0f, 7.0f, 17.0f, 18.5f, 20.0f };
+		const float hour = F::Hour(calendar->GetHour(), day.nightEnd, day.sunrisePeak + F::DAWN_AFTER, day.dayEnd, day.nightStart);
+		const float season = F::Season(static_cast<float>(calendar->GetMonth()) + std::clamp((calendar->GetDay() - 1.0f) / 30.0f, 0.0f, 1.0f));
+		const float thin = F::WindThin(sky->windSpeed);
+		target = F::Combine(hour, weather, season, thin);
+		fogTerms = { hour, weather, ehf, season, thin };
+	}
+	// Smooth by the weather's blend and the hour already; eased so a forced weather or a cell change does not strip it at once
+	const float ease = snapFogginess ? 1.0f : 1.0f - std::exp(-a_deltaTime / ActiveSettings().EaseIn);
+	fogginess += (target - fogginess) * ease;
+	weatherFog += (weather - weatherFog) * ease;
+	snapFogginess = false;
+	if (debugFogginess >= 0.0f)
+		fogginess = debugFogginess;
+}
+
 FluidFieldSim::FogLayerParams FluidFieldGroundFog::MakeLayer() const
 {
 	FluidFieldSim::FogLayerParams layer;
@@ -661,6 +699,7 @@ void FluidFieldGroundFog::Prepass()
 	if (field.ConsumeLoad(seenLoads)) {
 		ground.Clear();
 		queuedReset = true;
+		snapFogginess = true;
 	}
 
 	auto* context = globals::d3d::context;
@@ -687,6 +726,7 @@ void FluidFieldGroundFog::Prepass()
 	if (wantedCell != cellSize || queuedReset.exchange(false)) {
 		cellSize = wantedCell;
 		solver.Reset();
+		snapFogginess = true;
 		airSources.Clear();
 	}
 	const int32_t half = static_cast<int32_t>(GRID_RESOLUTION / 2);
@@ -695,6 +735,7 @@ void FluidFieldGroundFog::Prepass()
 	const float step = std::min(deltaTime, 1.0f / 30.0f);
 	fogTime += step;
 	UpdateWind(step);
+	UpdateFogginess(step);
 	// 5f2: at 57 fps and over, the stir and the flow on alternate frames, each over both frames' time (capped as the step)
 	using Part = FluidFieldSim::FogSolver::Part;
 	const bool split = settings.SimSplit && step <= 1.0f / 57.0f;

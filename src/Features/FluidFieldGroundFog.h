@@ -223,6 +223,13 @@ private:
 	/** @brief 5j: the wind's gust clock and storminess (Tree Wind's, our own copy: TreeWind::Reset), stepped in Prepass. */
 	float windPhase = 0.0f, storminess = 0.0f;
 	void UpdateWind(float a_deltaTime);
+	/** @brief 5j: how foggy it is (FogShare.hlsli Fogginess) and the weather's share (WeatherFog), eased over Ease In; 1 and 0
+	 * indoors. fogTerms: this frame's hour, weather, EHF ratio, season and wind thinning (the debug section). */
+	float fogginess = 1.0f, weatherFog = 0.0f;
+	std::array<float, 5> fogTerms{};
+	bool snapFogginess = true;      ///< The next update takes the fogginess at once (a load, a reset)
+	float debugFogginess = -0.05f;  ///< 5j: debug, not saved: the fogginess forced (under 0: off)
+	void UpdateFogginess(float a_deltaTime);
 	/** @brief World units per second a running actor shoves the fog aside, at Stir 1. */
 	static constexpr float SHOVE_SPEED = 150.0f;
 	int32_t gridMin[2]{};
