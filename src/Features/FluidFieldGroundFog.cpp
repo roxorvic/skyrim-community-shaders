@@ -1217,7 +1217,7 @@ void FluidFieldGroundFog::DrawFog(ID3D11Texture2D* a_mainTexture, ID3D11Unordere
 		.gridMin = { gridMin[0], gridMin[1] },
 		.resolution = GRID_RESOLUTION,
 		.cellSize = cellSize,
-		.density = active.FogDensity * (currentPlace ? currentPlace->density : 1.0f),
+		.density = active.FogDensity * (currentPlace ? currentPlace->density : std::lerp(LEAST_DENSITY, 1.0f, fogginess)),
 		.stepCount = settings.Samples,
 		// To the loaded landscape's edge: settled fog past the simulated grid, fading out where Exponential Height Fog takes over
 		.maxDistance = (FluidFieldSim::GroundTiles::LAND_REACH + 0.5f) * FluidFieldSim::LandscapeCache::CELL_UNITS,

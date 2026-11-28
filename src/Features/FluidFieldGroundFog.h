@@ -233,6 +233,9 @@ private:
 	 * the default's (TIMESCALE), never slower (timescale 0, a paused clock, keeps the tuned rates). */
 	float timeRate = 1.0f;
 	static constexpr float TIMESCALE = 20.0f;
+	/** @brief 5l10: outdoors the density follows the fogginess too (the hour and the weather), from this share of Density at
+	 * fogginess 0 to all of it at 1: a thinning fog thins as well as shrinks. */
+	static constexpr float LEAST_DENSITY = 0.4f;
 	std::array<float, 5> fogTerms{};
 	bool snapFogginess = true;      ///< The next update takes the fogginess at once (a load, a reset)
 	float debugFogginess = -0.05f;  ///< 5j: debug, not saved: the fogginess forced (under 0: off)
