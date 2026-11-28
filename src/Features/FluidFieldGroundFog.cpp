@@ -204,6 +204,8 @@ void FluidFieldGroundFog::DrawDebugSection()
 	Tooltip(T(TKEY("debug_noise_flow_tooltip"), "Tuning, not saved. How many times the fog's own speed its clump pattern scrolls at. 0: the pattern moves only with the curls a mover leaves. It was fixed at 6."));
 	ImGui::SliderFloat(T(TKEY("debug_fogginess"), "Fogginess Override"), &debugFogginess, -0.05f, 1.0f, debugFogginess < 0.0f ? T(TKEY("debug_fogginess_off"), "off") : "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	Tooltip(T(TKEY("debug_fogginess_tooltip"), "Tuning, not saved. Forces how foggy it is, 0 none to 1 full: receptive places (hollows, valleys, still water) fill first and clear last. Left of 0: off, the hour, weather, season and wind decide."));
+	ImGui::Checkbox(T(TKEY("debug_follow_timescale"), "Fog Follows Timescale"), &followTimescale);
+	Tooltip(T(TKEY("debug_follow_timescale_tooltip"), "Tuning, not saved. The fog forms, clears and follows the hour and weather as many times faster as the timescale is over 20 (never slower), so at a showcase's timescale it keeps up with the clock. Off: real seconds, as tuned."));
 	ImGui::SliderFloat(T(TKEY("debug_noise_contrast"), "Clump Contrast"), &noiseContrast, 0.5f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	Tooltip(T(TKEY("debug_noise_contrast_tooltip"), "Tuning, not saved. Stretches the clump pattern round its middle. Higher: the layer breaks into clearer clumps and gaps."));
 }
@@ -637,8 +639,11 @@ void FluidFieldGroundFog::UpdateFogginess(float a_deltaTime)
 		snowShare = F::SnowShare(calendar->GetMonth());
 		fogTerms = { hour, weather, ehf, season, thin };
 	}
-	// Smooth by the weather's blend and the hour already; eased so a forced weather or a cell change does not strip it at once
-	const float ease = snapFogginess ? 1.0f : 1.0f - std::exp(-a_deltaTime / ActiveSettings().EaseIn);
+	// Smooth by the weather's blend and the hour already; eased so a forced weather or a cell change does not strip it at once;
+	// 5l6: with the debug toggle, in game time over the default timescale, so it keeps up with the hours at a showcase's
+	// timescale
+	timeRate = followTimescale && calendar && calendar->timeScale ? std::max(calendar->timeScale->value / TIMESCALE, 1.0f) : 1.0f;
+	const float ease = snapFogginess ? 1.0f : 1.0f - std::exp(-a_deltaTime * timeRate / ActiveSettings().EaseIn);
 	fogginess += (target - fogginess) * ease;
 	windStrip += (strip - windStrip) * ease;
 	weatherFog += (weather - weatherFog) * ease;
@@ -654,7 +659,7 @@ FluidFieldSim::FogLayerParams FluidFieldGroundFog::MakeLayer() const
 	const float amount = currentPlace ? currentPlace->amount : 1.0f;
 	layer.groundThickness = active.GroundThickness * amount;
 	layer.poolDepth = std::max(active.PoolDepth, layer.groundThickness);
-	layer.sourceRate = 1.0f / active.EaseIn;
+	layer.sourceRate = timeRate / active.EaseIn;
 	// 5j: the engine's live wind, blended across weather changes as the sky is: Sky::windSpeed 0 to 1, Sky::windAngle
 	// counter-clockwise from +x, the way rain and snow drift (TreeWind.hlsli)
 	if (const auto* sky = RE::Sky::GetSingleton(); sky && !currentPlace) {

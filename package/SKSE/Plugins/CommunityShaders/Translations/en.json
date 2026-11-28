@@ -1346,6 +1346,8 @@
     "feature.fluid_field_ground_fog.debug_fogginess": "Fogginess Override",
     "feature.fluid_field_ground_fog.debug_fogginess_off": "off",
     "feature.fluid_field_ground_fog.debug_fogginess_tooltip": "Tuning, not saved. Forces how foggy it is, 0 none to 1 full: receptive places (hollows, valleys, still water) fill first and clear last. Left of 0: off, the hour, weather, season and wind decide.",
+    "feature.fluid_field_ground_fog.debug_follow_timescale": "Fog Follows Timescale",
+    "feature.fluid_field_ground_fog.debug_follow_timescale_tooltip": "Tuning, not saved. The fog forms, clears and follows the hour and weather as many times faster as the timescale is over 20 (never slower), so at a showcase's timescale it keeps up with the clock. Off: real seconds, as tuned.",
     "feature.fluid_field_ground_fog.debug_ground": "Show Ground Map",
     "feature.fluid_field_ground_fog.debug_ground_tooltip": "Colours every surface by what the fog takes it for: green ground fog may form on, red rock, yellow too steep, cyan water, grey not ground, blue not built yet (the loaded landscape). Striped: still being built. Brighter: fog lying there.",
     "feature.fluid_field_ground_fog.debug_navmesh": "Show Navmesh",

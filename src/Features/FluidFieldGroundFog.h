@@ -227,9 +227,14 @@ private:
 	/** @brief 5j: how foggy it is (FogShare.hlsli Fogginess) and the weather's share (WeatherFog), eased over Ease In; 1 and 0
 	 * indoors. fogTerms: this frame's hour, weather, EHF ratio, season and wind thinning (the debug section). */
 	float fogginess = 1.0f, weatherFog = 0.0f, windStrip = 0.0f;  ///< 5l4: windStrip, FogLayerParams' (the fogginess is the calm's)
+	/** @brief 5l6: how much faster than tuned the fog forms, evaporates and follows the fogginess: the game's timescale over
+	 * the default's (TIMESCALE), never slower (timescale 0, a paused clock, keeps the tuned rates). */
+	float timeRate = 1.0f;
+	static constexpr float TIMESCALE = 20.0f;
 	std::array<float, 5> fogTerms{};
 	bool snapFogginess = true;      ///< The next update takes the fogginess at once (a load, a reset)
 	float debugFogginess = -0.05f;  ///< 5j: debug, not saved: the fogginess forced (under 0: off)
+	bool followTimescale = false;   ///< 5l6: debug, not saved: forming and evaporation follow the timescale (timeRate)
 	float snowShare = 0.0f;         ///< 5j: snow's receptivity this season (Fogginess::SnowShare), outdoors
 	void UpdateFogginess(float a_deltaTime);
 	/** @brief World units per second a running actor shoves the fog aside, at Stir 1. */
