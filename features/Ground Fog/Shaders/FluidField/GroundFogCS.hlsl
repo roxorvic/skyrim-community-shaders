@@ -1951,6 +1951,7 @@ static const float BLUR_SPREAD = 1.2;
 		float weights = 0.0;
 		float nearestGap = 1e30;
 		float4 nearest = float4(0.0, 0.0, 0.0, 1.0);
+		int2 nearestTexel = centre;
 		[unroll] for (int dy = -1; dy <= 1; dy++)
 		{
 			[unroll] for (int dx = -1; dx <= 1; dx++)
@@ -1964,11 +1965,15 @@ static const float BLUR_SPREAD = 1.2;
 				if (gap < nearestGap) {
 					nearestGap = gap;
 					nearest = sample;
+					nearestTexel = centre + int2(dx, dy);
 				}
 			}
 		}
-		// No texel on this pixel's surface (a thin edge): the closest in distance
-		fog = weights > 1e-3 ? fog / weights : nearest;
+		// No texel on this pixel's surface (a thin edge): the closest in distance. 5k7: none where the pixel is nearer than that
+		// texel's fog (a grass blade in front of it; this frame's fog distance, bound with the haze)
+		const bool beforeFog = hazeSize.x > 0 && distance < FogHalfDistanceNow[clamp(nearestTexel, 0, halfMax)].y;
+		fog = weights > 1e-3 ? fog / weights : beforeFog ? float4(0.0, 0.0, 0.0, 1.0) :
+		                                                   nearest;
 		if (fog.a >= 0.999)
 			continue;
 		const float4 scene = MainRW[pixel];
