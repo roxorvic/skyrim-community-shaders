@@ -115,6 +115,9 @@ struct UnifiedWater : OverlayFeature
 
 	virtual bool IsCore() const override { return true; }
 
+	/** @brief 5j: the Tamriel flowmap (Ground Fog's still water), null before DataLoaded made it. */
+	const Flowmap* GetFlowmap() const { return flowmap; }
+
 	/** @brief Installs engine hooks for water mesh replacement and worldspace handling. */
 	virtual void PostPostLoad() override;
 

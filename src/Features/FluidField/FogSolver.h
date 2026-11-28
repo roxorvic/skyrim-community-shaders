@@ -25,6 +25,9 @@ namespace FluidFieldSim
 		std::array<float, 256> slotYouth{};         ///< 5g: GroundTiles::GetSlotYouth (zero: grown)
 		std::array<float, 28> landYouth{};          ///< 5g: GroundTiles::GetLandYouth
 		bool anyYoung = false;                      ///< 5g: GroundTiles::AnyYoung
+		/** @brief 5j: Unified Water's Tamriel flowmap (FogBedCS Stillness), null where none; world xy to its uv: times xy, plus zw. */
+		ID3D11ShaderResourceView* flow = nullptr;
+		float flowUV[4]{};
 	};
 
 	/** @brief The layer's look and behaviour for a step. */
@@ -44,6 +47,7 @@ namespace FluidFieldSim
 		float fogginess = 1.0f;   ///< 5j: how foggy it is, 0 none to 1 (FogShare.hlsli)
 		float weatherFog = 0.0f;  ///< 5j: the weather's own share of it
 		float snowShare = 0.8f;   ///< 5j: snow's receptivity this season (Fogginess::SnowShare); a change rebuilds every bed
+		bool waterForms = true;   ///< 5j: still water forms its own layer (false indoors: fogless there for now)
 		float drift = 25.0f;      ///< Ambient drift (slow eddies the fog wanders in), world units per second
 		float time = 0.0f;        ///< Seconds, for the ambient drift
 		float rain = 0.0f;        ///< How hard it rains, 0 to 1
@@ -182,9 +186,11 @@ namespace FluidFieldSim
 			float landYouth[28];
 			std::uint32_t anyYoung;
 			float windPhase, storminess, fogginess;  ///< 5j: FogCommon.hlsli WindPhase, Storminess, Fogginess, WeatherFog
-			float weatherFog, snowShare, pad[2];
+			float weatherFog, snowShare;
+			std::uint32_t hasFlow, waterForms;  ///< 5j: FogCommon.hlsli HasFlow, WaterForms, FlowUV
+			float flowUV[4];
 		};
-		static_assert(sizeof(Constants) == 1232 + 192 * 16 + 72 * 16 + 16);
+		static_assert(sizeof(Constants) == 1232 + 192 * 16 + 72 * 16 + 32);
 
 		static Layer CreateLayer(ID3D11Device* device, std::uint32_t resolution, std::uint32_t slices, DXGI_FORMAT format, const NameFn& name, const char* label);
 		static Buffer CreateMoverBuffer(ID3D11Device* device, const NameFn& name, const char* label);
@@ -224,6 +230,8 @@ namespace FluidFieldSim
 		std::uint32_t lastLandVersion = 0;
 		ID3D11ShaderResourceView* lastLand = nullptr;
 		float lastSnowShare = 0.0f;  ///< 5j
+		ID3D11ShaderResourceView* lastFlow = nullptr;
+		bool lastWaterForms = true;
 		float lastCellSize = 0.0f;
 		Layer flux[2];  ///< Ping-pong; flux[0] holds the step's result
 		/** @brief Items 9a/9b (FogCommon.hlsli SWIRL_CELLS, CARRY_TEXELS); swirl[0] and pressure[0] hold each step's result. */

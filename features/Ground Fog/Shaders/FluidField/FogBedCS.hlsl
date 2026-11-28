@@ -11,6 +11,8 @@
 
 Texture2D<float4> GroundTiles : register(t0);  // x top height, y flags, z lower height, w flags
 Texture2D<float2> LandMap : register(t1);
+Texture2D<float4> FlowMap : register(t2);  // 5j: Unified Water's Tamriel flowmap (b strength, a mask); HasFlow 0: none
+SamplerState LinearSampler : register(s0);
 RWTexture2DArray<float4> Bed : register(u0);        // Per level: x height, y fog source share, z kind, w ceiling (5a5, 5d1)
 RWTexture2DArray<float2> DrawFloor : register(u1);  // Per level, for the draw: x the mean floor, y the share that carries fog
 
@@ -52,6 +54,23 @@ float Receptivity(float2 centre, float height)
 	}
 	const float hollow = count >= 6.0 ? sum / count - height : 0.0;
 	return max(R_BASE, max(smoothstep(HOLLOW_FROM, HOLLOW_FULL, hollow), HasLand != 0 ? LandReceptivity(LandMap, LandCell, centre, SnowShare) : 0.0));
+}
+
+/** 5j: a flowing water's strength where the flowmap has none (outside Tamriel, a mod's river without its own flow textures). */
+static const float FLOW_FALLBACK = 0.6;
+
+/** 5j: how still the water at xy is, 1 still to 0 fast: water whose type flows (rivers, LandFlowing) at the strength of
+ * Unified Water's flowmap where it has data there, FLOW_FALLBACK where not; lakes, the sea and cell water are still. */
+float Stillness(float2 xy)
+{
+	const float flowing = HasLand != 0 ? LandFlowing(LandMap, LandCell, xy) : 0.0;
+	float strength = FLOW_FALLBACK;
+	if (HasFlow != 0 && flowing > 0.0) {
+		const float2 uv = xy * FlowUV.xy + FlowUV.zw;
+		const float4 flow = all(uv >= 0.0) && all(uv <= 1.0) ? FlowMap.SampleLevel(LinearSampler, uv, 1) : 0.0;
+		strength = lerp(FLOW_FALLBACK, flow.b, flow.a);
+	}
+	return 1.0 - flowing * strength;
 }
 
 /** A level's bed from its floors' summary: the highest, its flags, how many fog may form on and how many are water; 5d1:
@@ -119,8 +138,7 @@ float4 MakeBed(float height, uint flags, float count, float forming, float water
 		flags[j] = fl;
 		origins[j] = o;
 	}
-	// Per cluster: x its floors, y how many fog may form on, z how many are water, w how many carry fog (not rock, steep or
-	// water); and the sum and count of its floors that are not rock (the draw ignores rock and log tops: their own surfaces
+	// Per cluster: x its floors, y how many fog may form on, z how many are water, w how many carry fog (not rock or steep); and the sum and count of its floors that are not rock (the draw ignores rock and log tops: their own surfaces
 	// hide the fog behind them, and the 8-unit map caught them in stripes), its highest member and that one's flags
 	float4 counts[2] = { float4(0.0, 0.0, 0.0, 0.0), float4(0.0, 0.0, 0.0, 0.0) };
 	float4 members[2] = { float4(0.0, 0.0, -1e30, 0.0), float4(0.0, 0.0, -1e30, 0.0) };
@@ -149,7 +167,7 @@ float4 MakeBed(float height, uint flags, float count, float forming, float water
 			continue;
 		const uint f = flags[k];
 		const bool rock = (f & TILE_ROCK) != 0;
-		counts[cluster] += float4(1.0, (f & TILE_MAY_FORM) ? 1.0 : 0.0, (f & TILE_WATER) ? 1.0 : 0.0, (f & (TILE_ROCK | TILE_STEEP | TILE_WATER)) ? 0.0 : 1.0);
+		counts[cluster] += float4(1.0, (f & TILE_MAY_FORM) ? 1.0 : 0.0, (f & TILE_WATER) ? 1.0 : 0.0, (f & (TILE_ROCK | TILE_STEEP | (WaterForms != 0 ? 0u : TILE_WATER))) ? 0.0 : 1.0);  // 5j: over water where it forms
 		members[cluster].xy += rock ? 0.0 : float2(heights[k], 1.0);
 		members[cluster].zw = float2(heights[k], float(f));
 	}
@@ -186,12 +204,14 @@ float4 MakeBed(float height, uint flags, float count, float forming, float water
 		float landForming, landWater;
 		const float land = HasLand != 0 ? LandHeight(LandMap, LandCell, (float2(cell) + 0.5) * CellSize, landForming, landWater) : LAND_NONE;
 		topBed = land > LAND_NONE ? float4(land, landForming, landWater > 0.5 ? KIND_WATER : KIND_GROUND, 1e30) : float4(0.0, 0.0, KIND_CLOSED, 1e30);
-		topFloor = float2(land > LAND_NONE ? land : NO_FLOOR, landForming);
+		topFloor = float2(land > LAND_NONE ? land : NO_FLOOR, landForming + landWater);
 	}
-	// 5j: a ground level's forming share times how receptive the place is, its own top's
-	const float receptive = Receptivity((float2(cell) + 0.5) * CellSize, topBed.x);
-	topBed.y *= topBed.z == KIND_GROUND ? receptive : 1.0;
-	lowerBed.y *= lowerBed.z == KIND_GROUND ? receptive : 1.0;
+	// 5j: a ground level's forming share times how receptive the place is, its own top's; water's how still it is (none indoors)
+	const float2 centre = (float2(cell) + 0.5) * CellSize;
+	const float receptive = Receptivity(centre, topBed.x);
+	const float still = WaterForms != 0 ? Stillness(centre) : 0.0;
+	topBed.y = topBed.z == KIND_WATER ? still : topBed.y * (topBed.z == KIND_GROUND ? receptive : 1.0);
+	lowerBed.y = lowerBed.z == KIND_WATER ? still : lowerBed.y * (lowerBed.z == KIND_GROUND ? receptive : 1.0);
 	Bed[uint3(id.xy, 0)] = topBed;
 	Bed[uint3(id.xy, 1)] = lowerBed;
 	DrawFloor[uint3(id.xy, 0)] = topFloor;

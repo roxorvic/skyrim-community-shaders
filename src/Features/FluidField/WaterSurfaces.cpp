@@ -58,6 +58,7 @@ namespace FluidFieldSim
 			for (const auto& waterObject : waterSystem->waterObjects) {
 				if (!waterObject)
 					continue;
+				const bool flowing = waterObject->waterType && waterObject->waterType->flags.any(RE::TESWaterForm::Flag::kEnableFlowmap);
 				for (const auto& bound : waterObject->multiBounds) {
 					if (!bound || bound->size.z > MAX_FLAT_BOUND_HALF_HEIGHT)
 						continue;
@@ -65,7 +66,8 @@ namespace FluidFieldSim
 						.minY = bound->center.y - bound->size.y,
 						.maxX = bound->center.x + bound->size.x,
 						.maxY = bound->center.y + bound->size.y,
-						.height = bound->center.z });
+						.height = bound->center.z,
+						.flowing = flowing });
 				}
 			}
 		}
@@ -105,7 +107,7 @@ namespace FluidFieldSim
 		for (const auto& surface : surfaces) {
 			if (surface.maxX < a_minX || surface.minX > a_maxX || surface.maxY < a_minY || surface.minY > a_maxY)
 				continue;
-			a_planes.push_back({ surface.minX, surface.minY, surface.maxX, surface.maxY, surface.height });
+			a_planes.push_back({ surface.minX, surface.minY, surface.maxX, surface.maxY, surface.height, surface.flowing });
 		}
 		if (hasInteriorWater) {
 			a_planes.push_back({ a_minX, a_minY, a_maxX, a_maxY, interiorWater });

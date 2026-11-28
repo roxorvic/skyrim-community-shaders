@@ -74,6 +74,8 @@ namespace FluidFieldSim
 		/** @brief 5j: a land map texel's flags plus these times its receptivity and its snow's share in 255ths (LandMap.hlsli
 		 * LAND_RECEPTIVE, LAND_SNOW); under 2^24, exact in its float. */
 		constexpr float LAND_RECEPTIVE = 16.0f, LAND_SNOW = 4096.0f;
+		/** @brief 5j: a land map flag: its water flows (LandMap.hlsli LAND_FLOWING). */
+		constexpr uint32_t LAND_FLOWING = 2;
 	}
 
 	GroundMeshes::ModelClass GroundMeshes::Classify(const RE::TESObjectREFR& a_ref)
@@ -569,7 +571,7 @@ namespace FluidFieldSim
 							for (const auto& plane : planes) {
 								if (px >= plane.minX && px <= plane.maxX && py >= plane.minY && py <= plane.maxY && plane.height > height) {
 									height = plane.height;
-									flags = WATER;
+									flags = plane.flowing ? WATER | LAND_FLOWING : WATER;
 								}
 							}
 							const float fx = (static_cast<float>(x) + 0.5f) * LAND_TEXEL / LandscapeCache::VERT_SPACING, fy = (static_cast<float>(y) + 0.5f) * LAND_TEXEL / LandscapeCache::VERT_SPACING;

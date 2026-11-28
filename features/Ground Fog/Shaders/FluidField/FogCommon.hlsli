@@ -44,6 +44,9 @@ cbuffer FogCB : register(b0)
 	float Fogginess;       // 5j: how foggy it is, 0 none to 1 (FogShare.hlsli)
 	float WeatherFog;      // 5j: the weather's own share of it
 	float SnowShare;       // 5j: snow's receptivity this season (Fogginess::SnowShare); a change rebuilds every bed
+	uint HasFlow;          // 5j: Unified Water's flowmap is bound (FogBedCS Stillness)
+	uint WaterForms;       // 5j: still water forms its own layer (0 indoors: water stays fogless there for now)
+	float4 FlowUV;         // 5j: world xy to the flowmap's uv: times xy, plus zw
 };
 
 /** Bed kinds (FogBed z). */

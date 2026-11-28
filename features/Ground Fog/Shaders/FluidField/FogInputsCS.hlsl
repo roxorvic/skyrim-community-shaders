@@ -27,6 +27,8 @@ static const float SLOPE_SOURCE = 0.35;
 float Settled(int2 cell, uint level, float4 bed)
 {
 	const float2 share = FogShares(bed);
+	if (bed.z == KIND_WATER)
+		return GroundThickness * share.x;
 	if (bed.z != KIND_GROUND || bed.y <= 0.0)
 		return 0.0;
 	if (level == 1)
@@ -135,12 +137,11 @@ float Curl(int2 cell, uint level)
 	if (seedYouth > 0.0 && seedYouth <= 1.0)
 		depth = max(depth, Settled(cell, level, bed));
 	// 5j: toward the share of Ground Thickness the place holds at this fogginess, over its share of Pool Depth evaporating: as
-	// the fogginess falls the fog leaves, the most receptive places last. Over water fog forms none and is not drawn (for
-	// now), but it is no sink: shores do not drain into lakes and vanish
+	// the fogginess falls the fog leaves, the most receptive places last; still water forms its own layer, fast water little
 	{
 		const float2 share = FogShares(bed);
-		if (bed.z == KIND_GROUND)
-			depth += max(GroundThickness * share.x - depth, 0.0) * saturate(SourceRate * Forming(bed) * Flatness(cell, level, bed.x) * DeltaTime);
+		if (bed.z == KIND_GROUND || bed.z == KIND_WATER)
+			depth += max(GroundThickness * share.x - depth, 0.0) * saturate(SourceRate * (bed.z == KIND_GROUND ? Forming(bed) : 1.0) * Flatness(cell, level, bed.x) * DeltaTime);
 		depth -= max(depth - PoolDepth * share.y, 0.0) * saturate(EvaporateRate * DeltaTime);
 	}
 	// A cut is the share cleared in a step at CUT_RATE steps a second, so fires and spells clear alike at any frame rate

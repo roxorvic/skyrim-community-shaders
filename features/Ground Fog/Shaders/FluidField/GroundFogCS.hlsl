@@ -294,10 +294,9 @@ float HenyeyGreenstein(float cosTheta, float g)
 	return (1.0 - g2) / (4.0 * Math::PI * pow(max(1.0 + g2 - 2.0 * g * cosTheta, 1e-4), 1.5));
 }
 
-/** The middle tier where no tile is resident: the loaded landscape, bilinear, and its share fog may form on (not water). */
-float LandGround(float2 xy, out float forming)
+/** The middle tier where no tile is resident: the loaded landscape, bilinear, its share fog may form on and its share water. */
+float LandGround(float2 xy, out float forming, out float water)
 {
-	float water;
 	return LandHeight(LandMap, LandCell, xy, forming, water);
 }
 
@@ -347,14 +346,14 @@ float Ground(float3 position, out float forming, out float carries, out float ce
 		const float w = (offset.x ? f.x : 1.0 - f.x) * (offset.y ? f.y : 1.0 - f.y) * (abs(g.x - reference) < LEVEL_STEP ? 1.0 : 0.0);
 		height += g.x * w;
 		form += ((uint(g.y) & TILE_MAY_FORM) ? 1.0 : 0.0) * w;
-		carry += ((uint(g.y) & (TILE_ROCK | TILE_STEEP | TILE_WATER)) ? 0.0 : 1.0) * w;
+		carry += ((uint(g.y) & (TILE_ROCK | TILE_STEEP | (SharedData::InInterior ? TILE_WATER : 0u))) ? 0.0 : 1.0) * w;  // 5j: over water outdoors
 		weights += w;
 	}
 	const bool resident = nearestTexel.x > NO_GROUND;
-	float landForming = 0.0;
-	const float land = resident ? NO_GROUND : LandGround(position.xy, landForming);
+	float landForming = 0.0, landWater = 0.0;
+	const float land = resident ? NO_GROUND : LandGround(position.xy, landForming, landWater);
 	forming = resident ? form / max(weights, 1e-4) : landForming;
-	carries = resident ? carry / max(weights, 1e-4) : landForming;
+	carries = resident ? carry / max(weights, 1e-4) : landForming + landWater;
 	return !resident ? land : weights > 1e-4 ? height / weights :
 	                                           reference;
 }
@@ -1444,7 +1443,7 @@ float CellLightPacked(uint3 texel, int2 cell, float3 lightPoint, float floorHeig
 		const float4 column = Column[texel];
 		const float2 drawFloor = DrawFloor[texel];
 		const bool open = bed.z != 2.0 && drawFloor.x > NO_FLOOR;
-		const float settled = bed.z == 0.0 ? FarDepth * Forming(bed) * FogShare(bed.y) * grown : 0.0;  // 5j: as the sim settles it
+		const float settled = FarDepth * FogShares(bed).x * (bed.z == 0.0 ? Forming(bed) : 1.0) * grown;  // 5j: as the sim settles it
 		// A top-level cell under a rock or log (the sim keeps fog out of it whole; floorless where wholly covered): filled
 		// from the ground cells round it, radially weighted, so the march's 2 x 2 blend never steps at a log's foot (its
 		// edge traced the cell grid); the log's own surface draws the edge. 5a1: only from the neighbours within a level of the

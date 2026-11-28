@@ -172,6 +172,9 @@ namespace FluidFieldSim
 		c.fogginess = layer.fogginess;
 		c.weatherFog = layer.weatherFog;
 		c.snowShare = layer.snowShare;
+		c.hasFlow = ground.flow ? 1 : 0;
+		c.waterForms = layer.waterForms ? 1 : 0;
+		std::copy_n(ground.flowUV, 4, c.flowUV);
 		c.drift = layer.drift;
 		c.time = layer.time;
 		c.rain = layer.rain;
@@ -186,7 +189,8 @@ namespace FluidFieldSim
 		for (std::size_t i = 0; i < 256; i++)
 			c.slots[i * 4 + 3] = std::equal(&ground.slots[i * 4], &ground.slots[i * 4 + 4], &lastSlots[i * 4]) ? 0 : 1;
 		c.bedAll = !seeded || grid.cellSize != lastCellSize || ground.tileMin[0] != lastTileMin[0] || ground.tileMin[1] != lastTileMin[1] ||
-		                   ground.landCell[0] != lastLandCell[0] || ground.landCell[1] != lastLandCell[1] || ground.landVersion != lastLandVersion || ground.land != lastLand || layer.snowShare != lastSnowShare ?
+		                   ground.landCell[0] != lastLandCell[0] || ground.landCell[1] != lastLandCell[1] || ground.landVersion != lastLandVersion || ground.land != lastLand || layer.snowShare != lastSnowShare ||
+		                   ground.flow != lastFlow || layer.waterForms != lastWaterForms ?
 		               1u :
 		               0u;
 		lastSlots = ground.slots;
@@ -195,6 +199,8 @@ namespace FluidFieldSim
 		lastLandVersion = ground.landVersion;
 		lastLand = ground.land;
 		lastSnowShare = layer.snowShare;
+		lastFlow = ground.flow;
+		lastWaterForms = layer.waterForms;
 		lastCellSize = grid.cellSize;
 		c.tileMin[0] = ground.tileMin[0];
 		c.tileMin[1] = ground.tileMin[1];
@@ -266,7 +272,7 @@ namespace FluidFieldSim
 	{
 		ID3D11SamplerState* samplers[] = { sampler.get(), wrapSampler.get() };
 		context->CSSetSamplers(0, 2, samplers);
-		ID3D11ShaderResourceView* srvs[] = { ground.tiles, ground.land };
+		ID3D11ShaderResourceView* srvs[] = { ground.tiles, ground.land, ground.flow };
 		ID3D11UnorderedAccessView* uavs[] = { bed.uav.get(), drawFloor.uav.get() };
 		Dispatch(context, bedCS.get(), srvs, uavs, 0, 1);
 	}

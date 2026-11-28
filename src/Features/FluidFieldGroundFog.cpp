@@ -13,6 +13,7 @@
 #include "Features/ScreenSpaceGI.h"
 #include "Features/Skylighting.h"
 #include "Features/TerrainShadows.h"
+#include "Features/UnifiedWater.h"
 #include "Features/ViewAtmosphere.h"
 #include "Features/VolumetricLighting.h"
 #include "Features/VolumetricShadows.h"
@@ -564,6 +565,20 @@ FluidFieldSim::FogGround FluidFieldGroundFog::MakeGround() const
 	out.slotYouth = ground.GetSlotYouth();
 	out.landYouth = ground.GetLandYouth();
 	out.anyYoung = ground.AnyYoung();
+	// 5j: Unified Water's flowmap, in Tamriel only (it is built from Tamriel's flow textures): x = (x / 4096 + offset x) * 64 /
+	// width, y flipped (UnifiedWater/Flowmap.cpp GenerateFlowmap)
+	static const auto* tamriel = RE::TESForm::LookupByEditorID<RE::TESWorldSpace>("Tamriel");
+	const auto* tes = RE::TES::GetSingleton();
+	RE::NiPointer<RE::NiSourceTexture> flowTexture;
+	if (const auto* flowmap = globals::features::unifiedWater.loaded ? globals::features::unifiedWater.GetFlowmap() : nullptr;
+		flowmap && tamriel && tes && !tes->interiorCell && tes->GetRuntimeData2().worldSpace == tamriel && flowmap->TryGetFlowmap(flowTexture)) {
+		const float width = static_cast<float>(flowmap->GetWidth()), height = static_cast<float>(flowmap->GetHeight());
+		out.flow = flowTexture->rendererTexture->resourceView;
+		out.flowUV[0] = 64.0f / (4096.0f * width);
+		out.flowUV[1] = -64.0f / (4096.0f * height);
+		out.flowUV[2] = static_cast<float>(flowmap->GetOffsetX()) * 64.0f / width;
+		out.flowUV[3] = 1.0f - static_cast<float>(flowmap->GetOffsetY()) * 64.0f / height;
+	}
 	return out;
 }
 
@@ -650,6 +665,7 @@ FluidFieldSim::FogLayerParams FluidFieldGroundFog::MakeLayer() const
 	layer.fogginess = fogginess;
 	layer.weatherFog = weatherFog;
 	layer.snowShare = snowShare;
+	layer.waterForms = !currentPlace;  // Victor: dungeon water stays fogless until the interior kinds (Q1)
 	layer.time = fogTime;
 	// How hard it rains, from Wetness Effects (its puddle ripples read the same)
 	if (globals::features::wetnessEffects.loaded && !currentPlace) {

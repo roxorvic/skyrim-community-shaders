@@ -47,7 +47,8 @@ namespace
 	enum : std::uint32_t
 	{
 		MAY_FORM = 1,
-		ROCK = 2
+		ROCK = 2,
+		WATER = 8
 	};
 
 	/** @brief Resolves `#include "FluidField/..."` against the features' shader roots, which the game merges into one folder. */
@@ -791,6 +792,30 @@ int main(int argc, char** argv)
 		const float summer = snowBed();
 		pass &= Check("18. snow by the season, rebuilt", std::abs(winter - F::SNOW_SHARE) < 0.01f && std::abs(summer - std::max(0.3f, F::SnowShare(6))) < 0.01f && F::SnowShare(0) > F::SnowShare(9) && F::SnowShare(9) > F::SnowShare(3) && F::SnowShare(3) > F::SnowShare(6),
 			std::format("snow's bed share in winter {:.3f}, in summer {:.3f}", winter, summer));
+	}
+
+	// 19. 5j: still water forms its own layer, half Ground Thickness; where the weather's fog over it is thicker it takes that,
+	//     never both; indoors (waterForms off) none. A pond of still water (no flowing water in the land map) at the game's rates
+	{
+		const auto pond = [&](float a_fogginess, float a_weatherFog, bool a_forms = true) {
+			FogLayerParams layer;
+			layer.drift = 0.0f;
+			layer.fogginess = a_fogginess;
+			layer.weatherFog = a_weatherFog;
+			layer.waterForms = a_forms;
+			Run run(gpu, solver, [&](float, float) { return std::pair{ 0.0f, std::uint32_t{ WATER } }; });
+			run.Step(layer, 1);
+			const float seeded = run.Depth()[At(N / 2, N / 2)];
+			run.Step(layer, 300);
+			return std::pair{ seeded, run.Depth()[At(N / 2, N / 2)] };
+		};
+		const auto [ownSeeded, own] = pond(1.0f, 0.0f);
+		const auto [bothSeeded, both] = pond(1.0f, 1.0f);
+		const auto [noneSeeded, none] = pond(0.0f, 0.0f);
+		const auto [indoorSeeded, indoor] = pond(1.0f, 0.0f, false);
+		pass &= Check("19. still water's own layer", std::abs(ownSeeded - 10.0f) < 1e-3f && std::abs(own - 10.0f) < 0.05f && none < 1e-4f, std::format("{:.3f} seeded, {:.3f} after 10 s (10); at fogginess 0 {:.4f}", ownSeeded, own, none));
+		pass &= Check("19. none on water indoors", indoorSeeded == 0.0f && indoor == 0.0f, std::format("{:.4f} seeded, {:.4f} after 10 s", indoorSeeded, indoor));
+		pass &= Check("19. the thicker of it and the weather's", std::abs(bothSeeded - 20.0f) < 1e-3f && std::abs(both - 20.0f) < 0.05f, std::format("{:.3f} seeded, {:.3f} after 10 s (20, not 30)", bothSeeded, both));
 	}
 
 	std::printf("%s\n", pass ? "All cases passed" : "Some cases FAILED");

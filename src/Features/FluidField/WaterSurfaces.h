@@ -23,7 +23,8 @@ namespace FluidFieldSim
 			float minY = 0.0f;
 			float maxX = 0.0f;
 			float maxY = 0.0f;
-			float height = 0.0f;  ///< Bound centre height, as Skin's water lookup uses
+			float height = 0.0f;   ///< Bound centre height, as Skin's water lookup uses
+			bool flowing = false;  ///< 5j: its water type uses the flowmap (rivers; 89a73930f's flowScale)
 		};
 
 		/** @brief Rebuilds the surface list from the engine's water objects every few updates. Main thread only. */
@@ -37,6 +38,7 @@ namespace FluidFieldSim
 		{
 			float minX, minY, maxX, maxY;
 			float height;
+			bool flowing = false;  ///< 5j: as Surface's
 		};
 
 		/** @brief Every water plane overlapping a world box: water objects and touched cells' water (an interior's covers all). */
