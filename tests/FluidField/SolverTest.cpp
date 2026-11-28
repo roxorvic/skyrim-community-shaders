@@ -152,9 +152,9 @@ namespace
 			solver.Reset();
 		}
 
-		void Step(const FogLayerParams& a_layer, int a_steps, std::span<const Mover> a_pushers = {})
+		void Step(const FogLayerParams& a_layer, int a_steps, std::span<const Mover> a_pushers = {}, float a_dt = DT)
 		{
-			const StepParams grid{ .gridMin = { 0, 0 }, .cellSize = CELL, .deltaTime = DT };
+			const StepParams grid{ .gridMin = { 0, 0 }, .cellSize = CELL, .deltaTime = a_dt };
 			for (int i = 0; i < a_steps; i++)
 				solver.Step(gpu.context.get(), grid, a_layer, ground, FogMovers{ .pushers = a_pushers });
 		}
@@ -914,6 +914,25 @@ int main(int argc, char** argv)
 		const float frostRatio = destroyed(frost.cut, frost.shove, 24.0f, 300.0f) / destroyed(fire.cut, fire.shove, 24.0f, 300.0f);
 		pass &= Check("22. streams by element at 24 u", std::abs(newRatio / 0.5f - 1.0f) <= 0.1f && std::abs(frostRatio * 3.0f - 1.0f) <= 0.1f, std::format("fire 1, shock {:.2f}, frost {:.2f} (1, 0.5, 0.33 wanted)", newRatio, frostRatio));
 		pass &= Check("22. a beam clears less than a flame", oldRatio > 1.0f && newRatio < 0.6f, std::format("Sparks over Flames: old widths {:.2f}, one width {:.2f}", oldRatio, newRatio));
+	}
+
+	// 23. 5l3: hard rain on a flat at the test's rates for 20 s, at 30 and at 60 steps a second: the share of the dry layer it
+	//     leaves is the same at both (each struck cell dented once a tick, not once a step)
+	{
+		const auto kept = [&](float a_rain, float a_dt) {
+			FogLayerParams layer;
+			layer.drift = 0.0f;
+			layer.rain = a_rain;
+			Run run(gpu, solver, [&](float, float) { return std::pair{ 0.0f, std::uint32_t{ MAY_FORM } }; });
+			const int steps = static_cast<int>(std::round(20.0f / a_dt));
+			for (int i = 0; i < steps; i++) {
+				layer.time = static_cast<float>(i) * a_dt;
+				run.Step(layer, 1, {}, a_dt);
+			}
+			return Sum(run.Depth());
+		};
+		const float dry = kept(0.0f, DT), at30 = kept(1.0f, DT) / dry, at60 = kept(1.0f, 0.5f * DT) / dry;
+		pass &= Check("23. rain dents alike at any frame rate", std::abs(at60 / at30 - 1.0f) < 0.05f, std::format("kept {:.2f} at 30 steps a second, {:.2f} at 60", at30, at60));
 	}
 
 	std::printf("%s\n", pass ? "All cases passed" : "Some cases FAILED");

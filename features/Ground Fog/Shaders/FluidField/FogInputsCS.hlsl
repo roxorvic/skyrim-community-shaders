@@ -146,12 +146,13 @@ float Curl(int2 cell, uint level)
 	}
 	// A cut is the share cleared in a step at CUT_RATE steps a second, so fires and spells clear alike at any frame rate
 	depth *= pow(1.0 - cut, DeltaTime * CUT_RATE);
-	// Rain: each tick, a share of the top level's cells is struck (as CS's puddle ripples, from intensity and time)
+	// Rain: each tick, a share of the top level's cells is struck (as CS's puddle ripples, from intensity and time); 5l3: once,
+	// on the step its tick starts (a tick spans several steps: at 60 fps each struck cell was dented three times)
 	if (Rain > 0.0 && level == 0 && Open(cell, bed.x + depth)) {
 		static const float TICKS = 20.0, STRUCK = 0.006, DENT = 0.35;
 		uint h = asuint(cell.x) * 374761393u + asuint(cell.y) * 668265263u + uint(Time * TICKS) * 2246822519u;
 		h = (h ^ (h >> 13)) * 1274126177u;
-		if (float((h ^ (h >> 16)) & 0xFFFF) / 65535.0 < Rain * STRUCK)
+		if (uint(Time * TICKS) != uint(max(Time - DeltaTime, 0.0) * TICKS) && float((h ^ (h >> 16)) & 0xFFFF) / 65535.0 < Rain * STRUCK)
 			depth *= 1.0 - DENT;
 	}
 	Depth[id] = max(depth, 0.0);
