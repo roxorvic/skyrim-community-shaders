@@ -257,6 +257,10 @@ static const float2 LOD_DETAIL_DRIFT = float2(24.0, 14.0);
 static const float2 LOD_DETAIL_RANGE = float2(0.55, 1.35);
 /** The fluff's furthest reach over the deepest fog: the band rays are clipped to. */
 static const float FLUFF_REACH = 1.0 + BILLOW + LIFT + WISP_REACH;
+/** 5l12: the depth, as a share of Ground Thickness, from which a free rim is at its full density (thinner under it); against
+ * a wall or rock (cellWall over 1 / WALL_RIM) the fog keeps 5g's 2 u fade (Victor: fog meeting a wall is pooled there). */
+static const float EDGE_DEPTH = 0.5;
+static const float WALL_RIM = 4.0;
 /** Share of MaxDistance over which the fog fades out at the end of the rays (5l11: and the distant fog in, wider: it switched). */
 static const float DISTANCE_FADE = 0.4;
 static const float TILE_TEXEL = 8.0;
@@ -592,6 +596,10 @@ static bool overCellTop = false;
 static float fogOverCellTop = 0.0;
 #endif
 
+/** 5l12: the share of the 2 x 2 cells round the last CellFog sample with no floor at or under it (a wall, a rock: they
+ * have no vote), 0 in the open and past the grid's interior. */
+static float cellWall = 0.0;
+
 /**
  * Inside the grid (past its edge band): the fog at a position from the cells (item 4), each cell's floor under it, and
  * their floors, fog and light bilinear (5a4). Returns the column as FogColumn; false in o_inside past the interior (the
@@ -601,6 +609,7 @@ float4 CellFog(float3 position, out bool o_inside, out float o_ground, out float
 {
 	o_settled = 0.0;
 	flowGradient = 0.0;
+	cellWall = 0.0;
 	o_local = 0.0;
 	o_ground = NO_GROUND;
 	o_carries = 0.0;
@@ -680,6 +689,7 @@ float4 CellFog(float3 position, out bool o_inside, out float o_ground, out float
 	o_settled = extra.y / total;
 	o_light = extra.zw / total;
 	o_local = local / total;
+	cellWall = 1.0 - total;
 	return column / total;
 }
 
@@ -801,8 +811,10 @@ float FogAt(float3 position, out float shading, out float upInLayer, out float2 
 	const float fog = max(body, wisps) * carries;
 	if (fog <= 0.0)
 		return 0.0;
-	// 5g: thin fog fades in over its first units (the early-outs at 0.5 stay, for the cost)
-	return Density * fog * below * Uncut(position) * Banks(position.xy) * RainHoles(position, ground) * smoothstep(0.5, 2.0, depth);
+	// 5g: thin fog fades in over its first units (the early-outs at 0.5 stay, for the cost); 5l12: over EDGE_DEPTH of the open
+	// layer's, so a pool's or a blob's free rim is less dense than its middle; not against a wall
+	const float rim = lerp(smoothstep(0.5, max(EDGE_DEPTH * FarDepth, 2.0), depth), smoothstep(0.5, 2.0, depth), saturate(cellWall * WALL_RIM));
+	return Density * fog * below * Uncut(position) * Banks(position.xy) * RainHoles(position, ground) * rim;
 }
 
 /** The sun reaching a point: Volumetric Shadows' shadow map, times the terrain's and the clouds' shadows (4i); 1 for
