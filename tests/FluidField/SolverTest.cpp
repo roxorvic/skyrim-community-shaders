@@ -935,6 +935,49 @@ int main(int argc, char** argv)
 		pass &= Check("23. rain dents alike at any frame rate", std::abs(at60 / at30 - 1.0f) < 0.05f, std::format("kept {:.2f} at 30 steps a second, {:.2f} at 60", at30, at60));
 	}
 
+	// 24. 5l4: the wind's thinning where it blows: case 21's rock and wind, WindStrip 0.5, 30 s: the open settles near half the
+	//     calm layer, unevenly (the gusts), the lee holds more
+	{
+		const auto field = [&](float a_strip) {
+			FogLayerParams layer;
+			layer.drift = 0.0f;
+			layer.wind[0] = 35.0f;
+			layer.windStrip = a_strip;
+			Run run(gpu, solver, [&](float x, float y) {
+				const bool rock = std::hypot(x - 300.0f, y - centre) < 48.0f;
+				return std::pair{ rock ? 60.0f : 0.0f, std::uint32_t{ rock ? ROCK : MAY_FORM } };
+			});
+			for (int i = 0; i < 900; i++) {
+				layer.time = static_cast<float>(i) * DT;
+				layer.windPhase = layer.time * 1.0f;
+				run.Step(layer, 1);
+			}
+			return run.Depth();
+		};
+		const auto calm = field(0.0f), windy = field(0.5f);
+		float open = 0.0f, lee = 0.0f, least = 1e9f, most = 0.0f;
+		int opens = 0, lees = 0;
+		for (int cy = 0; cy < static_cast<int>(N); cy++)
+			for (int cx = 0; cx < static_cast<int>(N); cx++) {
+				const float x = (cx + 0.5f) * CELL, y = (cy + 0.5f) * CELL;
+				if (x < 364.0f || x > 700.0f || calm[At(cx, cy)] <= 0.0f)
+					continue;
+				const float share = windy[At(cx, cy)] / calm[At(cx, cy)];
+				if (std::abs(y - centre) < 48.0f) {
+					lee += share;
+					lees++;
+				} else if (std::abs(y - centre) > 192.0f && y > 64.0f && y < N * CELL - 64.0f) {
+					open += share;
+					opens++;
+					least = std::min(least, share);
+					most = std::max(most, share);
+				}
+			}
+		open /= static_cast<float>(std::max(opens, 1));
+		lee /= static_cast<float>(std::max(lees, 1));
+		pass &= Check("24. the wind thins where it blows", std::abs(open - 0.5f) < 0.1f && lee > open, std::format("open {:.2f} of calm ({:.2f} to {:.2f}), lee {:.2f}", open, least, most, lee));
+	}
+
 	std::printf("%s\n", pass ? "All cases passed" : "Some cases FAILED");
 	return pass ? 0 : 1;
 }

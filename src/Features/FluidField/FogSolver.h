@@ -47,6 +47,7 @@ namespace FluidFieldSim
 		float fogginess = 1.0f;   ///< 5j: how foggy it is, 0 none to 1 (FogShare.hlsli)
 		float weatherFog = 0.0f;  ///< 5j: the weather's own share of it
 		float snowShare = 0.8f;   ///< 5j: snow's receptivity this season (Fogginess::SnowShare); a change rebuilds every bed
+		float windStrip = 0.0f;   ///< 5l4: the share of the fog the wind takes in the open at its mean speed, where it blows
 		bool waterForms = true;   ///< 5j: still water forms its own layer (false indoors: fogless there for now)
 		float drift = 25.0f;      ///< Ambient drift (slow eddies the fog wanders in), world units per second
 		float time = 0.0f;        ///< Seconds, for the ambient drift
@@ -192,8 +193,9 @@ namespace FluidFieldSim
 			float weatherFog, snowShare;
 			std::uint32_t hasFlow, waterForms;  ///< 5j: FogCommon.hlsli HasFlow, WaterForms, FlowUV
 			float flowUV[4];
+			float windStrip;  ///< 5l4: FogCommon.hlsli WindStrip
 		};
-		static_assert(sizeof(Constants) == 1232 + 192 * 16 + 72 * 16 + 32);
+		static_assert(sizeof(Constants) == 1232 + 192 * 16 + 72 * 16 + 48);
 
 		static Layer CreateLayer(ID3D11Device* device, std::uint32_t resolution, std::uint32_t slices, DXGI_FORMAT format, const NameFn& name, const char* label);
 		static Buffer CreateMoverBuffer(ID3D11Device* device, const NameFn& name, const char* label);

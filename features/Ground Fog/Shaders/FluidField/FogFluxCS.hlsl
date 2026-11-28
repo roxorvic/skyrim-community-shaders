@@ -17,13 +17,6 @@ static const float WIND_HEAD = 0.2;
  * that much deeper at rest (a straight wall's foot 0.63 of it). Only moves fog. */
 static const float WALL_POOL = 0.5;
 
-/** 5k4: a level's exposure to the wind (FogTargetsCS Exposure): its tilt is the wind's times it, so a lee keeps its fog; the
- * lower level (under an overhang) is open. */
-float ExposureOf(int2 cell, uint level)
-{
-	return level == 0 ? float(Targets[TexelOf(cell)] >> 24) / 255.0 : 1.0;
-}
-
 /** 5c4: a level's shelter (FogTargetsCS Shelter); the lower level has none. */
 float ShelterOf(int2 cell, uint level)
 {

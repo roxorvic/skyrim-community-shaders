@@ -613,7 +613,7 @@ void FluidFieldGroundFog::UpdateWind(float a_deltaTime)
 void FluidFieldGroundFog::UpdateFogginess(float a_deltaTime)
 {
 	namespace F = FluidFieldSim::Fogginess;
-	float target = 1.0f, weather = 0.0f;
+	float target = 1.0f, weather = 0.0f, strip = 0.0f;
 	const auto* sky = RE::Sky::GetSingleton();
 	const auto* calendar = RE::Calendar::GetSingleton();
 	if (!currentPlace && sky && calendar) {
@@ -625,18 +625,22 @@ void FluidFieldGroundFog::UpdateFogginess(float a_deltaTime)
 		if (globals::features::exponentialHeightFog.loaded)
 			if (const json* base = SceneSettingsManager::GetSingleton()->FindAppliedBaseline({ "ExponentialHeightFog", {}, "fogDensity" }); base && base->is_number() && base->get<float>() > 0.0f)
 				ehf = globals::features::exponentialHeightFog.settings.fogDensity / base->get<float>();
-		weather = F::Weather(sky->lastWeather ? std::lerp(kind(sky->lastWeather), kind(sky->currentWeather), pct) : kind(sky->currentWeather), sky->windSpeed, sky->fogFar, rain, ehf);
+		const float weatherKind = sky->lastWeather ? std::lerp(kind(sky->lastWeather), kind(sky->currentWeather), pct) : kind(sky->currentWeather);
+		weather = F::Weather(weatherKind, sky->windSpeed, sky->fogFar, rain, ehf);
 		const auto day = sky->currentClimate ? Util::Climate::GetDayHours(*sky->currentClimate) : Util::Climate::DayHours{ 5.0f, 6.0f, 7.0f, 17.0f, 18.5f, 20.0f };
 		const float hour = F::Hour(calendar->GetHour(), day.nightEnd, day.sunrisePeak + F::DAWN_AFTER, day.dayEnd, day.nightStart);
 		const float season = F::Season(static_cast<float>(calendar->GetMonth()) + std::clamp((calendar->GetDay() - 1.0f) / 30.0f, 0.0f, 1.0f));
 		const float thin = F::WindThin(sky->windSpeed);
-		target = F::Combine(hour, weather, season, thin);
+		// 5l4: the fogginess as if calm; what the wind takes, it takes where it blows (FogInputsCS), not everywhere at once
+		target = F::Combine(hour, F::Weather(weatherKind, 0.0f, sky->fogFar, rain, ehf), season, 0.0f);
+		strip = target > 0.0f ? std::clamp(1.0f - F::Combine(hour, weather, season, thin) / target, 0.0f, 1.0f) : 0.0f;
 		snowShare = F::SnowShare(calendar->GetMonth());
 		fogTerms = { hour, weather, ehf, season, thin };
 	}
 	// Smooth by the weather's blend and the hour already; eased so a forced weather or a cell change does not strip it at once
 	const float ease = snapFogginess ? 1.0f : 1.0f - std::exp(-a_deltaTime / ActiveSettings().EaseIn);
 	fogginess += (target - fogginess) * ease;
+	windStrip += (strip - windStrip) * ease;
 	weatherFog += (weather - weatherFog) * ease;
 	snapFogginess = false;
 	if (debugFogginess >= 0.0f)
@@ -663,6 +667,7 @@ FluidFieldSim::FogLayerParams FluidFieldGroundFog::MakeLayer() const
 		layer.storminess = storminess;
 	}
 	layer.fogginess = fogginess;
+	layer.windStrip = currentPlace ? 0.0f : windStrip;
 	layer.weatherFog = weatherFog;
 	layer.snowShare = snowShare;
 	layer.waterForms = !currentPlace;  // Victor: dungeon water stays fogless until the interior kinds (Q1)

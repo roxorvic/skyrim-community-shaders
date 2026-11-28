@@ -47,6 +47,7 @@ cbuffer FogCB : register(b0)
 	uint HasFlow;          // 5j: Unified Water's flowmap is bound (FogBedCS Stillness)
 	uint WaterForms;       // 5j: still water forms its own layer (0 indoors: water stays fogless there for now)
 	float4 FlowUV;         // 5j: world xy to the flowmap's uv: times xy, plus zw
+	float WindStrip;       // 5l4: the share of the fog the wind's mean speed takes in the open (FogInputsCS)
 };
 
 /** Bed kinds (FogBed z). */
@@ -209,5 +210,12 @@ Texture2D<uint> Targets : register(FOG_TARGETS);  // 6a: Target per level and di
 int BakedTarget(int2 cell, uint level, uint d)
 {
 	return int((Targets[TexelOf(cell)] >> (level * 8 + d * 2)) & 3) - 1;
+}
+
+/** 5k4: a level's exposure to the wind (FogTargetsCS Exposure): its tilt is the wind's times it, so a lee keeps its fog; the
+ * lower level (under an overhang) is open. */
+float ExposureOf(int2 cell, uint level)
+{
+	return level == 0 ? float(Targets[TexelOf(cell)] >> 24) / 255.0 : 1.0;
 }
 #endif

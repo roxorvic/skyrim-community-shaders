@@ -5,6 +5,7 @@
 // there (the flow fills the dents back in); vorticity confinement keeps swirls alive.
 
 #define FOG_BEDS t0
+#define FOG_TARGETS t5
 #include "FluidField/FogCommon.hlsli"
 
 Texture2DArray<float2> Velocity : register(t1);  // Last step's
@@ -18,6 +19,9 @@ RWTexture2DArray<int> Force : register(u2);    // FogSplatCS's; cleared here onc
 
 /** Steps a second the movers' cuts are tuned at (between 30 and 60 fps). */
 static const float CUT_RATE = 45.0;
+
+/** 5l4: the most of the fog the mean wind takes (its rate grows without bound toward 1). */
+static const float WIND_STRIP_MOST = 0.95;
 
 /** A slope's share of the fog forming on flats. */
 static const float SLOPE_SOURCE = 0.35;
@@ -143,6 +147,13 @@ float Curl(int2 cell, uint level)
 		if (bed.z == KIND_GROUND || bed.z == KIND_WATER)
 			depth += max(GroundThickness * share.x - depth, 0.0) * saturate(SourceRate * (bed.z == KIND_GROUND ? Forming(bed) : 1.0) * Flatness(cell, level, bed.x) * DeltaTime);
 		depth -= max(depth - PoolDepth * share.y, 0.0) * saturate(EvaporateRate * DeltaTime);
+	}
+	// 5l4: the wind thins it where it blows, against the forming, at a rate by its gusts and the cell's exposure: in the open at
+	// the mean wind it settles at (1 - WindStrip) of the calm layer (as the fogginess's uniform thinning did), the lee last
+	if (WindStrip > 0.0 && level == 0) {
+		const float mean = length(float2(WindX, WindY)), strip = min(WindStrip, WIND_STRIP_MOST);
+		const float gust = mean > 0.0 ? length(WindAt((float2(cell) + 0.5) * CellSize)) / mean * ExposureOf(cell, level) : 0.0;
+		depth -= depth * saturate(SourceRate * strip / (1.0 - strip) * gust * DeltaTime);
 	}
 	// A cut is the share cleared in a step at CUT_RATE steps a second, so fires and spells clear alike at any frame rate
 	depth *= pow(1.0 - cut, DeltaTime * CUT_RATE);
