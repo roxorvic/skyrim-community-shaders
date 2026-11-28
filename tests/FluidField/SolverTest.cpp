@@ -1031,6 +1031,36 @@ int main(int argc, char** argv)
 		pass &= Check("25. the sun dries what it shines on", std::abs(sunny / shade - 0.5f) < 0.08f && sharpest < 0.15f * shade, std::format("sunlit {:.2f} of the shade's, sharpest step a cell {:.2f} of it", sunny / shade, sharpest / shade));
 	}
 
+	// 27. 5m4: how long the field takes to drain at fogginess 0, which the idle skip waits for (FluidFieldGroundFog IDLE_AFTER):
+	//     a hollow 40 deep in a flat at the game's rates (Ground Thickness 13, Pool Depth 27, Ease In 20 s), settled at full
+	//     fogginess, then at 0: seconds until no cell of either level holds 1e-3, stepping at 30 and at 60 a second
+	{
+		const auto drained = [&](float a_dt) {
+			FogLayerParams layer;
+			layer.drift = 0.0f;
+			layer.groundThickness = 13.0f;
+			layer.poolDepth = 27.0f;
+			layer.sourceRate = 1.0f / 20.0f;
+			Run run(gpu, solver, [&](float x, float y) { return std::pair{ -40.0f * std::max(1.0f - std::hypot(x - centre, y - centre) / 200.0f, 0.0f), std::uint32_t{ MAY_FORM } }; });
+			const auto most = [&] {
+				const auto top = run.Depth(0), lower = run.Depth(1);
+				return std::max(*std::ranges::max_element(top), *std::ranges::max_element(lower));
+			};
+			run.Step(layer, static_cast<int>(std::round(30.0f / a_dt)), {}, a_dt);
+			const float full = most();
+			layer.fogginess = 0.0f;
+			int steps = 0;
+			for (float left = full; left >= 1e-3f && steps < static_cast<int>(20.0f / a_dt); steps++) {
+				run.Step(layer, 1, {}, a_dt);
+				left = most();
+			}
+			return std::pair{ static_cast<float>(steps) * a_dt, full };
+		};
+		const auto [at30, full] = drained(DT);
+		const float at60 = drained(0.5f * DT).first;
+		pass &= Check("27. the field drains at fogginess 0", std::max(at30, at60) <= 6.0f, std::format("from {:.1f} deep to under 1e-3 in {:.2f} s at 30 steps a second, {:.2f} s at 60", full, at30, at60));
+	}
+
 	std::printf("%s\n", pass ? "All cases passed" : "Some cases FAILED");
 	return pass ? 0 : 1;
 }

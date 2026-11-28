@@ -707,8 +707,8 @@ FluidFieldSim::FogLayerParams FluidFieldGroundFog::MakeLayer() const
 void FluidFieldGroundFog::Prepass()
 {
 	auto& field = FluidFieldSim::Field::Get();
-	// 5c1: the fog's sun shade for the world's pixel shaders, from last frame's cells, only while they are in
-	const bool sunShadow = settings.Enabled && sunShadowGrid && drawASRV;
+	// 5c1: the fog's sun shade for the world's pixel shaders, from last frame's cells, only while they are in (5m4: drawn)
+	const bool sunShadow = settings.Enabled && !idle && sunShadowGrid && drawASRV;
 	ID3D11ShaderResourceView* sunShadowCells = sunShadow ? drawASRV.get() : nullptr;
 	ID3D11ShaderResourceView* sunShadowGridSRV = sunShadow ? sunShadowGrid->SRV() : nullptr;
 	globals::d3d::context->PSSetShaderResources(104, 1, &sunShadowCells);
@@ -775,6 +775,9 @@ void FluidFieldGroundFog::Prepass()
 	fogTime += step;
 	UpdateWind(step);
 	UpdateFogginess(step);
+	// 5m4: under the fogginess where the last fog stops showing, once the field has drained, nothing is drawn
+	idleFor = fogginess < IDLE_BELOW ? idleFor + step : 0.0f;
+	idle = fogginess <= IDLE_RESUME && (idle || idleFor >= IDLE_AFTER);
 	// 5f2: at 57 fps and over, the stir and the flow on alternate frames, each over both frames' time (capped as the step)
 	using Part = FluidFieldSim::FogSolver::Part;
 	const bool split = settings.SimSplit && step <= 1.0f / 57.0f;
@@ -836,6 +839,10 @@ void FluidFieldGroundFog::DrawAfterWorld(bool a_afterHaze)
 	const auto skip = [&](const char* a_why) { drawSkipped = a_why; };
 	if (!fogReady || (Util::IsInterior() && !InDungeon()))
 		return skip(!fogReady ? "the fog did not step this frame" : "no fog in this interior");
+	if (idle && !showGround) {
+		historyValid = false;  // stale by the time the fog comes back
+		return skip("no fog: the fogginess is under 3%");
+	}
 	auto* renderer = globals::game::renderer;
 	// The targets the world was just rendered into; not always kMAIN, so the fog follows whatever is bound
 	const auto& shadow = globals::game::shadowState->GetRuntimeData();

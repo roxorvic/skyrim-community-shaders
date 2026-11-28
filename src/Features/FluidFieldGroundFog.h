@@ -241,7 +241,13 @@ private:
 	static constexpr float SUN_DRY = 1.0f;
 	float sunDay = 0.0f;
 	std::array<float, 5> fogTerms{};
-	bool snapFogginess = true;      ///< The next update takes the fogginess at once (a load, a reset)
+	bool snapFogginess = true;  ///< The next update takes the fogginess at once (a load, a reset)
+	/** @brief 5m4 (Victor, 2026-11-28): the draw stops once the fogginess (the one used: the override counts) has stayed under
+	 * IDLE_BELOW for IDLE_AFTER seconds, the time the field takes to drain at 0 (SolverTest 27), and starts again over
+	 * IDLE_RESUME. The sim and the ground keep running. */
+	static constexpr float IDLE_BELOW = 0.03f, IDLE_RESUME = 0.04f, IDLE_AFTER = 6.0f;
+	float idleFor = 0.0f;
+	bool idle = false;
 	float debugFogginess = -0.05f;  ///< 5j: debug, not saved: the fogginess forced (under 0: off)
 	bool followTimescale = false;   ///< 5l6: debug, not saved: forming and evaporation follow the timescale (timeRate)
 	float snowShare = 0.0f;         ///< 5j: snow's receptivity this season (Fogginess::SnowShare), outdoors
