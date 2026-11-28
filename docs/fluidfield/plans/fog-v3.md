@@ -1448,6 +1448,30 @@ land's in GroundBuild::LandReceptivity); F shelter wind (exposure in Targets bit
 target); dynamic interior kinds (an F per room and R per mesh kind: UpdateFogginess's indoor branch, Receptivity);
 PBR water's velocity (FogInputsCS, by world position over FogBedCS's stillness).
 
+### 5k. Open stairs, spells by element, creature legs, the wind's lee, loads (added 2026-11-27)
+
+Plan and checks: `C:/dev/cs-deploy/tools/fog-issues/steps-5k-plan.md`; source: `tools/fog-issues/test-5i-analysis.md` and
+Victor's decisions of 2026-11-27 at its end.
+
+- **5k1a. Open stairs hold no fog** (GroundBuild): indoors, a stair's ramp texel with a face down within 32 u under the
+  ramp and nothing within HEADROOM under the lowest such face is open; its floor drops as a gallery's (5d4), grown a texel
+  along the stair. Solid stairs, flat galleries and floors are untouched. CACHE_VERSION 27.
+- **5k1b. Under-floor fog only on rays going down** (GF FogAt): INDOOR_BELOW's reach for a ray that can see a tread's top.
+- **5k2. Spells by element** (AirSources): from the costliest effect's resist, else MagicDamage* keywords; fire, shock,
+  frost respond by SPELL_RESPONSE (cut and shove measured in SolverTest 20), explosions by the spell projectile that
+  carried them; drains touch no fog; other flying spells push as arrows, as wide as their collision radius.
+- **5k3. Creature legs by the skeleton's shape** (low end nodes, clustered): each leg's lowest end pushes 1/5 of the
+  body's radius (at least 18 u) with its own smoothed motion; no body push; a TEMP node log once per race.
+- **5k4. The wind's lee** (item F.1 + F.3): per cell the exposure (FogTargetsCS, Targets bits 24-31) from the steepest
+  rise upwind; the wind's tilt times it; rebaked when the wind turns by 10 deg.
+- **5k5. Loads:** empty jobs skip the build walk; settled empty interior tiles are cached; the TEMP load line counts only
+  the seconds our update ran, and reused and empty builds.
+- **5k6. TEMP once-a-second readout** of the ground's and movers' main-thread cost and the ground's work.
+- **5k7. Composite:** a pixel no texel matches, nearer than its nearest texel's fog, takes none (grass blades on Low).
+- **Open questions, the plan's defaults** (Victor said "implement it" without answering them): no outdoor open-stair
+  rule; non-elemental streams have no effect; fire blasts accepted at 1.31x; the strong lee thresholds; closed-riser
+  hanging stairs count as open.
+
 ### 4m. Wisps fade out within the fog's reach (added 2026-11-24, march review)
 
 **Why:** wisps fade out from the fog's top to twice its top, which with full billow and lift is 3.6 times the depth; the
