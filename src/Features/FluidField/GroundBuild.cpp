@@ -359,6 +359,19 @@ namespace FluidFieldSim::GroundBuild
 		std::vector<uint8_t> upperFlags(COUNT, 0), lowerFlags(COUNT, 0), steepUpper(COUNT, 0), steepLower(COUNT, 0);
 		std::vector<float> rejected(COUNT, NO_GROUND);                  // 5d5: the lowest floor of a texel none of whose floors counts
 		std::vector<uint8_t> openUpper(COUNT, 0), openLower(COUNT, 0);  // 5k1
+		// A dropped upper floor (5d4 galleries, 5k1 open stairs): the floor under it takes its place, open bit and all (5m7: the
+		// galleries' kept the dropped floor's), or the column is an obstacle
+		const auto dropUpper = [&](std::size_t i) {
+			if (lower[i] > NO_GROUND) {
+				upper[i] = lower[i];
+				upperCeiling[i] = lowerCeiling[i];
+				upperFlags[i] = lowerFlags[i];
+				steepUpper[i] = steepLower[i];
+				openUpper[i] = openLower[i];
+				lower[i] = NO_GROUND;
+			} else
+				upperFlags[i] = ROCK;
+		};
 		std::vector<Floor> floors;
 		for (int32_t y = lo; y <= hi; y++) {
 			for (int32_t x = lo; x <= hi; x++) {
@@ -553,14 +566,7 @@ namespace FluidFieldSim::GroundBuild
 					lower[i] = NO_GROUND;
 				if (!dropped[i * 2])
 					continue;
-				if (lower[i] > NO_GROUND) {
-					upper[i] = lower[i];
-					upperCeiling[i] = lowerCeiling[i];
-					upperFlags[i] = lowerFlags[i];
-					steepUpper[i] = steepLower[i];
-					lower[i] = NO_GROUND;
-				} else
-					upperFlags[i] = ROCK;
+				dropUpper(i);
 			}
 		}
 		// Indoors, an obstacle level with ground beside it is a step's edge: ground. Outdoors left as tuned
@@ -606,14 +612,7 @@ namespace FluidFieldSim::GroundBuild
 					lower[i] = NO_GROUND;
 				if (!openUpper[i] || upper[i] <= NO_GROUND || (upperFlags[i] & ROCK))
 					continue;
-				if (lower[i] > NO_GROUND) {
-					upper[i] = lower[i];
-					upperCeiling[i] = lowerCeiling[i];
-					upperFlags[i] = lowerFlags[i];
-					steepUpper[i] = steepLower[i];
-					lower[i] = NO_GROUND;
-				} else
-					upperFlags[i] = ROCK;
+				dropUpper(i);
 			}
 		}
 		// Steep: rising on both sides along an axis (a slope, not a ledge's single step), or a steep landscape mesh face
