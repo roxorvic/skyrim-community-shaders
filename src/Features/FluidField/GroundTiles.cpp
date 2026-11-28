@@ -39,9 +39,7 @@ namespace FluidFieldSim
 		constexpr float TRUNK_REACH = 200.0f;
 		/** @brief A tree's triangle facing up or down more than this is a branch, not its trunk. */
 		constexpr float TRUNK_FACING = 0.5f;
-		/** @brief A triangle facing down this much is an underside (an overhang's); facing down from LEAN_FACING, a lean one
-		 * (GroundBuild takes it only under a thin top). */
-		constexpr float UNDERSIDE_FACING = -0.3f;
+		/** @brief A triangle facing down from this is an underside (an overhang's). */
 		constexpr float LEAN_FACING = -0.1f;
 
 		/** @brief Indoors, seconds after entering before a tile may settle (outdoors the landscape's loading gives the
@@ -410,7 +408,7 @@ namespace FluidFieldSim
 				const uint16_t* index = shape.indices.data() + i;
 				if (index[0] >= shape.vertices || index[1] >= shape.vertices || index[2] >= shape.vertices)
 					continue;
-				Triangle triangle{ .rock = modelClass == ModelClass::Walls || modelClass == ModelClass::Tree, .terrain = modelClass == ModelClass::Terrain };
+				Triangle triangle{ .rock = modelClass == ModelClass::Walls || modelClass == ModelClass::Tree };
 				const RE::NiPoint3* corners[3] = { &points[index[0]], &points[index[1]], &points[index[2]] };
 				float* out[3] = { triangle.a, triangle.b, triangle.c };
 				for (int k = 0; k < 3; k++) {
@@ -440,9 +438,8 @@ namespace FluidFieldSim
 					triangle.kind = Kind::Wall;
 				} else if (modelClass == ModelClass::Walls) {
 					// A rock overhang's underside too: the floor under it is a second level (MountainTrimSlab ledges, Riverwood)
-					triangle.kind = facing <= LEAN_FACING ? Kind::Underside : Kind::Wall;
-					triangle.lean = facing > UNDERSIDE_FACING;
-					triangle.flat = facing >= GROUND_FACING;
+					triangle.kind = facing <= LEAN_FACING ? Kind::Underside : facing >= GROUND_FACING ? Kind::Ground :
+					                                                                                    Kind::Wall;
 				} else if (facing >= (modelClass == ModelClass::Terrain ? TERRAIN_GROUND_FACING : GROUND_FACING)) {
 					// Ground only near the landscape: a roof or a canopy is not
 					if (modelClass != ModelClass::Terrain && overLand && cz > landHeight + GROUND_WINDOW)
@@ -451,10 +448,8 @@ namespace FluidFieldSim
 					triangle.steep = facing < GROUND_FACING;
 				} else if (facing > LEAN_FACING)
 					triangle.kind = Kind::Wall;
-				else {
+				else
 					triangle.kind = Kind::Underside;
-					triangle.lean = facing > UNDERSIDE_FACING;
-				}
 				const float minX = std::min({ triangle.a[0], triangle.b[0], triangle.c[0] }), maxX = std::max({ triangle.a[0], triangle.b[0], triangle.c[0] });
 				const float minY = std::min({ triangle.a[1], triangle.b[1], triangle.c[1] }), maxY = std::max({ triangle.a[1], triangle.b[1], triangle.c[1] });
 				bounds.min[0] = std::min(bounds.min[0], minX);

@@ -70,7 +70,7 @@ namespace FluidFieldSim::GroundBuild
 		 * under the ramp; tools/fog-issues/steps-5k/stairs.txt). Open stairs hold no fog: it would spill through their gaps. */
 		constexpr float TREAD_UNDER = 32.0f;
 		constexpr float NONE = std::numeric_limits<float>::max();
-		constexpr uint32_t JOB_MAGIC = 0x324A4746;  // "FGJ2" (5d3: Triangle has water)
+		constexpr uint32_t JOB_MAGIC = 0x334A4746;  // "FGJ3" (5m8: Triangle without flat, lean, terrain)
 
 		/** @brief The cross product's z of two edges: twice the triangle's signed area seen from above. */
 		float Area2(const float* a_a, const float* a_b, const float* a_c)
@@ -204,8 +204,8 @@ namespace FluidFieldSim::GroundBuild
 					if (const std::size_t i = static_cast<std::size_t>(y) * N + x; a_input.land[i * 2] > NO_GROUND)
 						a_push(i, Surface{ a_input.land[i * 2], UP, false, false, (static_cast<uint32_t>(a_input.land[i * 2 + 1]) & WATER) != 0 });
 			for (const auto& triangle : a_input.triangles) {
-				const uint8_t face = triangle.kind == Kind::Underside ? DOWN : triangle.kind == Kind::Ground || triangle.flat ? UP :
-				                                                                                                                SIDE;
+				const uint8_t face = triangle.kind == Kind::Underside ? DOWN : triangle.kind == Kind::Ground ? UP :
+				                                                                                               SIDE;
 				// 5d3: a water plane's faces are floors of the water kind. Outdoors only over the landscape (what hangs past it is not
 				// ground); indoors there is none (item 9)
 				Cover(triangle, originX, originY, lo, hi, [&](int32_t x, int32_t y, float z) {

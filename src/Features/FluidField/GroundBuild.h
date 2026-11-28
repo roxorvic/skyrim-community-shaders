@@ -44,13 +44,11 @@ namespace FluidFieldSim::GroundBuild
 	{
 		float a[3], b[3], c[3];
 		Kind kind;
-		bool steep = false;    ///< Ground too steep to carry fog: it sets the height only
-		bool flat = false;     ///< A rock's face turned up: ground when it lies under an overhang (a mine entrance's floor)
-		bool lean = false;     ///< An underside facing down only a little: one only under a thin top (a lip)
-		bool rock = false;     ///< From a solid body's model (rocks, trees, logs, mountains, hollows), whatever its facing
-		bool terrain = false;  ///< From a `landscape\` model (dirt cliffs): ground at any height
-		bool water = false;    ///< 5d3: a water plane's (`water\` models, fake creeks): ground of the water kind
+		bool steep = false;  ///< Ground too steep to carry fog: it sets the height only
+		bool rock = false;   ///< From a solid body's model (rocks, trees, logs, mountains, hollows), whatever its facing; one facing up is Ground
+		bool water = false;  ///< 5d3: a water plane's (`water\` models, fake creeks): ground of the water kind
 	};
+	static_assert(sizeof(Triangle) == 40, "no padding: GroundBuild::Hash mixes its bytes");
 
 	/** @brief One tile's inputs, copied on the main thread (GroundTiles::Update). */
 	struct Input

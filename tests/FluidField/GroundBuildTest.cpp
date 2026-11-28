@@ -143,12 +143,9 @@ namespace
 			input.land[i] = a_interior ? NO_GROUND : a_stack[0].z;
 		for (std::size_t k = a_interior ? 0 : 1; k < a_stack.size(); k++) {
 			const Layer& l = a_stack[k];
-			const Kind kind = l.face == 'd' ? Kind::Underside : l.face == 'u' && !l.rock ? Kind::Ground :
-			                                                                               Kind::Wall;
-			const std::size_t first = input.triangles.size();
+			const Kind kind = l.face == 'd' ? Kind::Underside : l.face == 'u' ? Kind::Ground :
+			                                                                    Kind::Wall;
 			Square(input.triangles, 0.0f, 0.0f, 1024.0f, 1024.0f, l.z, kind, l.rock);
-			for (std::size_t t = first; t < input.triangles.size(); t++)
-				input.triangles[t].flat = l.face == 'u' && l.rock;
 		}
 		for (const float z : a_onIt)
 			Square(input.navmesh, 0.0f, 0.0f, 1024.0f, 1024.0f, z, Kind::Ground);
