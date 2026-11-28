@@ -80,40 +80,44 @@ namespace FluidFieldSim
 		constexpr uint32_t LAND_FLOWING = 2;
 	}
 
-	GroundMeshes::ModelClass GroundMeshes::Classify(const RE::TESObjectREFR& a_ref)
+	const GroundMeshes::BaseKind& GroundMeshes::KindOf(const RE::TESBoundObject& a_base)
 	{
-		const auto* base = a_ref.GetBaseObject();
-		if (!base || !(base->Is(RE::FormType::Static) || base->Is(RE::FormType::MovableStatic) || base->Is(RE::FormType::Tree) || base->Is(RE::FormType::Activator)))
-			return ModelClass::Ignored;
-		const auto* model = base->As<RE::TESModel>();
+		const auto [it, added] = baseKinds.try_emplace(&a_base);
+		if (!added)
+			return it->second;
+		const auto* model = a_base.As<RE::TESModel>();
 		std::string path = model && model->GetModel() ? model->GetModel() : "";
 		std::transform(path.begin(), path.end(), path.begin(), [](unsigned char a_c) { return static_cast<char>(std::tolower(a_c)); });
 		const auto has = [&](std::string_view a_part) { return path.find(a_part) != std::string::npos; };
+		it->second.fire = std::ranges::any_of(FIRES, has);
+		ModelClass& modelClass = it->second.modelClass;
+		if (!(a_base.Is(RE::FormType::Static) || a_base.Is(RE::FormType::MovableStatic) || a_base.Is(RE::FormType::Tree) || a_base.Is(RE::FormType::Activator)))
+			modelClass = ModelClass::Ignored;
 		// 5d3: placed water's models (activators) and fake creeks (effects)
-		if (path.starts_with("water\\") || has("fxcreekflat"))
-			return ModelClass::Water;
-		if (path.empty() || base->Is(RE::FormType::Activator) || std::ranges::any_of(IGNORED, has))
-			return ModelClass::Ignored;
-		if (base->Is(RE::FormType::Tree) || has("\\trees\\"))
-			return ModelClass::Tree;
-		if (std::ranges::any_of(WALLS, has) || std::ranges::any_of(HOLLOWS, has))
-			return ModelClass::Walls;
-		return path.starts_with("landscape\\") ? ModelClass::Terrain : ModelClass::ByFacing;
+		else if (path.starts_with("water\\") || has("fxcreekflat"))
+			modelClass = ModelClass::Water;
+		else if (path.empty() || a_base.Is(RE::FormType::Activator) || std::ranges::any_of(IGNORED, has))
+			modelClass = ModelClass::Ignored;
+		else if (a_base.Is(RE::FormType::Tree) || has("\\trees\\"))
+			modelClass = ModelClass::Tree;
+		else if (std::ranges::any_of(WALLS, has) || std::ranges::any_of(HOLLOWS, has))
+			modelClass = ModelClass::Walls;
+		else
+			modelClass = path.starts_with("landscape\\") ? ModelClass::Terrain : ModelClass::ByFacing;
+		return it->second;
+	}
+
+	GroundMeshes::ModelClass GroundMeshes::Classify(const RE::TESObjectREFR& a_ref)
+	{
+		const auto* base = a_ref.GetBaseObject();
+		return base ? KindOf(*base).modelClass : ModelClass::Ignored;
 	}
 
 	namespace
 	{
-		/** @brief How far round a reference the fog clears if it is a fire (any form with a fire's model), else 0. */
+		/** @brief How far round a fire (any form with a fire's model, GroundMeshes::KindOf) the fog clears. */
 		float HeatReach(RE::TESObjectREFR& a_ref)
 		{
-			const auto* base = a_ref.GetBaseObject();
-			const auto* model = base ? base->As<RE::TESModel>() : nullptr;
-			if (!model || !model->GetModel())
-				return 0.0f;
-			std::string path = model->GetModel();
-			std::transform(path.begin(), path.end(), path.begin(), [](unsigned char a_c) { return static_cast<char>(std::tolower(a_c)); });
-			if (std::ranges::none_of(FIRES, [&](std::string_view a_part) { return path.find(a_part) != std::string::npos; }))
-				return 0.0f;
 			// The model's own box (its 3D's bounds hold the flames and smoke too), a little past its edge
 			const auto size = a_ref.GetBoundMax() - a_ref.GetBoundMin();
 			return std::clamp(0.5f * std::max(size.x, size.y) * a_ref.GetScale() + HEAT_MARGIN, LEAST_HEAT, MOST_HEAT);
@@ -155,6 +159,7 @@ namespace FluidFieldSim
 	void GroundMeshes::Clear()
 	{
 		buckets.clear();
+		baseKinds.clear();
 		seen.clear();
 		queue.clear();
 		referencesRead = 0;
@@ -246,14 +251,17 @@ namespace FluidFieldSim
 			const auto scanStart = std::chrono::steady_clock::now();  // TEMP 5k6
 			heat.clear();
 			tes->ForEachReferenceInRange(player, a_radius, [&](RE::TESObjectREFR* a_ref) {
-				if (a_ref && !a_ref->IsDisabled())
-					if (const float reach = HeatReach(*a_ref); reach > 0.0f) {
-						// Round its model's middle, not its origin (a forge's is at one end, its glowing pit at the other)
-						const auto* model = a_ref->Get3D();
-						const RE::NiPoint3 centre = model ? model->worldBound.center : a_ref->GetPosition();
-						heat.push_back({ centre.x, centre.y, a_ref->GetPositionZ(), reach });
-					}
-				if (a_ref && Classify(*a_ref) != ModelClass::Ignored && seen.try_emplace(a_ref->GetFormID(), a_ref->GetPositionX(), a_ref->GetPositionY()).second)
+				const auto* base = a_ref ? a_ref->GetBaseObject() : nullptr;
+				if (!base)
+					return RE::BSContainer::ForEachResult::kContinue;
+				const BaseKind& kind = KindOf(*base);
+				if (kind.fire && !a_ref->IsDisabled()) {
+					// Round its model's middle, not its origin (a forge's is at one end, its glowing pit at the other)
+					const auto* model = a_ref->Get3D();
+					const RE::NiPoint3 centre = model ? model->worldBound.center : a_ref->GetPosition();
+					heat.push_back({ centre.x, centre.y, a_ref->GetPositionZ(), HeatReach(*a_ref) });
+				}
+				if (kind.modelClass != ModelClass::Ignored && seen.try_emplace(a_ref->GetFormID(), a_ref->GetPositionX(), a_ref->GetPositionY()).second)
 					queue.push_back({ a_ref->GetHandle(), a_ref->GetPositionX(), a_ref->GetPositionY() });
 				return RE::BSContainer::ForEachResult::kContinue;
 			});

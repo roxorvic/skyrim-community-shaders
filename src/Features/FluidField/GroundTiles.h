@@ -132,6 +132,14 @@ namespace FluidFieldSim
 
 		static uint64_t Key(int32_t a_x, int32_t a_y) { return (static_cast<uint64_t>(static_cast<uint32_t>(a_x)) << 32) | static_cast<uint32_t>(a_y); }
 		static ModelClass Classify(const RE::TESObjectREFR& a_ref);
+		/** @brief 5m1: a base form's class and whether it has a fire's model, worked out once a base (Clear forgets them). Main thread. */
+		struct BaseKind
+		{
+			ModelClass modelClass = ModelClass::Ignored;
+			bool fire = false;
+		};
+		static const BaseKind& KindOf(const RE::TESBoundObject& a_base);
+		static inline std::unordered_map<const RE::TESBoundObject*, BaseKind> baseKinds;
 		/** @brief Main thread: copies one reference's drawn shapes for the read thread. */
 		void Capture(RE::TESObjectREFR& a_ref, const LandscapeCache& a_landscape);
 		/** @brief Read thread: classifies and buckets a captured reference's triangles. */
