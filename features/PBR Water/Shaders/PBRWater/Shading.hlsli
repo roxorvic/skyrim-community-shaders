@@ -212,14 +212,16 @@ namespace PBRWater
 	/// The debug view of the waves' sun shadows (Water.hlsl).
 	static const uint DebugWaveSun = 14;
 
-	/**
+	void SimSurface(float4 waveParam, inout SurfaceShading o) PBRW_SIM_HOOK  // the sim: its slope, height and crest in its area
+
+	    /**
 	 * The waves at a pixel: everything of the surface the vanilla detail normal maps do not enter. The first half of
 	 * ShadeSurface; the deferred surface runs it in SurfaceMaterialCS and keeps what ApplyDetail and the lighting read
 	 * (Material.hlsli).
 	 * @param waveParam  xyz undisplaced camera-relative position, w 1 on a river's mesh
 	 * @param footprint  the pixel's footprint on the water (units): the longer of its screen derivatives of the position
 	 */
-	SurfaceShading EvaluateSurface(float4 waveParam, float footprint)
+		SurfaceShading EvaluateSurface(float4 waveParam, float footprint)
 	{
 		SurfaceShading o = (SurfaceShading)0;
 
@@ -294,6 +296,9 @@ namespace PBRWater
 		o.waveNormal = waves.normal;
 		o.crest = waves.crest;
 		o.waveDir = SafeNormalize(float3(lerp(Params1.xy, ctx.shore.direction, ctx.train), 0.0), float3(Params1.xy, 0.0)).xy;
+#if defined(FLUIDFIELD_WATERSURFACE_HLSLI)
+		SimSurface(waveParam, o);
+#endif
 		return o;
 	}
 
@@ -427,5 +432,9 @@ namespace PBRWater
 	}
 #endif
 }
+
+#if defined(FLUIDFIELD_WATERSURFACE_HLSLI)
+#	include "FluidField/PBRWaterSimShading.hlsli"
+#endif
 
 #endif  // __PBR_WATER_SHADING_HLSLI__

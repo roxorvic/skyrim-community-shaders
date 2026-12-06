@@ -13,19 +13,23 @@
 
 #include "Common/ColorManagement.hlsli"
 #include "Common/FrameBuffer.hlsli"
+#if defined(FLUID_FIELD)
+#	include "Common/SharedData.hlsli"
+#	include "FluidField/WaterSurface.hlsli"  // Fluid Field's surface, which the waves sit on in its area
+#endif
 #include "PBRWater/DeferredCommon.hlsli"
 
 #include "PBRWater/Material.hlsli"
 
 cbuffer SurfaceMaterialCB : register(b0)
 {
-	uint2 Size;         // the record's size (pixels)
+	uint2 Size;  // the record's size (pixels)
 	uint Unused;
 	float FarDistance;  // camera distance beyond which a tile is shaded at half rate (units; DeferredTilesCS); 0: none is
 	uint4 TileList;     // x where DeferredTilesCS's list of every tile with water starts in WaterTiles
 };
 
-groupshared uint Nearest;  // asuint of the nearest recorded water's distance in the tile (positive floats order as uints)
+groupshared uint Nearest;                                                    // asuint of the nearest recorded water's distance in the tile (positive floats order as uints)
 groupshared float2 LaceXY[PBRWATER_DEFERRED_TILE * PBRWATER_DEFERRED_TILE];  // each pixel's SurfaceShading::laceXY (x 1e30: no water)
 
 Texture2D<uint> Tags : register(t0);

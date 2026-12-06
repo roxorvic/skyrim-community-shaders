@@ -86,6 +86,11 @@ PS_OUTPUT main(PS_INPUT input)
 
 #	include "Common/SharedData.hlsli"
 
+// The water simulation (Shallow Water) shows on PBR Water only, and not on LOD water
+#	if defined(FLUID_FIELD) && (defined(LOD) || !defined(PBR_WATER))
+#		undef FLUID_FIELD
+#	endif
+
 // PBR Water's deferred surface (PBRWater::RestoreDraw): the grids' surface and point light passes draw screen tiles
 // instead of triangles, and every pixel the stencil pass recorded runs the vertex program and the shading once
 // (PBRWater/Deferred.hlsli), so small triangles do not shade their pixels several times over.
@@ -185,6 +190,9 @@ struct VS_OUTPUT
 };
 
 #	if defined(PBR_WATER)
+#		if defined(FLUID_FIELD)
+#			include "FluidField/WaterSurface.hlsli"
+#		endif
 #		include "PBRWater/PBRWater.hlsli"
 // Draws that may be a projected grid's (PBRWater/ProjectedGrid.h). LOD water never is: it is far away and flat.
 #		if defined(SPECULAR) || defined(UNDERWATER) || defined(SIMPLE) || defined(STENCIL)
@@ -1605,6 +1613,16 @@ float2 PBRWaterScreenUv(float3 p)
 	float4 clip = mul(FrameBuffer::CameraViewProj, float4(p, 1.0));
 	return clip.xy / max(clip.w, 1e-4) * float2(0.5, -0.5) + 0.5;
 }
+
+/// Screen shift `d` (uv) from `uv0`, eased so it never leaves the screen: unchanged up to half the way to the edge it heads
+/// for, then closing on that edge without reaching it (halving it there instead stepped the image in bands along the edges).
+float2 PBRWaterEdgeKnee(float2 d, float2 uv0)
+{
+	float2 room = max(d > 0.0 ? 1.0 - uv0 : uv0, 0.0);
+	float2 knee = 0.5 * room;
+	float2 eased = knee + (room - knee) * (1.0 - exp(-max(abs(d) - knee, 0.0) / max(room - knee, 1e-5)));
+	return sign(d) * min(abs(d), eased);
+}
 #			endif
 
 DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDirection, inout float4 distanceMul, float refractionsDepthFactor, float fresnel, float3 viewPosition, float depth)
@@ -1628,16 +1646,29 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 	// The farthest the image shifts (units): past it the bed is lost in the water's colour anyway.
 	static const float MaxShift = 30.0 * PBRWater::UnitsPerMetre;
 	float bed = max(surfacePoint.z - surfacePoint.z * depth / max(viewPosition.z, 1e-3), 0.0);
-	float2 refractionUvRaw = lerp(straightUv, PBRWaterScreenUv(surfacePoint + ray * min(bed / down, MaxShift)), PBRWater::Light1.z);
-	float2 landedPixel = FrameBuffer::DynamicResolutionParams1.xy * (saturate(refractionUvRaw) / VPOSOffset.xy);
-	float landedRaw = DepthTex.Load(float3(landedPixel, 0)).x;
-	if (any(refractionUvRaw != saturate(refractionUvRaw)) || GetScreenDepthWater(landedPixel) < viewPosition.z) {
-		// Off the screen, or in front of the water there (a leg, a hull): the straight view.
-		refractionUvRaw = straightUv;
-	} else {
+	// Toward the screen's edge the shift eases in (PBRWaterEdgeKnee), so it always lands on screen. Each step's shift
+	// halves (at most twice) until it lands behind the water (not on a leg or a hull in front of it); one that never does
+	// keeps the last landing, the straight view for the first.
+	float2 refractionUvRaw = straightUv;
+	[unroll] for (uint pbrStep = 0; pbrStep < 2; pbrStep++)
+	{
+		float shift = min(bed / down, MaxShift);
+		float landedRaw = -1.0;
+		[unroll] for (uint pbrTry = 0; pbrTry < 3; pbrTry++)
+		{
+			float2 uv = straightUv + PBRWaterEdgeKnee(PBRWater::Light1.z * (PBRWaterScreenUv(surfacePoint + ray * shift) - straightUv), straightUv);
+			float2 landedPixel = FrameBuffer::DynamicResolutionParams1.xy * (saturate(uv) / VPOSOffset.xy);
+			if (GetScreenDepthWater(landedPixel) >= viewPosition.z) {
+				refractionUvRaw = uv;
+				landedRaw = DepthTex.Load(float3(landedPixel, 0)).x;
+				break;
+			}
+			shift *= 0.5;
+		}
+		if (pbrStep == 1 || landedRaw < 0.0)
+			break;
 		float4 landed = mul(FrameBuffer::CameraViewProjInverse, float4((refractionUvRaw * 2 - 1) * float2(1, -1), landedRaw, 1));
 		bed = max(surfacePoint.z - landed.z / landed.w, 0.0);
-		refractionUvRaw = saturate(lerp(straightUv, PBRWaterScreenUv(surfacePoint + ray * min(bed / down, MaxShift)), PBRWater::Light1.z));
 	}
 	output.refractedPath = bed / down;
 	output.bedDepth = bed;
@@ -1809,7 +1840,11 @@ PS_OUTPUT main(PS_INPUT input)
 #				else
 		float3 pbrPosition = input.WPosition.xyz;
 #				endif
+#				if defined(FLUID_FIELD) && defined(FLUID_FIELD_DEBUG)
+		if (PBRWater::AboveWaterline(pbrPosition, input.ShoreState) && SharedData::fluidFieldSettings.DebugView != FluidField::DebugEdgeTest)
+#				else
 		if (PBRWater::AboveWaterline(pbrPosition, input.ShoreState))
+#				endif
 			discard;
 		// Inside a boat: the waves passing through its hull are not drawn on its deck (FloatingObjects::HullMask). Both
 		// passes test the same pixels, so the stencil's depth and mask leave the hull's inside to it.
@@ -2028,6 +2063,9 @@ PS_OUTPUT main(PS_INPUT input)
 #				if defined(PBR_WATER) && !defined(UNDERWATER)
 	// The waves' own shadows: the water the sunlight crosses to get here (the engine's shadow map holds no water).
 	PBRWater::SunThroughWaves pbrWaveSun = PBRWater::SunPathThroughWaves(input.WPosition.xyz, SunDir.xyz, input.ShoreState.w, Random::InterleavedGradientNoise(input.HPosition.xy, SharedData::FrameCount));
+#					if defined(FLUID_FIELD)
+	PBRWater::SimSunPath(input.WaveParam, input.WPosition.xyz, SunDir.xyz, Random::InterleavedGradientNoise(input.HPosition.xy, SharedData::FrameCount), pbrWaveSun);
+#					endif
 #				endif
 
 	float3 dirColor;
@@ -2318,7 +2356,7 @@ PS_OUTPUT main(PS_INPUT input)
 	PBRWaterMaterial::DecodeColumn(PBRWaterDeferred::ReadMaterial(pbrBottomDepth), pbrSurface);
 #							endif
 	float pbrColumnDepth = min(pbrSurface.depth, pbrBottomDepth);
-	PBRWater::Turbidity pbrTurbidity = PBRWater::GetTurbidity(input.WaveParam.xyz, input.SurfaceNoise.x, pbrColumnDepth, pbrSurface.fetchRatio, 1.0, pbrSurface.breakStage);
+	PBRWater::Turbidity pbrTurbidity = PBRWater::GetTurbidity(input.WaveParam.xyz, input.SurfaceNoise.x, pbrColumnDepth, pbrSurface.fetchRatio, 1.0 - input.WaveParam.w, pbrSurface.breakStage);
 	pbrSurface.turbidity = PBRWater::ColumnTurbidity(pbrTurbidity, pbrColumnDepth);
 	PBRWater::WaterOptics pbrOptics = PBRWater::GetWaterOptics(PBRWater::Extinction(ShallowColor.xyz, FogParam.z * PBRWater::Light1.x), pbrSurface.turbidity);
 
@@ -2364,12 +2402,15 @@ PS_OUTPUT main(PS_INPUT input)
 		// The sun's own colour, as the other PBR terms take it (splitting white light against the ambient gives its complement).
 		float3 pbrSunLight = ColorManagement::SceneToLinear(ShadowSampling::GetDirectionalLighting());
 		// A curling lip is thinner than any crest: it glows the most.
+		// Crests stand only where there is a sea: the open sea's height as the fetch lets it grow here, none on a river's
+		// mesh (BuildWaveContext's sea). Water calmer than the thinnest crest has none to glow through; a curling lip has.
+		float pbrCrests = max(saturate(PBRWater::Optics0.w * pbrSurface.fetchRatio * (1.0 - input.WaveParam.w) / (0.4 * PBRWater::UnitsPerMetre)), pbrLip);
 		float pbrCrestThickness = lerp(max(PBRWater::Optics0.w * 0.6, 0.4 * PBRWater::UnitsPerMetre), 0.15 * PBRWater::UnitsPerMetre, pbrLip);
 		// Through the water's real thickness towards the sun where the heightfield reaches, but never less than the
 		// estimate without it: a sun-facing slope marches ~0 water, which would let the whole thickness glow unattenuated.
 		float pbrCrestSunPath = pbrWaveSun.valid ? max(pbrWaveSun.path, 0.5 * pbrCrestThickness) : -1.0;
 		// Added in linear light, as pbrSunLight is, then back to the scene's space.
-		pbrTransmitted = ColorManagement::LinearToScene(ColorManagement::SceneToLinear(pbrTransmitted) + PBRWater::WaveTransmission(normal, -viewDirection, SunDir.xyz, pbrOptics, pbrCrestThickness, pbrCrestSunPath, pbrSunLight * dirShadow) * PBRWater::Light0.y);
+		pbrTransmitted = ColorManagement::LinearToScene(ColorManagement::SceneToLinear(pbrTransmitted) + PBRWater::WaveTransmission(normal, -viewDirection, SunDir.xyz, pbrOptics, pbrCrestThickness, pbrCrestSunPath, pbrSunLight * dirShadow) * (PBRWater::Light0.y * pbrCrests));
 	}
 
 	// The waterline per pixel: the water's surface here (the waves, or the surf simulation's sheet) against the ground
@@ -2389,6 +2430,9 @@ PS_OUTPUT main(PS_INPUT input)
 	}
 #							endif
 	float pbrFilm = pbrSurface.height - pbrBed;
+#							if defined(FLUID_FIELD)
+	PBRWater::SimFilm(input.WaveParam.xyz, pbrFilm);
+#							endif
 	// With refractions, dry pixels show the ground instead (pbrEdge = 0): the stencil pass put them in the water mask,
 	// and ISWaterBlend composites whatever this target holds there - after a discard, an old frame's water. The last
 	// centimetres of a sheet on sand read as glossy wet sand that turns into water as it deepens (faded over 12 cm).
@@ -2416,7 +2460,11 @@ PS_OUTPUT main(PS_INPUT input)
 	float3 finalColorPreFog = lerp(pbrTransmitted, specularColor, specularFraction);
 	float3 pbrSunGlint = sunColor * (depthControl.w * pbrWaveSun.visible);
 #							if !defined(REFRACTIONS)
+#								if defined(FLUID_FIELD) && defined(FLUID_FIELD_DEBUG)
+	if (pbrFilm <= 0.0 && SharedData::fluidFieldSettings.DebugView != FluidField::DebugEdgeTest)
+#								else
 	if (pbrFilm <= 0.0)
+#								endif
 		discard;
 #							endif
 	pbrSunGlint *= pbrEdge;
@@ -2535,9 +2583,93 @@ PS_OUTPUT main(PS_INPUT input)
 	if ((uint)PBRWater::Draw0.z == PBRWater::DebugWaveSun)
 		finalColor = float3(1.0 - pbrWaveSun.visible, saturate(pbrWaveSun.path / (2.0 * PBRWater::UnitsPerMetre)), pbrWaveSun.valid ? 0.0 : 0.3);
 #							endif
+#							if defined(FLUID_FIELD) && defined(FLUID_FIELD_DEBUG)
+	{
+		// Heights in metres above the still water. The surface = waves (his) + the sim's surface in its area (or his ripples
+		// outside it) + the lift that holds the mesh above the bed near the waterline (DisplaceSurface).
+		float fluidHeight;
+		float2 fluidSlope;
+		PBRWater::FluidSurface(input.WaveParam.xyz, fluidHeight, fluidSlope);
+		const float fluidMetres = fluidHeight * PBRWater::FluidShare(input.WPosition.xyz) * PBRWater::MetresPerUnit;
+		const float waveMetres = input.ShoreState.z * PBRWater::MetresPerUnit - fluidMetres;
+		const float liftMetres = (input.WPosition.z - input.ShoreState.w - input.ShoreState.z) * PBRWater::MetresPerUnit;
+		// Height layers: red his waves and ripples, green the sim, blue the lift; each |m|, full at 1 m
+		if (SharedData::fluidFieldSettings.DebugView == FluidField::DebugHeightLayers)
+			finalColor = saturate(abs(float3(waveMetres, fluidMetres, liftMetres)));
+		// The sim's surface against this draw's still plane: red above, blue below (full at 1 m), grey contour lines every
+		// 0.25 m, white beyond 1 m, dark outside the simulation. A flat colour over a whole draw is an offset between them.
+		if (SharedData::fluidFieldSettings.DebugView == FluidField::DebugFluidHeight) {
+			float4 fluidSurface;
+			const bool simulated = FluidField::SampleSurface(input.WaveParam.xyz + FrameBuffer::CameraPosAdjust.xyz, fluidSurface);
+			const float raw = fluidHeight * PBRWater::MetresPerUnit;
+			const float contour = step(0.9, frac(abs(raw) * 4.0)) * 0.3;
+			finalColor = !simulated ? 0.05 : abs(raw) >= 1.0 ? 1.0 :
+			                                                   float3(saturate(raw), fluidSurface.w * 0.3, saturate(-raw)) + contour;
+		}
+		// Waterline test: magenta where his mesh test (AboveWaterline, his terrain only) cuts the water; otherwise red how
+		// much the per-pixel edge (pbrEdge, the sim's surface counted) fades it into the ground behind
+		if (SharedData::fluidFieldSettings.DebugView == FluidField::DebugEdgeTest)
+			finalColor = PBRWater::AboveWaterline(input.WPosition.xyz, input.ShoreState) ? float3(1.0, 0.0, 1.0) : float3(1.0 - pbrEdge, 0.0, 0.0);
+		// The sim's turbulence, as its foam pass keeps it: made where the flow shears, hits rock, rushes along a wall or
+		// breaks, by wakes, splashes and falls; carried by the flow and fading in seconds. Black none, through red and
+		// yellow to white at 1; dark blue where the sim has no water.
+		if (SharedData::fluidFieldSettings.DebugView == FluidField::DebugTurbulence) {
+			const float4 turbulent = FluidField::SampleFlowOutput(input.WaveParam.xy + FrameBuffer::CameraPosAdjust.xy);
+			finalColor = turbulent.w <= 0.0 ? float3(0.0, 0.0, 0.08) : saturate(turbulent.z * 3.0 - float3(0.0, 1.0, 2.0));
+		}
+		// The water particles' detail: green and red their ripples (up and down, full at 2 units), blue where they carry a
+		// sheet; dark grey outside their window
+		if (SharedData::fluidFieldSettings.DebugView == FluidField::DebugParticles) {
+			const FluidField::Detail shown = FluidField::SampleDetail(input.WaveParam.xy + FrameBuffer::CameraPosAdjust.xy, false);
+			finalColor = SharedData::fluidFieldSettings.DetailTexel <= 0.0 ? 0.1 : float3(saturate(-shown.ripple * 0.5), saturate(shown.ripple * 0.5), shown.sheet);
+		}
+		// Carried checker: a 1 m checker read back along the sim's flow at two phases half a period apart, cross-faded (how
+		// the water's detail and noise are to be carried). It should travel with the water at the water's speed and turn in
+		// the eddies; tearing, a lattice or pulsing at the period say the carry needs more than the flow of the moment.
+		// Dark where the sim has no water.
+		if (SharedData::fluidFieldSettings.DebugView == FluidField::DebugCarried) {
+			static const float CARRY_PERIOD = 2.0;  // s
+			const float3 absPos = input.WaveParam.xyz + FrameBuffer::CameraPosAdjust.xyz;
+			const float4 carried = FluidField::SampleFlowOutput(absPos.xy);
+			const float phase = frac(PBRWater::ClarityTime() / CARRY_PERIOD);
+			const float2 p0 = (absPos.xy - carried.xy * (phase * CARRY_PERIOD)) * PBRWater::MetresPerUnit;
+			const float2 p1 = (absPos.xy - carried.xy * (frac(phase + 0.5) * CARRY_PERIOD)) * PBRWater::MetresPerUnit;
+			const float c0 = 2.0 * frac(0.5 * (floor(p0.x) + floor(p0.y))), c1 = 2.0 * frac(0.5 * (floor(p1.x) + floor(p1.y)));
+			finalColor = carried.w <= 0.0 ? 0.03 : lerp(0.15, 0.85, lerp(c1, c0, 1.0 - abs(2.0 * phase - 1.0)));
+		}
+		// Sim bed vs the ground behind the pixel (depth buffer, within 3 m), both above the still water: green within 5 cm,
+		// red the sim's bed higher (it has rock where there is none: gaps), blue lower (it misses rock: lips, shards), 1 at
+		// 0.5 m; black where the sim has no water, grey where the ground behind is out of reach
+		if (SharedData::fluidFieldSettings.DebugView == FluidField::DebugSimBed) {
+			const float3 absPos = input.WPosition.xyz + FrameBuffer::CameraPosAdjust.xyz;
+			const float simDepth = FluidField::SampleFlowOutput(absPos.xy).w;
+			const float simBed = fluidHeight - simDepth;
+			const bool groundSeen = pbrPathLength < 1e6 && pbrPathLength * length(viewDirection.xy) < 3.0 * PBRWater::UnitsPerMetre;
+			const float diff = (simBed - pbrBed) * PBRWater::MetresPerUnit;
+			finalColor = simDepth <= 0.0 ? 0.0 : !groundSeen  ? 0.3 :
+			                                 abs(diff) < 0.05 ? float3(0.0, 0.8, 0.0) :
+			                                                    float3(saturate(diff * 2.0), 0.0, saturate(-diff * 2.0));
+		}
+		// The sim's water depth (its bed: terrain, rays and mesh cuts): blue deep (2 m), red shallow, white contours every
+		// 0.25 m, black where the sim has no water (a rock's top it counts as dry); dark grey outside the simulation
+		if (SharedData::fluidFieldSettings.DebugView == FluidField::DebugFluidDepth) {
+			const float3 absPos = input.WPosition.xyz + FrameBuffer::CameraPosAdjust.xyz;
+			const FluidField::Level nearLevel = FluidField::NearLevel();
+			float2 nearCell;
+			// Point read of the near level: the bilinear blend would average dry (0) cells into the depth
+			const bool inNear = FluidField::ToCell(nearLevel, absPos.xy, nearCell);
+			const float depthUnits = inNear ? FluidField::WaterFlowTex.Load(int3(int2(round(nearCell)) & (nearLevel.GridRes - 1), 0)).w : -2.0;
+			const float metres = depthUnits * PBRWater::MetresPerUnit;
+			const float t = saturate(metres / 2.0);
+			const float contour = step(0.9, frac(metres * 4.0)) * 0.6;
+			finalColor = !inNear ? 0.05 : depthUnits <= 0.0 ? 0.0 :
+			                                                  float3(1.0 - t, 0.2, t) + contour;
+		}
+	}
+#							endif  // FLUID_FIELD_DEBUG
 #							if defined(REFRACTIONS)
 	// The thinnest water shows the ground it covers (as it is, already lit and fogged).
-	float3 pbrGround = RefractionTex.Sample(RefractionSampler, FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(FrameBuffer::DynamicResolutionParams2.xy * input.HPosition.xy * VPOSOffset.xy + VPOSOffset.zw)).xyz;
+	float3 pbrGround = PreExposure::Decode(RefractionTex.Sample(RefractionSampler, FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(FrameBuffer::DynamicResolutionParams2.xy * input.HPosition.xy * VPOSOffset.xy + VPOSOffset.zw)).xyz);
 	finalColor = lerp(pbrGround, finalColor, pbrEdge);
 #							endif
 #						else

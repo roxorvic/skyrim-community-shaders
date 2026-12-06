@@ -20,6 +20,10 @@
 // FlagCS    each cell's two triangles into the cells' index buffer; a cell no water shows in is degenerate.
 // The vertices hold camera-relative positions (Water.hlsl GridWaterVertex brings them into the draw's model space).
 
+#if defined(FLUID_FIELD)
+#	include "Common/SharedData.hlsli"
+#	include "FluidField/WaterSurface.hlsli"  // Fluid Field's surface, which the waves sit on in its area
+#endif
 #include "PBRWater/ComputeTessellation.hlsli"
 #include "PBRWater/PBRWater.hlsli"
 #include "PBRWater/ProjectedGrid.hlsli"
@@ -151,8 +155,7 @@ float WarpBudget(float extra, float mean)
 	return excess > 0.0 && extra > 1e-6 ? saturate(1.0 - excess / extra) : 1.0;
 }
 
-	[numthreads(8, 8, 1)] void DensityCS(uint3 id : SV_DispatchThreadID)
-{
+[numthreads(8, 8, 1)] void DensityCS(uint3 id : SV_DispatchThreadID) {
 	if (any(id.xy >= uint2(PBRW_WARP_NI, PBRW_WARP_NJ)))
 		return;
 	PBRWaterGrid::Level l = Levels[Run.x];

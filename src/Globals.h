@@ -6,6 +6,7 @@ struct CloudShadows;
 struct DynamicCubemaps;
 struct VolumetricShadows;
 struct ExtendedMaterials;
+struct FluidFieldShallowWater;
 struct GrassCollision;
 struct GrassLighting;
 struct GrassOptimizations;
@@ -151,6 +152,7 @@ namespace globals
 		extern SceneManager sceneManager;
 		extern PostProcessing postProcessing;
 		extern ProceduralAurora proceduralAurora;
+		extern FluidFieldShallowWater fluidFieldShallowWater;
 
 	}
 

@@ -58,7 +58,7 @@ static const float maxOriginDepth = maxValidDepth;
 /**
  * @brief Whether a ray sample can never be a hit, so the march passes over it
  *
- * Depths between maxValidDepth and the sky are skipped. With Unified Water and HorizonFix, water pixels are
+ * Depths between maxValidDepth and the sky are skipped. With Unified Water and HorizonFix, or PBR Water, water pixels are
  * skipped too: a ray leaving the water surface upward cannot hit water, and the colour this pass samples at a
  * water pixel is whatever was behind the water. Behind the game's water that is seabed, but behind HorizonFix's
  * far water it is the sky, which a hit would reflect as bright patches the game's own water never shows.
@@ -67,7 +67,7 @@ bool IsSkippedSample(float depth, float2 sampleUV)
 {
 	if (depth > maxValidDepth && depth <= skyDepth)
 		return true;
-#	if defined(UNIFIED_WATER) && defined(HORIZON_FIX)
+#	if (defined(UNIFIED_WATER) && defined(HORIZON_FIX)) || defined(PBR_WATER)
 	// The water mask the origin test below reads: z is set on water pixels only
 	return NormalTex.SampleLevel(NormalSampler, ConvertRaySample(sampleUV), 0).z > 0;
 #	else

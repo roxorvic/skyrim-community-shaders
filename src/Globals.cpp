@@ -11,6 +11,7 @@
 #include "Features/ExponentialHeightFog.h"
 #include "Features/ExtendedMaterials.h"
 #include "Features/ExtendedTranslucency.h"
+#include "Features/FluidFieldShallowWater.h"
 #include "Features/GrassCollision.h"
 #include "Features/GrassLighting.h"
 #include "Features/GrassOptimizations.h"
@@ -117,6 +118,7 @@ namespace globals
 		SceneManager sceneManager{};
 		PostProcessing postProcessing{};
 		ProceduralAurora proceduralAurora{};
+		FluidFieldShallowWater fluidFieldShallowWater{};
 
 		namespace llf
 		{

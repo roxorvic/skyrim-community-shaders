@@ -6,11 +6,13 @@
 
 #include "Features/CloudShadows.h"
 #include "Features/DynamicCubemaps.h"
+#include "Features/FluidFieldShallowWater.h"
 #include "Features/TerrainShadows.h"
 #include "Features/UnifiedWater.h"
 #include "Features/Upscaling.h"
 #include "Features/VolumetricShadows.h"
 #include "I18n/I18n.h"
+#include "Menu/FeatureListRenderer.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "Utils/ActorUtils.h"
@@ -97,7 +99,7 @@ void PBRWater::SanitizeSettings()
 	auto clampValue = [](float& value, float lo, float hi, float fallback) {
 		value = std::isfinite(value) ? std::clamp(value, lo, hi) : fallback;
 	};
-	auto clamp = [&](float Settings::*field, float lo, float hi) { clampValue(s.*field, lo, hi, d.*field); };
+	auto clamp = [&](float Settings::* field, float lo, float hi) { clampValue(s.*field, lo, hi, d.*field); };
 	clamp(&Settings::GridCellSize, 2.0f, 64.0f);
 	clamp(&Settings::WakeStrength, 0.0f, 10.0f);
 	s.LightShaftSamples = std::clamp(s.LightShaftSamples, 0, 64);
@@ -607,6 +609,13 @@ void PBRWater::DrawSettings()
 		ImGui::EndTabItem();
 	}
 
+	auto& waterSim = globals::features::fluidFieldShallowWater;
+	if (ImGui::BeginTabItem(T(TKEY("tab_water_sim"), "Water Sim"), nullptr, std::exchange(waterSim.openTab, false) ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None)) {
+		IdScope id("watersim");
+		FeatureListRenderer::DrawEmbeddedFeaturePage(&waterSim);
+		ImGui::EndTabItem();
+	}
+
 	ImGui::EndTabBar();
 }
 
@@ -896,6 +905,9 @@ void PBRWater::SetupResources()
 
 void PBRWater::ClearShaderCache()
 {
+	surfaceMaterialCS = nullptr;  // EnsureDeferredRecords recompiles both with the new defines
+	deferredTilesCS = nullptr;
+	deferredTags.reset();
 	CompileUnderwater();
 	projectedGrid.CompileShaders();
 	ripples.ClearShaderCache();
@@ -1646,6 +1658,9 @@ void PBRWater::UpdateCameraWater(const PBRWaterModel::WaveSnapshot& snap, bool e
 	float surface = flat;
 	if (std::abs(eye.z - flat) <= snap.VerticalBound() + 32.0f)
 		surface += snap.SampleAt(eye.x, eye.y, flat).height;
+	// The simulated water stands on the flat plane by its own height there, whatever the waves are
+	if (float simOffset; globals::features::fluidFieldShallowWater.GetSurfaceOffset(eye, flat, simOffset))
+		surface += simOffset;
 	cameraSurface.store(surface, std::memory_order_release);
 	cameraUnderwater.store(eye.z < surface, std::memory_order_release);
 	cameraSurfaceFrame.store(globals::state->frameCount, std::memory_order_release);

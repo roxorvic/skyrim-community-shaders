@@ -8,6 +8,7 @@
 
 #include "Features/CloudShadows.h"
 #include "Features/DynamicCubemaps.h"
+#include "Features/FluidFieldShallowWater.h"
 #include "Features/TerrainShadows.h"
 #include "Features/UnifiedWater.h"
 #include "Features/Upscaling.h"
@@ -55,6 +56,7 @@ void PBRWater::UpdateTessellation()
 	ID3D11ShaderResourceView* srvs[WaterSRVCount];
 	GatherWaterSRVs(d, srvs);
 	BindWaterCompute(gpuBuffer->CB(), srvs);
+	globals::features::fluidFieldShallowWater.BindForDisplacement(globals::d3d::context);  // the grids sit on its surface in its area
 
 	ProjectedGrid::FrameParams gp;
 	const auto& unjittered = globals::game::frameBufferCached.GetCameraViewProjUnjittered();

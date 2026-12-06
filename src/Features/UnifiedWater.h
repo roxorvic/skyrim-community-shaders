@@ -125,6 +125,9 @@ struct UnifiedWater : OverlayFeature
 	/** @brief Installs engine hooks for water mesh replacement and worldspace handling. */
 	virtual void PostPostLoad() override;
 
+	/** @brief The world flowmap, or null; read-only, for Shallow Water's river currents. */
+	const Flowmap* GetFlowmap() const { return flowmap; }
+
 	/** @brief The renderer data every Unified Water tile shares (its clones of one mesh), or nullptr before DataLoaded. */
 	void* GetTileRendererData() const { return waterMesh ? waterMesh->GetGeometryRuntimeData().rendererData : nullptr; }
 

@@ -1,0 +1,1072 @@
+#include "FluidFieldShallowWater.h"
+
+#include "../I18n/I18n.h"
+#include "FluidField/Field.h"
+#include "Menu.h"
+#include "Menu/FeatureListRenderer.h"
+#include "Profiler.h"
+#include "ShaderCache.h"
+#include "State.h"
+#include "Utils/D3D.h"
+#include "Utils/DebugSection.h"
+#include "Utils/Game.h"
+
+#include "PBRWater.h"
+#include "UnifiedWater.h"
+#include "UnifiedWater/Flowmap.h"
+
+#include <DirectXPackedVector.h>
+#include <bit>
+#include <vector>
+
+#define I18N_KEY_PREFIX "feature.fluid_field_shallow_water."
+
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
+	FluidFieldShallowWater::Settings,
+	Enabled,
+	RiverSpeed,
+	WaveDamping,
+	NoiseHeight,
+	NoiseStill,
+	NoiseLively,
+	NoiseStillRate,
+	NoiseLivelyRate,
+	Particles,
+	RippleHeight,
+	FoamStrength,
+	ReplaceVanillaFoam,
+	SplashStrength,
+	FallPush,
+	WaterResolution,
+	WaterSize,
+	FarWater,
+	FarWaterScale,
+	MeshCutObstacles)
+
+void FluidFieldShallowWater::DrawSettings()
+{
+	const auto tooltip = [](const char* a_text) {
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::Text("%s", a_text);
+	};
+	const auto errorText = [](const char* a_text) { ImGui::TextColored(Menu::GetSingleton()->GetTheme().StatusPalette.Error, "%s", a_text); };
+
+	ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &settings.Enabled);
+	tooltip(T(TKEY("enabled_tooltip"), "Simulates the water around the player: currents, waves, wakes and foam on PBR Water's water. Turning it off removes the simulation from the water shaders (they recompile once)."));
+	if (waterShaderFailed)
+		errorText(T(TKEY("water_shader_failed"), "Water shaders failed to compile, so the water layer is off. Check CommunityShaders.log."));
+	if (waterResourceFailed)
+		errorText(T(TKEY("water_resource_failed"), "Fluid Field could not create the water textures, so the water layer is off. Check CommunityShaders.log."));
+
+	ImGui::SeparatorText(T(TKEY("water_flow"), "Flow"));
+	ImGui::SliderFloat(T(TKEY("river_speed"), "River Speed"), &settings.RiverSpeed, 0.0f, 400.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+	tooltip(T(TKEY("river_speed_tooltip"), "How fast rivers flow, from Unified Water's flowmap, in game units per second."));
+	ImGui::SliderFloat(T(TKEY("wave_damping"), "Wave Damping"), &settings.WaveDamping, 0.0f, 5.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	tooltip(T(TKEY("wave_damping_tooltip"), "How quickly waves and wakes die down. Higher values keep them close to whatever made them."));
+
+	ImGui::SeparatorText(T(TKEY("water_look"), "Look"));
+	ImGui::SliderFloat(T(TKEY("noise_height"), "Still Water Noise Height"), &settings.NoiseHeight, 0.0f, 40.0f, "%.1f cm", ImGuiSliderFlags_AlwaysClamp);
+	tooltip(T(TKEY("noise_height_tooltip"), "Height of the gentle swell that breaks up a surface that stands still, at full strength. The two shares below scale it by how lively the surface is. 0 turns it off."));
+	ImGui::SliderFloat(T(TKEY("noise_still"), "Noise On A Still Surface"), &settings.NoiseStill, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::SliderFloat(T(TKEY("noise_lively"), "Noise On A Lively Surface"), &settings.NoiseLively, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	tooltip(T(TKEY("noise_share_tooltip"), "The share of the noise's height where the water's surface stands still, however fast the water runs under it, and where it is lively. A lively surface has its own relief, so it takes less."));
+	ImGui::SliderFloat(T(TKEY("noise_still_rate"), "Still Surface"), &settings.NoiseStillRate, 0.0f, 50.0f, "%.1f cm/s", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::SliderFloat(T(TKEY("noise_lively_rate"), "Lively Surface"), &settings.NoiseLivelyRate, 0.0f, 50.0f, "%.1f cm/s", ImGuiSliderFlags_AlwaysClamp);
+	tooltip(T(TKEY("noise_rate_tooltip"), "How fast the water's level is changing: at the still rate or less the surface takes the still share of the noise, at the lively rate or more the lively share, and a blend in between."));
+	ImGui::Checkbox(T(TKEY("particles"), "Water Particles"), &settings.Particles);
+	tooltip(T(TKEY("particles_tooltip"), "Parcels of surface water round the camera, carried by the simulated flow and over the rocks: fine ripples drawn out along the flow, and sheets of water over low rocks and through narrow gaps."));
+	ImGui::SliderFloat(T(TKEY("ripple_height"), "Fine Ripple Height"), &settings.RippleHeight, 0.0f, 10.0f, "%.1f cm", ImGuiSliderFlags_AlwaysClamp);
+	tooltip(T(TKEY("ripple_height_tooltip"), "Height of one particle's ripple. Many overlap, so the surface stands a few times higher."));
+	ImGui::SliderFloat(T(TKEY("foam_strength"), "Foam"), &settings.FoamStrength, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	tooltip(T(TKEY("foam_strength_tooltip"), "Foam made by the simulated water where it hits obstacles, breaks over rapids, and around wakes, splashes and waterfalls. It drifts with the flow and fades."));
+	ImGui::Checkbox(T(TKEY("replace_vanilla_foam"), "Replace Vanilla Foam"), &settings.ReplaceVanillaFoam);
+	tooltip(T(TKEY("replace_vanilla_foam_tooltip"), "Hides vanilla's placed rapids foam, splash and spray effects where the water is simulated."));
+
+	ImGui::SeparatorText(T(TKEY("water_interaction"), "Interaction"));
+	ImGui::TextWrapped("%s", T(TKEY("wake_note"), "Wake strength follows PBR Water's Ripples tab."));
+	ImGui::SliderFloat(T(TKEY("splash_strength"), "Splash Strength"), &settings.SplashStrength, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	tooltip(T(TKEY("splash_strength_tooltip"), "How hard jumping or falling into the water, or climbing out of it, pushes the water."));
+	ImGui::SliderFloat(T(TKEY("fall_push"), "Falls Push"), &settings.FallPush, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	tooltip(T(TKEY("fall_push_tooltip"), "How much water waterfalls pour into the water they land in, and how much they foam it."));
+
+	if (ImGui::CollapsingHeader(T(TKEY("quality"), "Quality"))) {
+		ImGui::PushID("QualitySection");
+		ImGui::SeparatorText(T(TKEY("water_quality"), "Water"));
+		const auto waterResolutionLabel = std::format("{0} x {0}", settings.WaterResolution);
+		if (ImGui::BeginCombo(T(TKEY("water_resolution"), "Water Resolution"), waterResolutionLabel.c_str())) {
+			for (const uint resolution : FluidFieldSim::Field::GRID_RESOLUTIONS) {
+				const auto label = std::format("{0} x {0}", resolution);
+				if (ImGui::Selectable(label.c_str(), resolution == settings.WaterResolution)) {
+					settings.WaterResolution = resolution;
+					waterResourceFailed = false;
+				}
+			}
+			ImGui::EndCombo();
+		}
+		tooltip(T(TKEY("water_resolution_tooltip"), "Texels per side of each water level. Higher shows finer detail and costs more GPU time."));
+		ImGui::SliderFloat(T(TKEY("water_size"), "Water Size"), &settings.WaterSize, FluidFieldSim::Field::MIN_GRID_SIZE, FluidFieldSim::Field::MAX_GRID_SIZE, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+		tooltip(T(TKEY("water_size_tooltip"), "Width of the detailed water around the player, in game units: obstacles, bed detail and wakes."));
+		ImGui::Text(T(TKEY("water_cell_size"), "Water cell size: %.1f units"), GetWaterCellSize());
+		ImGui::Checkbox(T(TKEY("far_water"), "Far Water"), &settings.FarWater);
+		tooltip(T(TKEY("far_water_tooltip"), "A coarser water simulation around the detailed one, so rivers flow and churn further out before vanilla takes over."));
+		ImGui::SliderFloat(T(TKEY("far_water_scale"), "Far Water Scale"), &settings.FarWaterScale, 2.0f, 8.0f, "%.1fx", ImGuiSliderFlags_AlwaysClamp);
+		tooltip(T(TKEY("far_water_scale_tooltip"), "How much wider the far water is than the detailed water, at the same resolution."));
+
+		ImGui::SeparatorText(T(TKEY("depth_map"), "Bed and Obstacles"));
+		ImGui::Checkbox(T(TKEY("mesh_cut"), "Cut Meshes at the Water Line"), &settings.MeshCutObstacles);
+		tooltip(T(TKEY("mesh_cut_tooltip"), "Finds pillars, posts, walls and boats by cutting their meshes at the water height. Rays then only measure the bed."));
+		ImGui::PopID();
+	}
+
+	if (Util::Button(T(TKEY("restore_defaults"), "Restore Defaults")))
+		FeatureListRenderer::RunFeatureCommand(this, [this] { RestoreDefaultSettings(); });
+}
+
+void FluidFieldShallowWater::DrawDebugSection()
+{
+	Util::DebugSection section;
+	if (!section)
+		return;
+	const char* views[] = {
+		T(TKEY("debug_off"), "Off"),
+		T(TKEY("debug_height_layers"), "Height Layers"),
+		T(TKEY("debug_fluid_height"), "Fluid Field Height"),
+		T(TKEY("debug_fluid_bed"), "Water Depth"),
+		T(TKEY("debug_edge_test"), "Waterline Test"),
+		T(TKEY("debug_sim_bed"), "Sim Bed vs Ground"),
+		T(TKEY("debug_carried_checker"), "Carried Checker"),
+		T(TKEY("debug_sim_turbulence"), "Turbulence"),
+		T(TKEY("debug_particles"), "Water Particles"),
+	};
+	ImGui::Combo(T(TKEY("debug_view"), "Debug View"), &debugView, views, IM_ARRAYSIZE(views));
+	if (Util::Button(T(TKEY("debug_probe"), "Log Probe")))
+		probeWanted = true;
+}
+
+#undef I18N_KEY_PREFIX
+
+FluidFieldShallowWater::Settings FluidFieldShallowWater::Sanitize(Settings a_settings)
+{
+	using FluidFieldSim::Field;
+	const Settings defaults{};
+
+	if (std::ranges::find(Field::GRID_RESOLUTIONS, a_settings.WaterResolution) == Field::GRID_RESOLUTIONS.end())
+		a_settings.WaterResolution = defaults.WaterResolution;
+	a_settings.WaterSize = std::isfinite(a_settings.WaterSize) ? std::clamp(a_settings.WaterSize, Field::MIN_GRID_SIZE, Field::MAX_GRID_SIZE) : defaults.WaterSize;
+	a_settings.FarWaterScale = std::isfinite(a_settings.FarWaterScale) ? std::clamp(a_settings.FarWaterScale, 2.0f, 8.0f) : defaults.FarWaterScale;
+	a_settings.WaveDamping = std::isfinite(a_settings.WaveDamping) ? std::clamp(a_settings.WaveDamping, 0.0f, 5.0f) : defaults.WaveDamping;
+	a_settings.SplashStrength = std::isfinite(a_settings.SplashStrength) ? std::clamp(a_settings.SplashStrength, 0.0f, 3.0f) : defaults.SplashStrength;
+	a_settings.FallPush = std::isfinite(a_settings.FallPush) ? std::clamp(a_settings.FallPush, 0.0f, 3.0f) : defaults.FallPush;
+	a_settings.RiverSpeed = std::isfinite(a_settings.RiverSpeed) ? std::clamp(a_settings.RiverSpeed, 0.0f, 400.0f) : defaults.RiverSpeed;
+	a_settings.NoiseHeight = std::isfinite(a_settings.NoiseHeight) ? std::clamp(a_settings.NoiseHeight, 0.0f, 40.0f) : defaults.NoiseHeight;
+	a_settings.NoiseStill = std::isfinite(a_settings.NoiseStill) ? std::clamp(a_settings.NoiseStill, 0.0f, 1.0f) : defaults.NoiseStill;
+	a_settings.NoiseLively = std::isfinite(a_settings.NoiseLively) ? std::clamp(a_settings.NoiseLively, 0.0f, 1.0f) : defaults.NoiseLively;
+	a_settings.NoiseStillRate = std::isfinite(a_settings.NoiseStillRate) ? std::clamp(a_settings.NoiseStillRate, 0.0f, 50.0f) : defaults.NoiseStillRate;
+	a_settings.RippleHeight = std::isfinite(a_settings.RippleHeight) ? std::clamp(a_settings.RippleHeight, 0.0f, 10.0f) : defaults.RippleHeight;
+	a_settings.NoiseLivelyRate = std::isfinite(a_settings.NoiseLivelyRate) ? std::clamp(a_settings.NoiseLivelyRate, 0.0f, 50.0f) : defaults.NoiseLivelyRate;
+	a_settings.FoamStrength = std::isfinite(a_settings.FoamStrength) ? std::clamp(a_settings.FoamStrength, 0.0f, 3.0f) : defaults.FoamStrength;
+	return a_settings;
+}
+
+void FluidFieldShallowWater::LoadSettings(json& o_json)
+{
+	try {
+		settings = o_json;
+	} catch (const json::exception& e) {
+		logger::warn("[Fluid Field] Malformed Shallow Water settings, using defaults: {}", e.what());
+		settings = {};
+	}
+	settings = Sanitize(settings);
+	if (!shadersEnabled)
+		shadersEnabled = settings.Enabled;
+}
+
+void FluidFieldShallowWater::SaveSettings(json& o_json)
+{
+	o_json = settings;
+}
+
+void FluidFieldShallowWater::RestoreDefaultSettings()
+{
+	settings = {};
+	if (!shadersEnabled)
+		shadersEnabled = settings.Enabled;
+}
+
+void FluidFieldShallowWater::PostPostLoad()
+{
+	FluidFieldSim::Field::Get().RegisterListeners();
+}
+
+void FluidFieldShallowWater::ClearShaderCache()
+{
+	// Both levels: they compile their own copies of the passes (recompiled on their next step)
+	nearWater.solver.ReleaseShaders();
+	farWater.solver.ReleaseShaders();
+	particles.ReleaseShaders();
+	waterShaderFailed = false;
+}
+
+void FluidFieldShallowWater::Release()
+{
+	for (auto* level : { &nearWater, &farWater }) {
+		if (level->solver.HasResources() || level->solver.HasShaders()) {
+			level->solver.ReleaseResources();
+			level->solver.ReleaseShaders();
+		}
+		level->map.Clear();
+		level->awaitingMap = true;
+		level->resourceFailed = false;
+	}
+	particles.Release();
+	for (auto& staging : cameraStaging)
+		staging = nullptr;
+	cameraSurfaceFrame = UINT32_MAX;
+	wakeSources.Clear();
+	fallSources.Clear();
+	vanillaFoam.RestoreAll();
+	waterShaderData = {};
+	if (meshCut.GetFineSpacing() > 0.0f)
+		meshCut.Clear();
+	if (auto* context = globals::d3d::context) {
+		ID3D11ShaderResourceView* nulls[6] = {};
+		context->PSSetShaderResources(DETAIL_SLOT, 1, nulls);
+		context->VSSetShaderResources(DETAIL_SLOT, 1, nulls);
+		context->CSSetShaderResources(DETAIL_SLOT, 1, nulls);
+		context->PSSetShaderResources(56, 4, nulls);
+		context->VSSetShaderResources(56, 4, nulls);
+		context->CSSetShaderResources(56, 4, nulls);
+		context->VSSetShaderResources(70, 2, nulls);
+		context->CSSetShaderResources(70, 2, nulls);
+	}
+}
+
+bool FluidFieldShallowWater::IsActive() const
+{
+	return loaded && settings.Enabled && globals::features::pbrWater.loaded;
+}
+
+void FluidFieldShallowWater::Prepass()
+{
+	const bool debugWanted = IsActive() && debugView != 0;
+	if (debugWanted != debugCompiled) {
+		debugCompiled = debugWanted;
+		globals::shaderCache->Clear(RE::BSShader::Type::Water);
+		globals::features::pbrWater.ClearShaderCache();  // his compute shaders carry the define too
+	}
+	if (shadersEnabled && *shadersEnabled != settings.Enabled) {  // FLUID_FIELD is compiled in or out
+		shadersEnabled = settings.Enabled;
+		globals::shaderCache->Clear(RE::BSShader::Type::Water);
+		if (globals::features::pbrWater.loaded)
+			globals::features::pbrWater.ClearShaderCache();
+	}
+	auto& field = FluidFieldSim::Field::Get();
+	if (!IsActive()) {
+		// Released once, so disabled costs nothing
+		if (!released) {
+			Release();
+			released = true;
+		}
+		field.ReleaseIfUnused();
+		return;
+	}
+	released = false;
+
+	const FluidFieldSim::Field::PrepassScope scope(*this);
+	if (!scope.IsReady())
+		return;
+
+	// Every load leaves the player somewhere new: find the bed again and start the water from rest
+	const bool reset = field.ConsumeLoad(seenLoads);
+	if (reset)
+		meshCut.Clear();
+	const auto& water = field.GetWater();
+	const auto playerPos = field.GetPlayerPosition();
+	if (settings.MeshCutObstacles) {
+		ZoneScopedN("FluidField - Mesh Cut");
+		globals::profiler->BeginPass("FluidField::Mesh Cut");
+		meshCut.Update(water, GetObstacleSpacing());
+		globals::profiler->EndPass();
+	} else if (meshCut.GetFineSpacing() > 0.0f) {
+		meshCut.Clear();
+	}
+
+	auto context = globals::d3d::context;
+	if (reset) {
+		ZoneScopedN("FluidField - Reset");
+		TracyD3D11Zone(globals::state->tracyCtx, "FluidField - Reset");
+		globals::profiler->BeginPass("FluidField::Reset");
+		for (auto* level : { &nearWater, &farWater }) {
+			level->solver.Reset();
+			level->map.Clear();
+			level->awaitingMap = true;
+		}
+		wakeSources.Clear();
+		particles.Reset();
+		waterFade = 0.0f;
+		waterShaderData.Enabled = 0;
+		waterShaderData.FarEnabled = 0;
+		globals::profiler->EndPass();
+	}
+
+	const float deltaTime = field.GetDeltaTime();
+	if (!(deltaTime > 0.0f)) {
+		// Paused: keep showing the last water outputs
+		BindWaterOutputs(context);
+		return;
+	}
+
+	ZoneScopedN("FluidField - Water Step");
+	TracyD3D11Zone(globals::state->tracyCtx, "FluidField - Water Step");
+	StepWater(context, nearWater, true, settings.WaterResolution, settings.WaterSize, playerPos, deltaTime);
+	// Ease the simulated water in once it has outputs, rather than switching from vanilla at once
+	waterFade = waterShaderData.Enabled ? std::min(1.0f, waterFade + deltaTime / FADE_IN_SECONDS) : 0.0f;
+	if (settings.FarWater) {
+		StepWater(context, farWater, false, settings.WaterResolution, settings.WaterSize * settings.FarWaterScale, playerPos, deltaTime);
+	} else if (farWater.solver.HasResources()) {
+		farWater.solver.ReleaseResources();
+		farWater.solver.ReleaseShaders();
+		farWater.map.Clear();
+		farWater.awaitingMap = true;
+		waterShaderData.FarEnabled = 0;
+	}
+	UpdateParticles(context, deltaTime);
+	BindWaterOutputs(context);
+	ReadCameraSurface(context);
+	if (probeWanted) {
+		probeWanted = false;
+		LogProbe(context);
+	}
+	{
+		// D22: the falls over the whole simulated area, far level included
+		const float simulated = 0.5f * (settings.FarWater ? settings.WaterSize * settings.FarWaterScale : settings.WaterSize);
+		fallSources.Update(water, playerPos.x, playerPos.y, simulated);
+	}
+	if (settings.ReplaceVanillaFoam) {
+		// The simulated area, less the fade toward vanilla at its edge
+		const float simulated = 0.5f * (settings.FarWater ? settings.WaterSize * settings.FarWaterScale : settings.WaterSize) * 0.85f;
+		vanillaFoam.Update(water, playerPos.x, playerPos.y, simulated);
+	} else if (vanillaFoam.GetHiddenCount() > 0) {
+		vanillaFoam.RestoreAll();
+	}
+	globals::state->UpdateSharedData(true, false);  // the water draws read this frame's placement
+}
+
+namespace
+{
+	void NameResource(ID3D11DeviceChild* a_object, const char* a_name)
+	{
+		Util::SetResourceName(a_object, "%s", a_name);
+	}
+
+	ID3D11ComputeShader* CompileWaterShader(const wchar_t* a_fileName)
+	{
+		const auto path = std::filesystem::path("Data\\Shaders\\FluidField") / a_fileName;
+		return reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(path.c_str(), {}, "cs_5_0"));
+	}
+}
+
+void FluidFieldShallowWater::UpdateParticles(ID3D11DeviceContext* a_context, float a_deltaTime)
+{
+	waterShaderData.DetailTexel = 0.0f;
+	if (!settings.Particles || !waterShaderData.Enabled)
+		return;
+	ZoneScopedN("FluidField - Water Particles");
+	globals::profiler->BeginPass("FluidFieldShallowWater::Water Particles");
+	constexpr float UNITS_PER_METRE = 70.0f;
+	const auto camera = globals::game::frameBufferCached.GetCameraPosAdjust();
+	const FluidFieldSim::WaterParticles::FrameParams params{
+		.surface = nearWater.solver.GetSurfaceSRV(),
+		.flow = nearWater.solver.GetFlowSRV(),
+		.bed = nearWater.solver.GetBedSRV(),
+		.falls = nearWater.solver.GetFallCurrentSRV(),
+		.fallCount = static_cast<uint32_t>(std::min<std::size_t>(fallCurrents.size(), FluidFieldSim::ShallowWaterSolver::MAX_FALL_CURRENTS)),
+		.gridMin = { waterShaderData.GridMin[0], waterShaderData.GridMin[1] },
+		.gridRes = waterShaderData.GridRes,
+		.cellSize = waterShaderData.CellSize,
+		.bedRes = nearWater.solver.GetObstacleResolution(),
+		.bedSpacing = GetObstacleSpacing(),
+		.refZ = waterShaderData.RefZ,
+		.gravity = FluidFieldSim::WaterParams().gravity,
+		.deltaTime = a_deltaTime,
+		.centre = { camera.x, camera.y },
+		.rippleHeight = settings.RippleHeight * 0.01f * UNITS_PER_METRE
+	};
+	if (particles.Update(globals::d3d::device, a_context, params, NameResource, CompileWaterShader)) {
+		waterShaderData.DetailOrigin[0] = particles.GetWindowMin()[0];
+		waterShaderData.DetailOrigin[1] = particles.GetWindowMin()[1];
+		waterShaderData.DetailTexel = FluidFieldSim::WaterParticles::DETAIL_TEXEL;
+		waterShaderData.DetailRes = FluidFieldSim::WaterParticles::DETAIL_RES;
+	}
+	globals::profiler->EndPass();
+}
+
+bool FluidFieldShallowWater::EnsureWater(WaterLevel& a_level, uint32_t a_resolution, float a_size, bool a_obstacles)
+{
+	if (waterShaderFailed || a_level.resourceFailed)
+		return false;
+
+	const uint mapResolution = FluidFieldSim::WaterMapBuilder::ResolutionFor(a_size);
+	// Only the near level takes fine obstacles; the far one keeps a minimal, empty obstacle texture
+	const uint obstacleResolution = a_obstacles ? GetBedResolution() : 16u;
+	auto& levelSolver = a_level.solver;
+	if (levelSolver.GetResolution() != a_resolution || levelSolver.GetMapResolution() != mapResolution || levelSolver.GetObstacleResolution() != obstacleResolution) {
+		try {
+			levelSolver.CreateResources(globals::d3d::device, a_resolution, mapResolution, obstacleResolution, NameResource);
+		} catch (const winrt::hresult_error& e) {
+			logger::error("[Fluid Field] Failed to create water GPU resources: {}", winrt::to_string(e.message()));
+			levelSolver.ReleaseResources();
+			a_level.resourceFailed = true;
+			waterResourceFailed = true;
+			return false;
+		}
+		a_level.map.Clear();
+		a_level.awaitingMap = true;
+	}
+
+	if (!levelSolver.HasShaders()) {
+		const bool compiled = levelSolver.CompileShaders(CompileWaterShader);
+		if (!compiled) {
+			logger::error("[Fluid Field] Water compute shaders failed to compile; the water layer stays off");
+			levelSolver.ReleaseShaders();
+			waterShaderFailed = true;
+			return false;
+		}
+	}
+	return true;
+}
+
+std::array<float, FluidFieldSim::MeshCut::BLOCK * FluidFieldSim::MeshCut::BLOCK * 4> FluidFieldShallowWater::ComposeObstacleBlock(int32_t a_originX, int32_t a_originY,
+	const FluidFieldSim::LandscapeCache& a_landscape, const FluidFieldSim::WaterSurfaces& a_water, bool& a_content) const
+{
+	constexpr int32_t n = FluidFieldSim::MeshCut::BLOCK;
+	constexpr float NO_WATER = -std::numeric_limits<float>::infinity();
+	const float spacing = GetObstacleSpacing();
+	std::array<float, n * n * 4> texels{};
+	a_content = false;
+	const auto level = [&](float a_x, float a_y) {
+		float surface = 0.0f;
+		return a_water.SampleHeight(a_x, a_y, surface) != FluidFieldSim::WaterSurfaces::Source::None ? surface : NO_WATER;
+	};
+	// The water's level once for the block where its corners and middle agree: nearly every block lies in one water plane
+	const float west = static_cast<float>(a_originX) * spacing, south = static_cast<float>(a_originY) * spacing, size = static_cast<float>(n) * spacing;
+	const float corner = level(west, south);
+	const bool oneLevel = level(west + size, south) == corner && level(west, south + size) == corner && level(west + size, south + size) == corner &&
+	                      level(west + 0.5f * size, south + 0.5f * size) == corner;
+	for (int32_t j = 0; j < n; j++) {
+		for (int32_t i = 0; i < n; i++) {
+			const int32_t fx = a_originX + i;
+			const int32_t fy = a_originY + j;
+			const float x = (static_cast<float>(fx) + 0.5f) * spacing, y = (static_cast<float>(fy) + 0.5f) * spacing;
+			float* texel = &texels[static_cast<std::size_t>(j * n + i) * 4];
+			texel[1] = static_cast<float>(fx);
+			texel[2] = static_cast<float>(fy);
+			const auto spans = settings.MeshCutObstacles ? meshCut.GetSpans(fx, fy) : std::span<const FluidFieldSim::MeshCut::Span>();
+			const float water = oneLevel ? corner : level(x, y);
+			// Dry land with no mesh on it: kind 0, the water map's bed
+			if (water == NO_WATER && spans.empty())
+				continue;
+			bedMeshPoints += spans.empty() ? 0 : 1;
+			bedDryMeshPoints += !spans.empty() && water == NO_WATER ? 1 : 0;
+			float landscape = std::numeric_limits<float>::quiet_NaN();
+			if (!a_landscape.SampleSurface(x, y, landscape))
+				landscape = std::numeric_limits<float>::quiet_NaN();
+			bool rock = false;
+			const float bed = FluidFieldSim::MeshCut::ResolveBed(spans, landscape, water, rock);
+			if (!std::isfinite(bed))
+				continue;
+			texel[0] = bed;
+			texel[3] = rock ? 2.0f : 1.0f;
+			a_content = true;
+		}
+	}
+	return texels;
+}
+
+void FluidFieldShallowWater::UploadObstacles(ID3D11DeviceContext* a_context, const RE::NiPoint3& a_playerPos, const FluidFieldSim::LandscapeCache& a_landscape,
+	const FluidFieldSim::WaterSurfaces& a_water)
+{
+	constexpr int32_t n = FluidFieldSim::MeshCut::BLOCK;
+	/** CPU time composing blocks may take in one update; a full window is about a quarter of a second of it. */
+	constexpr double TIME_BUDGET_MS = 0.75;
+	const float spacing = GetObstacleSpacing();
+	const auto blockKey = [](int32_t a_originX, int32_t a_originY) {
+		return (static_cast<uint64_t>(static_cast<uint32_t>(a_originX)) << 32) | static_cast<uint32_t>(a_originY);
+	};
+	const auto keyOrigin = [](uint64_t a_key) {
+		return std::pair{ static_cast<int32_t>(a_key >> 32), static_cast<int32_t>(static_cast<uint32_t>(a_key)) };
+	};
+
+	// Blocks stay inside the texture's window less a block, so no two share a texel of the wrapped texture
+	const int32_t windowHalf = static_cast<int32_t>(nearWater.solver.GetObstacleResolution() / 2) - n;
+	const int32_t centreX = static_cast<int32_t>(std::floor(a_playerPos.x / spacing / n)) * n;
+	const int32_t centreY = static_cast<int32_t>(std::floor(a_playerPos.y / spacing / n)) * n;
+	const auto inWindow = [&](int32_t a_x, int32_t a_y) {
+		return std::abs(a_x - centreX) <= windowHalf && std::abs(a_y - centreY) <= windowHalf;
+	};
+
+	const int32_t rescanDistance = std::max(windowHalf / 8, n);
+	bool rescan = meshWindowCentre[0] == INT32_MIN || std::abs(centreX - meshWindowCentre[0]) >= rescanDistance || std::abs(centreY - meshWindowCentre[1]) >= rescanDistance;
+	if (nearWater.solver.ObstaclesNeedClear() || meshCut.WasCleared()) {
+		nearWater.solver.ClearObstacles(a_context);
+		residentMeshBlocks.clear();
+		composedBedBlocks.clear();
+		rescan = true;
+	}
+	// The bed is the landscape, the water's planes and the meshes together: a change of any redoes every block (those on
+	// the GPU stay until theirs is done)
+	const uint64_t inputVersion = a_water.GetSignature() ^ (a_landscape.GetVersion() << 40) ^ (settings.MeshCutObstacles ? 1ull : 0ull);
+	if (inputVersion != bedInputVersion) {
+		bedInputVersion = inputVersion;
+		composedBedBlocks.clear();
+		rescan = true;
+	}
+	for (const auto& [x, y] : meshCut.TakeDirtyBlocks()) {
+		if (composedBedBlocks.erase(blockKey(x, y)) > 0)
+			rescan = true;
+	}
+
+	if (rescan) {
+		std::erase_if(residentMeshBlocks, [&](uint64_t a_key) { return !inWindow(keyOrigin(a_key).first, keyOrigin(a_key).second); });
+		std::erase_if(composedBedBlocks, [&](uint64_t a_key) { return !inWindow(keyOrigin(a_key).first, keyOrigin(a_key).second); });
+		pendingBedBlocks.clear();
+		for (int32_t y = centreY - windowHalf; y <= centreY + windowHalf; y += n) {
+			for (int32_t x = centreX - windowHalf; x <= centreX + windowHalf; x += n) {
+				if (!composedBedBlocks.contains(blockKey(x, y)))
+					pendingBedBlocks.emplace_back(x, y);
+			}
+		}
+		// Farthest first: taken from the back, the water round the player gets its bed first
+		const auto distance = [&](const std::pair<int32_t, int32_t>& a_block) {
+			return std::max(std::abs(a_block.first - centreX), std::abs(a_block.second - centreY));
+		};
+		std::ranges::sort(pendingBedBlocks, [&](const auto& l, const auto& r) { return distance(l) > distance(r); });
+		meshWindowCentre[0] = centreX;
+		meshWindowCentre[1] = centreY;
+	}
+
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double, std::milli>(TIME_BUDGET_MS);
+	while (!pendingBedBlocks.empty() && std::chrono::steady_clock::now() < deadline) {
+		const auto [x, y] = pendingBedBlocks.back();
+		pendingBedBlocks.pop_back();
+		const uint64_t key = blockKey(x, y);
+		bool content = false;
+		const auto texels = ComposeObstacleBlock(x, y, a_landscape, a_water, content);
+		// A block that lost its content is uploaded once more, empty
+		if (content || residentMeshBlocks.contains(key))
+			nearWater.solver.UploadObstacleBlock(a_context, x, y, n, texels.data(), spacing);
+		if (content)
+			residentMeshBlocks.insert(key);
+		else
+			residentMeshBlocks.erase(key);
+		composedBedBlocks.insert(key);
+	}
+}
+
+FluidFieldShallowWater::WaterShaderData FluidFieldShallowWater::GetCommonBufferData() const
+{
+	if (!IsActive())
+		return {};
+	WaterShaderData data = waterShaderData;
+	data.Fade = waterFade;
+	return data;
+}
+
+std::array<ID3D11ShaderResourceView*, 4> FluidFieldShallowWater::WaterOutputSRVs() const
+{
+	const bool hasFar = waterShaderData.FarEnabled != 0;
+	return { nearWater.solver.GetSurfaceSRV(), nearWater.solver.GetFlowSRV(), hasFar ? farWater.solver.GetSurfaceSRV() : nullptr,
+		hasFar ? farWater.solver.GetFlowSRV() : nullptr };
+}
+
+void FluidFieldShallowWater::ReadCameraSurface(ID3D11DeviceContext* a_context)
+{
+	auto* surface = nearWater.solver.GetSurfaceTexture();
+	if (!surface || !waterShaderData.Enabled || waterShaderData.GridRes == 0)
+		return;
+	const auto copyTexel = [&](uint32_t a_slot, const D3D11_BOX& a_box) {
+		a_context->CopySubresourceRegion(cameraStaging[a_slot].get(), 0, 0, 0, 0, surface, 0, &a_box);
+	};
+	for (auto& staging : cameraStaging) {
+		if (staging)
+			continue;
+		const D3D11_TEXTURE2D_DESC desc{ .Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .SampleDesc = { 1, 0 }, .Usage = D3D11_USAGE_STAGING, .BindFlags = 0, .CPUAccessFlags = D3D11_CPU_ACCESS_READ, .MiscFlags = 0 };
+		if (FAILED(globals::d3d::device->CreateTexture2D(&desc, nullptr, staging.put())))
+			return;
+		Util::SetResourceName(staging.get(), "FluidFieldShallowWater::CameraSurface");
+	}
+	// The oldest copy, if the GPU is done with it
+	const uint32_t oldest = (cameraSlot + 1) % CAMERA_RING;
+	if (auto& copy = cameraCopies[oldest]; copy.pending) {
+		D3D11_MAPPED_SUBRESOURCE mapped{};
+		if (a_context->Map(cameraStaging[oldest].get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped) == S_OK) {
+			const auto* texel = static_cast<const std::uint16_t*>(mapped.pData);
+			cameraSurfaceZ = DirectX::PackedVector::XMConvertHalfToFloat(texel[2]) + copy.refZ;
+			cameraSurfaceXY[0] = copy.xy[0];
+			cameraSurfaceXY[1] = copy.xy[1];
+			cameraSurfaceFrame = globals::state->frameCount;
+			a_context->Unmap(cameraStaging[oldest].get(), 0);
+			copy.pending = false;
+		}
+	}
+	const auto camera = globals::game::frameBufferCached.GetCameraPosAdjust();
+	const int32_t cell[2] = { static_cast<int32_t>(std::floor(camera.x / waterShaderData.CellSize - 0.5f)), static_cast<int32_t>(std::floor(camera.y / waterShaderData.CellSize - 0.5f)) };
+	const int32_t resolution = static_cast<int32_t>(waterShaderData.GridRes);
+	for (int k = 0; k < 2; ++k) {
+		const int32_t logical = cell[k] - waterShaderData.GridMin[k];
+		if (logical < 0 || logical >= resolution - 1)
+			return;
+	}
+	const uint32_t mask = waterShaderData.GridRes - 1;
+	const auto x = static_cast<uint32_t>(cell[0]) & mask, y = static_cast<uint32_t>(cell[1]) & mask;
+	copyTexel(cameraSlot, D3D11_BOX{ x, y, 0, x + 1, y + 1, 1 });
+	cameraCopies[cameraSlot] = { true, waterShaderData.RefZ, { camera.x, camera.y } };
+	cameraSlot = (cameraSlot + 1) % CAMERA_RING;
+}
+
+bool FluidFieldShallowWater::GetSurfaceOffset(const RE::NiPoint3& a_eye, float a_flat, float& o_offset) const
+{
+	// One cell's drift is the texel the reading came from; the surface is a bounded offset from the still water
+	constexpr float MAX_OFFSET = 140.0f;
+	if (!IsActive() || globals::state->frameCount - cameraSurfaceFrame.load() > 8)
+		return false;
+	const float reach = 2.0f * std::max(waterShaderData.CellSize, 1.0f);
+	if (std::abs(cameraSurfaceXY[0].load() - a_eye.x) > reach || std::abs(cameraSurfaceXY[1].load() - a_eye.y) > reach)
+		return false;
+	const float offset = cameraSurfaceZ.load() - a_flat;
+	if (!std::isfinite(offset) || std::abs(offset) > MAX_OFFSET)
+		return false;
+	o_offset = offset * waterFade;
+	return true;
+}
+
+void FluidFieldShallowWater::BindWaterOutputs(ID3D11DeviceContext* a_context) const
+{
+	if (!waterShaderData.Enabled)
+		return;
+	a_context->PSSetShaderResources(56, 4, WaterOutputSRVs().data());
+	ID3D11ShaderResourceView* detail = waterShaderData.DetailTexel > 0.0f ? particles.GetDetailSRV() : nullptr;
+	a_context->PSSetShaderResources(DETAIL_SLOT, 1, &detail);
+}
+
+void FluidFieldShallowWater::LogProbe(ID3D11DeviceContext* a_context)
+{
+	{
+		ID3D11ShaderResourceView* bound = nullptr;
+		a_context->PSGetShaderResources(DETAIL_SLOT, 1, &bound);
+		logger::info("[Fluid Field] Probe particles: setting {}, detail texel {} from ({:.0f}, {:.0f}), {} texels; its pixel slot holds {}", settings.Particles, waterShaderData.DetailTexel,
+			waterShaderData.DetailOrigin[0], waterShaderData.DetailOrigin[1], waterShaderData.DetailRes, !bound ? "nothing" : bound == particles.GetDetailSRV() ? "the detail texture" :
+																																								  "something else");
+		if (bound)
+			bound->Release();
+		particles.LogState(globals::d3d::device, a_context);
+		logger::info("[Fluid Field] Probe bed: {} lattice points composed with a mesh on them since the last probe, {} of them ({:.0f}%) where there is no water", bedMeshPoints, bedDryMeshPoints,
+			bedMeshPoints ? 100.0 * static_cast<double>(bedDryMeshPoints) / static_cast<double>(bedMeshPoints) : 0.0);
+		bedMeshPoints = bedDryMeshPoints = 0;
+	}
+	std::vector<float> depth, cellMap, velocity;
+	std::vector<std::uint16_t> surface;
+	if (!waterShaderData.Enabled || !nearWater.solver.ReadState(globals::d3d::device, a_context, depth, cellMap, velocity, surface)) {
+		logger::info("[Fluid Field] Probe: no near water to read");
+		return;
+	}
+	const int res = static_cast<int>(settings.WaterResolution);
+	const float cell = GetWaterCellSize();
+	const int mask = res - 1;
+	const auto at = [&](int lx, int ly) { return std::size_t((ly + nearWater.gridMin[1]) & mask) * res + ((lx + nearWater.gridMin[0]) & mask); };
+	const auto half = [](std::uint16_t h) { return DirectX::PackedVector::XMConvertHalfToFloat(h); };
+	constexpr float WET = 0.5f;  // world units, about WetThreshold
+
+	// Where the camera looks: march its ray until it meets vanilla's water
+	auto* camera = RE::PlayerCamera::GetSingleton();
+	if (!camera || !camera->cameraRoot)
+		return;
+	const auto& world = camera->cameraRoot->world;
+	const RE::NiPoint3 eye = world.translate;
+	// Bed sources along four lines out from under the camera, 0.25 m steps: which one stands too high near rocks
+	{
+		const auto& landscape = FluidFieldSim::Field::Get().GetLandscape();
+		const float fine = GetObstacleSpacing();
+		const char* dirs[] = { "east", "west", "north", "south" };
+		const float dx[] = { 1, -1, 0, 0 }, dy[] = { 0, 0, 1, -1 };
+		for (int d = 0; d < 4; ++d) {
+			std::string line;
+			for (int step = 0; step <= 12; ++step) {
+				const float x = eye.x + dx[d] * step * 17.5f, y = eye.y + dy[d] * step * 17.5f;
+				float land = -1e9f;
+				landscape.SampleSurface(x, y, land);
+				// The meshes' solid spans in this column: how many, and the highest top
+				const auto spans = meshCut.GetSpans(static_cast<int32_t>(std::floor(x / fine)), static_cast<int32_t>(std::floor(y / fine)));
+				float top = -1e9f;
+				for (const auto& span : spans)
+					top = std::max(top, span.top);
+				const int lx = static_cast<int>(std::floor(x / cell)) - nearWater.gridMin[0], ly = static_cast<int>(std::floor(y / cell)) - nearWater.gridMin[1];
+				std::string sim = "-";
+				if (lx >= 0 && ly >= 0 && lx < res && ly < res) {
+					const std::size_t k = at(lx, ly);
+					sim = std::format("bed {:.0f} d {:.0f} v {:.0f}", cellMap[2 * k], depth[k], cellMap[2 * k] + cellMap[2 * k + 1]);
+				}
+				line += std::format(" | {:.2f}m land {:.0f} mesh {} {}", step * 0.25f, land, spans.empty() ? std::string("-") : std::format("{:.0f}x{}", top, spans.size()), sim);
+			}
+			logger::info("[Fluid Field] Probe bed {}:{}", dirs[d], line);
+		}
+	}
+	const RE::NiPoint3 forward = world.rotate * RE::NiPoint3(0.0f, 1.0f, 0.0f);
+	int hx = -1, hy = -1;
+	for (float t = 0.0f; t < 8000.0f; t += 4.0f) {
+		const RE::NiPoint3 p = eye + forward * t;
+		const int lx = static_cast<int>(std::floor(p.x / cell)) - nearWater.gridMin[0];
+		const int ly = static_cast<int>(std::floor(p.y / cell)) - nearWater.gridMin[1];
+		if (lx < 0 || ly < 0 || lx >= res || ly >= res)
+			continue;
+		const std::size_t k = at(lx, ly);
+		if (cellMap[2 * k + 1] > WET && p.z <= cellMap[2 * k] + cellMap[2 * k + 1]) {
+			hx = lx;
+			hy = ly;
+			break;
+		}
+	}
+	if (hx < 0) {
+		logger::info("[Fluid Field] Probe: the camera does not look at simulated water");
+		return;
+	}
+	// Within 8 m of that point: per band of distance to the nearest dry cell, the water above vanilla, the displayed
+	// height and the speed, and the highest points
+	const int window = static_cast<int>(std::lround(560.0f / cell));
+	const int reach = 24;  // cells searched for the nearest dry one
+	struct Band
+	{
+		double rise = 0, shown = 0, speed = 0;
+		int count = 0, clamped = 0;
+	};
+	std::array<Band, 6> bands;  // 0-0.25 m, -0.5, -1, -2, -3, farther
+	const float edges[] = { 0.25f, 0.5f, 1.0f, 2.0f, 3.0f };
+	float maxRise = -1e9f, maxShown = -1e9f, minRise = 1e9f;
+	int maxX = 0, maxY = 0, wetCount = 0, dryCount = 0, climbed = 0, climbedTall = 0, cappedFaces = 0;
+	float climbedMax = 0.0f;
+	for (int dy = -window; dy <= window; ++dy) {
+		for (int dx = -window; dx <= window; ++dx) {
+			const int lx = hx + dx, ly = hy + dy;
+			if (lx < 1 || ly < 1 || lx >= res - 1 || ly >= res - 1)
+				continue;
+			const std::size_t k = at(lx, ly);
+			if (depth[k] <= WET) {
+				++dryCount;
+				continue;
+			}
+			// Faces held at the speed cap (thin water flung off a steep bed ends there)
+			for (int axis = 0; axis < 2; ++axis)
+				cappedFaces += std::abs(velocity[2 * k + axis]) >= 0.99f * FluidFieldSim::ShallowWaterSolver::MAX_FLOW_SPEED;
+			if (cellMap[2 * k + 1] <= WET) {
+				// Wet where vanilla is dry (climbed onto a bank or rock): how high it is shown there
+				const float shownHere = half(surface[4 * k + 2]) + waterShaderData.RefZ - (cellMap[2 * at(hx, hy)] + cellMap[2 * at(hx, hy) + 1]);
+				++climbed;
+				climbedTall += shownHere > 31.5f;
+				climbedMax = std::max(climbedMax, shownHere);
+				continue;
+			}
+			++wetCount;
+			int nearest = reach + 1;
+			for (int sy = -reach; sy <= reach && nearest > 1; ++sy) {
+				for (int sx = -reach; sx <= reach; ++sx) {
+					const int d = std::max(std::abs(sx), std::abs(sy));
+					if (d < nearest && lx + sx >= 0 && ly + sy >= 0 && lx + sx < res && ly + sy < res && depth[at(lx + sx, ly + sy)] <= WET)
+						nearest = d;
+				}
+			}
+			const float metres = nearest * cell / 70.0f;
+			int b = 0;
+			while (b < 5 && metres > edges[b])
+				++b;
+			const float rise = depth[k] - cellMap[2 * k + 1];  // the sim's surface above vanilla's, units
+			const float shown = half(surface[4 * k + 2]) + waterShaderData.RefZ - (cellMap[2 * k] + cellMap[2 * k + 1]);
+			const float u = 0.5f * (velocity[2 * k] + velocity[2 * at(lx + 1, ly)]), v = 0.5f * (velocity[2 * k + 1] + velocity[2 * at(lx, ly + 1) + 1]);
+			auto& band = bands[b];
+			band.rise += rise;
+			band.shown += shown;
+			band.speed += std::sqrt(u * u + v * v);
+			band.clamped += std::abs(shown) >= 31.5f;
+			++band.count;
+			if (rise > maxRise) {
+				maxRise = rise;
+				maxX = dx;
+				maxY = dy;
+			}
+			minRise = std::min(minRise, rise);
+			maxShown = std::max(maxShown, shown);
+		}
+	}
+	const float u2m = 1.0f / 70.0f;
+	logger::info("[Fluid Field] Probe at ({:.0f}, {:.0f}): {} wet, {} dry cells within {:.1f} m; sim above vanilla {:.2f} to {:.2f} m (highest {:.1f} m east, {:.1f} m north of the probe); shown at most {:.2f} m",
+		(hx + nearWater.gridMin[0] + 0.5f) * cell, (hy + nearWater.gridMin[1] + 0.5f) * cell, wetCount, dryCount, window * cell * u2m, minRise * u2m, maxRise * u2m,
+		maxX * cell * u2m, maxY * cell * u2m, maxShown * u2m);
+	// Which way the current runs at vanilla's water steps (a river steps down from plane to plane): the flow 1.7-5 m either
+	// side of each step, on the same plane (flat there, so gravity does not drive it: the flowmap's current does), against
+	// the downhill direction across it. Settles the flowmap decode's sign.
+	{
+		int steps = 0, downhill = 0, uphill = 0;
+		double alongSum = 0.0;
+		const auto level = [&](int lx, int ly, float& out) {
+			const std::size_t k = at(lx, ly);
+			if (cellMap[2 * k + 1] <= WET)
+				return false;
+			out = cellMap[2 * k] + cellMap[2 * k + 1];
+			return true;
+		};
+		for (int axis = 0; axis < 2; ++axis) {
+			for (int ly = 8; ly < res - 8; ++ly) {
+				for (int lx = 8; lx < res - 8; ++lx) {
+					const int nx = lx + (axis == 0), ny = ly + (axis == 1);
+					float a = 0.0f, b = 0.0f;
+					if (!level(lx, ly, a) || !level(nx, ny, b) || std::abs(a - b) < 4.0f)
+						continue;
+					const float down = a > b ? 1.0f : -1.0f;  // +1: downhill toward +axis
+					double flowSum = 0.0;
+					int n = 0;
+					for (int d = 20; d <= 60; d += 4) {
+						for (int side = -1; side <= 1; side += 2) {
+							const int sx = side < 0 ? lx - (axis == 0) * d : nx + (axis == 0) * d;
+							const int sy = side < 0 ? ly - (axis == 1) * d : ny + (axis == 1) * d;
+							if (sx < 0 || sy < 0 || sx >= res || sy >= res)
+								continue;
+							float there = 0.0f;
+							const std::size_t k = at(sx, sy);
+							if (level(sx, sy, there) && std::abs(there - (side < 0 ? a : b)) < 1.0f && depth[k] > WET) {
+								flowSum += velocity[2 * k + axis];
+								++n;
+							}
+						}
+					}
+					if (n < 4)
+						continue;
+					const double along = flowSum / n * down;
+					++steps;
+					alongSum += along;
+					if (along > 5.0)
+						++downhill;
+					else if (along < -5.0)
+						++uphill;
+				}
+			}
+		}
+		logger::info("[Fluid Field] Probe flow at vanilla water steps: {} steps, flow runs downhill at {}, uphill at {}, mean {:+.2f} m/s along the downhill direction",
+			steps, downhill, uphill, steps ? alongSum / steps / 70.0 : 0.0);
+	}
+	logger::info("[Fluid Field] Probe climbed cells (wet where vanilla is dry): {}, shown over 0.45 m at {}, highest {:.2f} m", climbed, climbedTall, climbedMax / 70.0f);
+	logger::info("[Fluid Field] Probe faces at the speed cap: {} of {} ({:.2f}%)", cappedFaces, 2 * (wetCount + climbed), wetCount + climbed ? 50.0 * cappedFaces / (wetCount + climbed) : 0.0);
+	const char* names[] = { "0-0.25 m", "0.25-0.5 m", "0.5-1 m", "1-2 m", "2-3 m", ">3 m" };
+	for (int b = 0; b < 6; ++b) {
+		const auto& band = bands[b];
+		if (band.count)
+			logger::info("[Fluid Field] Probe   {:>10} from dry: {:5} cells, sim above vanilla {:+.3f} m, shown {:+.3f} m ({:.0f}% at the limit), speed {:.2f} m/s",
+				names[b], band.count, band.rise / band.count * u2m, band.shown / band.count * u2m, 100.0 * band.clamped / band.count, band.speed / band.count * u2m);
+	}
+}
+
+bool FluidFieldShallowWater::Covers(const RE::NiBound& a_bound) const
+{
+	if (!IsActive() || !waterShaderData.Enabled)
+		return false;
+	const auto overlaps = [&](const int32_t a_gridMin[2], uint32_t a_res, float a_cell) {
+		const float x0 = a_gridMin[0] * a_cell, y0 = a_gridMin[1] * a_cell, size = a_res * a_cell;
+		return a_bound.center.x + a_bound.radius > x0 && a_bound.center.x - a_bound.radius < x0 + size &&
+		       a_bound.center.y + a_bound.radius > y0 && a_bound.center.y - a_bound.radius < y0 + size;
+	};
+	return overlaps(waterShaderData.GridMin, waterShaderData.GridRes, waterShaderData.CellSize) ||
+	       (waterShaderData.FarEnabled && overlaps(waterShaderData.FarGridMin, waterShaderData.FarGridRes, waterShaderData.FarCellSize));
+}
+
+void FluidFieldShallowWater::BindForDisplacement(ID3D11DeviceContext* a_context, bool a_vertex) const
+{
+	if (!IsActive())
+		return;
+	// Always the shared (timer) and feature buffers: the feature buffer's Enabled flag tells the shader whether to read the
+	// surface, and b5/b6 may hold another feature's buffers in these stages otherwise
+	ID3D11Buffer* buffers[] = { globals::state->sharedDataCB->CB(), globals::state->featureDataCB->CB() };
+	if (a_vertex)  // a compute caller must leave the VS slots alone: b5 is Grass Collision's between its two passes
+		a_context->VSSetConstantBuffers(5, 2, buffers);
+	a_context->CSSetConstantBuffers(5, 2, buffers);
+	if (!waterShaderData.Enabled)
+		return;
+	const auto srvs = WaterOutputSRVs();
+	if (a_vertex)
+		a_context->VSSetShaderResources(56, 4, srvs.data());
+	a_context->CSSetShaderResources(56, 4, srvs.data());
+	ID3D11ShaderResourceView* detail = waterShaderData.DetailTexel > 0.0f ? particles.GetDetailSRV() : nullptr;
+	a_context->CSSetShaderResources(DETAIL_SLOT, 1, &detail);  // PBR Water's compute tessellation displaces the mesh in a compute shader
+	if (a_vertex)
+		a_context->VSSetShaderResources(DETAIL_SLOT, 1, &detail);
+	// Last frame's surfaces, for the stencil pass's motion vectors
+	ID3D11ShaderResourceView* previous[] = { nearWater.solver.GetPreviousSurfaceSRV(), waterShaderData.FarEnabled ? farWater.solver.GetPreviousSurfaceSRV() : nullptr };
+	if (a_vertex)
+		a_context->VSSetShaderResources(70, 2, previous);
+	a_context->CSSetShaderResources(70, 2, previous);
+}
+
+void FluidFieldShallowWater::StepWater(ID3D11DeviceContext* a_context, WaterLevel& a_level, bool a_near, uint32_t a_resolution, float a_size, const RE::NiPoint3& a_playerPos, float a_deltaTime)
+{
+	if (!EnsureWater(a_level, a_resolution, a_size, a_near))
+		return;
+	auto& levelSolver = a_level.solver;
+	auto& map = a_level.map;
+	const auto& landscape = FluidFieldSim::Field::Get().GetLandscape();
+	const auto& water = FluidFieldSim::Field::Get().GetWater();
+
+	// The level's own placement: centred on the player, snapped to whole cells
+	const float a_cellSize = a_size / static_cast<float>(a_resolution);
+	if (a_cellSize != a_level.lastCellSize) {
+		levelSolver.Reset();
+		map.Clear();
+		a_level.awaitingMap = true;
+		a_level.lastCellSize = a_cellSize;
+		if (a_near)
+			wakeSources.Clear();
+	}
+	const int32_t halfRes = static_cast<int32_t>(a_resolution / 2);
+	a_level.gridMin[0] = static_cast<int32_t>(std::floor(a_playerPos.x / a_cellSize)) - halfRes;
+	a_level.gridMin[1] = static_cast<int32_t>(std::floor(a_playerPos.y / a_cellSize)) - halfRes;
+	const int32_t* a_gridMin = a_level.gridMin;
+
+	{
+		ZoneScopedN("FluidField - Water Map");
+		globals::profiler->BeginPass(a_near ? "FluidFieldShallowWater::Water Map" : "FluidFieldShallowWater::Far Water Map");
+		const uint64_t inputVersion = water.GetSignature() ^ (landscape.GetVersion() << 40);
+		if (map.Update(landscape, water, a_playerPos.x, a_playerPos.y, levelSolver.GetMapResolution(), inputVersion)) {
+			levelSolver.UploadMap(a_context, map.GetData(), FluidFieldSim::WaterMapBuilder::MAP_SPACING);
+			// Warm up a couple of seconds at once so the river already flows when it first shows
+			if (a_level.awaitingMap)
+				a_level.warmupSubsteps = static_cast<uint32_t>(WARMUP_SECONDS / WARMUP_SUBSTEP);
+			a_level.awaitingMap = false;
+		}
+		globals::profiler->EndPass();
+	}
+	if (!levelSolver.HasMap())
+		return;
+
+	// Fine bed detail, and wakes and splashes from the actors around the player (D17), near level only
+	levelEmitters.clear();
+	if (a_near) {
+		ZoneScopedN("FluidField - Water Obstacles");
+		UploadObstacles(a_context, a_playerPos, landscape, water);
+		// One Wake Strength for all water: PBR Water's
+		const auto& pbr = globals::features::pbrWater;
+		const auto& wakes = wakeSources.Update(water, a_playerPos, a_gridMin, a_cellSize, a_resolution, a_deltaTime,
+			{ .wakeStrength = pbr.settings.EnableWakes ? std::min(pbr.settings.WakeStrength, 3.0f) : 0.0f, .splashStrength = settings.SplashStrength });
+		levelEmitters.assign(wakes.begin(), wakes.end());
+	}
+	// D22: every loaded falls foams the water where it lands, after the wakes
+	fallSources.AppendEmitters(levelEmitters, a_gridMin, a_cellSize, a_resolution, settings.FallPush, FluidFieldSim::ShallowWaterSolver::MAX_EMITTERS, a_near);
+	const std::span<const FluidFieldSim::WaterEmitter> emitters = levelEmitters;
+
+	FluidFieldSim::WaterParams params;
+	params.damping = settings.WaveDamping;
+	params.edgeWidth = std::max(16.0f, 0.12f * static_cast<float>(a_resolution));
+	params.foamStrength = settings.FoamStrength;
+	// The still-water noise, near level only (the far level's cells are too coarse for it); settings in cm and m/s
+	constexpr float UNITS_PER_METRE = 70.0f;
+	params.noiseHeight = a_near ? settings.NoiseHeight * 0.01f * UNITS_PER_METRE : 0.0f;
+	params.noiseStill = settings.NoiseStill;
+	params.noiseLively = settings.NoiseLively;
+	params.noiseStillRate = settings.NoiseStillRate * 0.01f * UNITS_PER_METRE;
+	params.noiseLivelyRate = std::max(settings.NoiseLivelyRate, settings.NoiseStillRate + 0.1f) * 0.01f * UNITS_PER_METRE;
+	// Water comes in at the falls' landings and leaves at their brinks
+	fallCurrents.clear();
+	fallSources.AppendCurrents(fallCurrents, settings.FallPush);
+	params.fallCurrents = fallCurrents;
+	// Snapped, so it changes rarely: last frame's copies are read against the RefZ they were written with
+	const float refZ = 256.0f * std::round(a_playerPos.z / 256.0f);
+	params.refZ = refZ;
+	if (!a_near) {
+		// Far cells are FarWaterScale times wider, so sources cover more water: less foam, held less
+		params.foamStrength *= FAR_FOAM_SCALE;
+		params.foamMax = FAR_FOAM_MAX;
+	}
+	// Cells entering the near level take the far level's foam, so it doesn't reset as the player approaches
+	if (a_near && settings.FarWater && farWater.solver.HasMap() && waterShaderData.FarEnabled) {
+		params.seedFoam = farWater.solver.GetFlowSRV();
+		params.seedGridMin[0] = farWater.gridMin[0];
+		params.seedGridMin[1] = farWater.gridMin[1];
+		params.seedRes = settings.WaterResolution;
+		params.seedCellSize = settings.WaterSize * settings.FarWaterScale / static_cast<float>(settings.WaterResolution);
+	}
+	// River currents from Unified Water's flowmap; still water when there is none
+	RE::NiPointer<RE::NiSourceTexture> flowmapTexture;
+	const auto& unifiedWater = globals::features::unifiedWater;
+	if (settings.RiverSpeed > 0.0f && unifiedWater.loaded) {
+		if (const auto* flowmap = unifiedWater.GetFlowmap(); flowmap && flowmap->TryGetFlowmap(flowmapTexture) && flowmapTexture && flowmapTexture->rendererTexture &&
+															 flowmapTexture->rendererTexture->resourceView) {
+			params.flowmap = flowmapTexture->rendererTexture->resourceView;
+			params.flowmapCells[0] = static_cast<float>(flowmap->GetWidth());
+			params.flowmapCells[1] = static_cast<float>(flowmap->GetHeight());
+			params.flowmapOffset[0] = flowmap->GetOffsetX();
+			params.flowmapOffset[1] = flowmap->GetOffsetY();
+			params.riverSpeed = settings.RiverSpeed;
+		}
+	}
+
+	// A fixed step, the frame's time run down in whole steps: a step as long as the frame changed how much the scheme
+	// smooths and damps from one frame to the next. The longest whole fraction of 1/60 s that is stable: the fastest wave
+	// plus the fastest water crosses at most STABLE_CELLS of a cell per step (CFL); at 0.012 s the fast chutes below drops
+	// broke into cell-sized spikes, a hatch the speed limits held in place
+	constexpr float STABLE_CELLS = 0.5f;
+	constexpr float FRAME = 1.0f / 60.0f;
+	constexpr uint MAX_STEPS = 8;
+	const float fastest = std::sqrt(params.gravity * params.maxDepth) + FluidFieldSim::ShallowWaterSolver::MAX_FLOW_SPEED;
+	const float step = FRAME / std::ceil(FRAME * fastest / (STABLE_CELLS * a_cellSize));
+	// shortcut: the surface shown is the last whole step's, up to one step (under a unit of travel) behind the frame;
+	// blend the last two as PBR Water's ripples do if it ever shows
+	a_level.stepTime = std::min(a_level.stepTime + a_deltaTime, step * MAX_STEPS);
+	const uint substeps = static_cast<uint>(a_level.stepTime / step);
+	a_level.stepTime -= static_cast<float>(substeps) * step;
+	const FluidFieldSim::StepParams grid{
+		.gridMin = { a_gridMin[0], a_gridMin[1] },
+		.cellSize = a_cellSize,
+		.deltaTime = step
+	};
+	const auto wrap = [&](const char* passName, auto&& runPass) {
+		globals::profiler->BeginPass(std::format("FluidFieldShallowWater::{}{}", a_near ? "" : "Far ", passName));
+		runPass();
+		globals::profiler->EndPass();
+	};
+	if (a_level.warmupSubsteps > 0) {
+		ZoneScopedN("FluidField - Water Warm-up");
+		auto warmup = grid;
+		warmup.deltaTime = WARMUP_SUBSTEP;
+		const auto noTiming = [](const char*, auto&& runPass) { runPass(); };
+		globals::profiler->BeginPass(a_near ? "FluidFieldShallowWater::Water Warm-up" : "FluidFieldShallowWater::Far Water Warm-up");
+		for (uint32_t i = 0; i < a_level.warmupSubsteps; i++)
+			levelSolver.Step(a_context, warmup, params, {}, noTiming);
+		globals::profiler->EndPass();
+		a_level.warmupSubsteps = 0;
+	}
+	for (uint i = 0; i < substeps; i++)
+		levelSolver.Step(a_context, grid, params, emitters, wrap);
+
+	globals::profiler->BeginPass(a_near ? "FluidFieldShallowWater::Water Output" : "FluidFieldShallowWater::Far Water Output");
+	const bool wrote = levelSolver.WriteOutputs(a_context);
+	// The copy holds last frame's surface where last frame's placement put it; without a new write it holds this frame's
+	int32_t* previous = a_near ? waterShaderData.PrevGridMin : waterShaderData.PrevFarGridMin;
+	const int32_t* placed = a_near ? waterShaderData.GridMin : waterShaderData.FarGridMin;
+	const bool hadOutput = a_near ? waterShaderData.Enabled != 0 : waterShaderData.FarEnabled != 0;
+	previous[0] = wrote && hadOutput ? placed[0] : a_gridMin[0];
+	previous[1] = wrote && hadOutput ? placed[1] : a_gridMin[1];
+	if (a_near) {
+		waterShaderData.PrevRefZ = wrote && hadOutput ? waterShaderData.RefZ : refZ;
+		waterShaderData.RefZ = refZ;
+	}
+	if (a_near) {
+		waterShaderData.GridMin[0] = a_gridMin[0];
+		waterShaderData.GridMin[1] = a_gridMin[1];
+		waterShaderData.GridRes = a_resolution;
+		waterShaderData.CellSize = a_cellSize;
+		waterShaderData.Enabled = levelSolver.HasMap() ? 1u : 0u;
+		waterShaderData.DebugView = static_cast<uint32_t>(debugView);
+	} else {
+		waterShaderData.FarGridMin[0] = a_gridMin[0];
+		waterShaderData.FarGridMin[1] = a_gridMin[1];
+		waterShaderData.FarGridRes = a_resolution;
+		waterShaderData.FarCellSize = a_cellSize;
+		waterShaderData.FarEnabled = levelSolver.HasMap() ? 1u : 0u;
+	}
+	globals::profiler->EndPass();
+}

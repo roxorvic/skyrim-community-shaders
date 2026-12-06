@@ -175,16 +175,19 @@ namespace PBRWater
 		float damping;       // overall amplitude multiplier (distance fade, ...)
 		float2 terrainGrad;  // terrain height gradient (units/unit), points uphill i.e. towards the shore
 		float hasTerrain;    // 1 when depth and gradient come from the terrain
-		ShoreRay shore;      // how the shore waves reach here
-		float shoreHeight;   // significant height (units) of the sea arriving here from deep water
-		float saturation;    // depth-limited breaking: share of the shoaled sea the depth can carry (1 offshore)
-		float deepHeight;    // significant height the sea here has in deep water (units, fetch-limited)
-		float beach;         // 0..1 surf and swash: waves break on this shore rather than surge against it
-		float iribarren;     // surf similarity tan(beta) / sqrt(H0 / L0) of the beach here (Battjes 1974): spilling < 0.5, plunging to 3.3, surging beyond
-		float onshoreWind;   // -1..1 the wind along the waves' travel (ShoreOnshoreWind): > 0 onshore, makes waves spill and break early; < 0 offshore, they plunge and break late
-		float train;         // 0..1 share of the long waves carried by the shore wave train instead of the FFT (ShoreWaves)
-		float4 cascade;      // vertical amplitude multiplier of each cascade: fetch, shoaling, breaking limit, damping, train hand-over
-		float4 sea;          // the same before the hand-over: the sea here, whether the FFT or the shore train carries it
+#if defined(FLUIDFIELD_WATERSURFACE_HLSLI)
+		float river;  // 1 on a river's mesh (BuildWaveContext)
+#endif
+		ShoreRay shore;     // how the shore waves reach here
+		float shoreHeight;  // significant height (units) of the sea arriving here from deep water
+		float saturation;   // depth-limited breaking: share of the shoaled sea the depth can carry (1 offshore)
+		float deepHeight;   // significant height the sea here has in deep water (units, fetch-limited)
+		float beach;        // 0..1 surf and swash: waves break on this shore rather than surge against it
+		float iribarren;    // surf similarity tan(beta) / sqrt(H0 / L0) of the beach here (Battjes 1974): spilling < 0.5, plunging to 3.3, surging beyond
+		float onshoreWind;  // -1..1 the wind along the waves' travel (ShoreOnshoreWind): > 0 onshore, makes waves spill and break early; < 0 offshore, they plunge and break late
+		float train;        // 0..1 share of the long waves carried by the shore wave train instead of the FFT (ShoreWaves)
+		float4 cascade;     // vertical amplitude multiplier of each cascade: fetch, shoaling, breaking limit, damping, train hand-over
+		float4 sea;         // the same before the hand-over: the sea here, whether the FFT or the shore train carries it
 	};
 
 	/// The 2 x 2 texels a bilinear lookup at `uv` reads, loaded and clamped to the edge (TexelQuadAt).
@@ -549,14 +552,29 @@ namespace PBRWater
 		return smoothstep(2.0, 12.0, Params0.y) * dot(Params1.xy, direction);
 	}
 
-	/**
+	// Water Sim (the Shallow Water feature): in its area the water is its simulation's. A top-level file that includes
+	// FluidField/WaterSurface.hlsli before this one gets the bodies (FluidField/PBRWaterSim.hlsli, at the end of this
+	// file); otherwise every hook is empty.
+#if defined(FLUIDFIELD_WATERSURFACE_HLSLI)
+#	define PBRW_SIM_HOOK ;
+#else
+#	define PBRW_SIM_HOOK \
+		{}
+#endif
+	void SimFade(float3 positionWS, float river, inout float value) PBRW_SIM_HOOK  // value *= 1 - the sim's share of the water there (rivers only)
+		void SimFade(float3 positionWS, float river, inout float2 value) PBRW_SIM_HOOK
+		void SimContext(float3 positionWS, inout float depth) PBRW_SIM_HOOK                                                                          // the sim's depth
+		void SimDisplace(float3 positionWS, float spacing, bool motion, inout float current, inout float previous, inout float waves) PBRW_SIM_HOOK  // its surface on the mesh
+		void SimLimit(inout float limit) PBRW_SIM_HOOK                                                                                               // room for its surface in DisplaceSurface's bound
+
+		/**
 	 * Everything that makes the sea vary over the map, at undisplaced camera-relative `positionWS`.
 	 * @param withGradient also work out the terrain's gradient (WaveContext::terrainGrad: eight more loads), which only
 	 *                     the geometry's hold over the bed reads (DisplaceSurface)
 	 * @param river        1 on a river's mesh: no FFT sea and no breakers, only the shore train's fetch-limited waves and
 	 *                     the ripples
 	 */
-	WaveContext BuildWaveContext(float3 positionWS, float damping, bool withGradient, float river = 0.0)
+		WaveContext BuildWaveContext(float3 positionWS, float damping, bool withGradient, float river = 0.0)
 	{
 		WaveContext ctx;
 		float3 absPos = positionWS + FrameBuffer::CameraPosAdjust.xyz;
@@ -570,6 +588,9 @@ namespace PBRWater
 		ctx.terrainGrad = 0.0;
 		ctx.hasTerrain = 0.0;
 		ctx.damping = damping;
+#if defined(FLUIDFIELD_WATERSURFACE_HLSLI)
+		ctx.river = river;
+#endif
 
 		// The undisplaced surface point is the water plane: its own z is the water height.
 		float z;
@@ -580,6 +601,9 @@ namespace PBRWater
 			ctx.hasTerrain = 1.0;
 		}
 		ctx.depth = ctx.hasTerrain > 0.5 ? max(-ctx.elevation, 0.0) : 1e6;
+#if defined(FLUIDFIELD_WATERSURFACE_HLSLI)
+		SimContext(positionWS, ctx.depth);
+#endif
 		ctx.shore = SampleShore(absPos.xy);
 		ctx.onshoreWind = ShoreOnshoreWind(ctx.shore.direction);
 
@@ -993,7 +1017,12 @@ namespace PBRWater
 	 * slope. Each lays the pattern behind it along its heading, scaled by its speed (k0 = g / U^2: the transverse waves are
 	 * 2 pi / k0 long). Faded where the sampling (`spacing`, units) cannot carry half a transverse wave.
 	 */
-	float KelvinWakes(float3 positionWS, float spacing, out float2 slope)
+	float KelvinWakes(float3 positionWS, float spacing, out float2 slope
+#if defined(FLUIDFIELD_WATERSURFACE_HLSLI)
+		,
+		float river = 0.0
+#endif
+	)
 	{
 		slope = 0.0;
 		float height = 0.0;
@@ -1017,6 +1046,10 @@ namespace PBRWater
 			float side = y < 0.0 ? -1.0 : 1.0;
 			slope += amplitude * a.z * (-t.y * heading + t.z * side * float2(-heading.y, heading.x));
 		}
+#if defined(FLUIDFIELD_WATERSURFACE_HLSLI)
+		SimFade(positionWS, river, height);
+		SimFade(positionWS, river, slope);
+#endif
 		return height;
 	}
 
@@ -1079,7 +1112,11 @@ namespace PBRWater
 		// The actors' Kelvin wakes, filtered to the pixel's footprint.
 		{
 			float2 wakeSlope;
+#if defined(FLUIDFIELD_WATERSURFACE_HLSLI)
+			sums.displacement.z += KelvinWakes(positionWS, footprint, wakeSlope, ctx.river);
+#else
 			sums.displacement.z += KelvinWakes(positionWS, footprint, wakeSlope);
+#endif
 			sums.dzdx += wakeSlope.x;
 			sums.dzdy += wakeSlope.y;
 		}
@@ -1088,6 +1125,9 @@ namespace PBRWater
 		AddShoreTrain(sums, o, train);
 		float2 restXY = positionWS.xy + FrameBuffer::CameraPosAdjust.xy;
 		float leftFoam = ShoreFoamField(restXY + train.displacement.xy);
+#if defined(FLUIDFIELD_WATERSURFACE_HLSLI)
+		SimFade(positionWS, ctx.river, leftFoam);
+#endif
 		SeaFloorHold(sums, ctx, train);
 		o = FinishWaves(sums, o);
 		// The foam the breakers and the bores have built up and left on the water, where the water drawn here lies. The
@@ -1308,6 +1348,7 @@ namespace PBRWater
 			o.current = 0.0;
 			o.previous = 0.0;
 			o.shore = float4(0.0, 0.0, 0.0, positionWS.z);
+			SimDisplace(positionWS, spacing, motion, o.current.z, o.previous.z, o.shore.z);
 			return o;
 		}
 		float damping = DisplacementFade(positionWS);
@@ -1316,17 +1357,23 @@ namespace PBRWater
 		WaveResult now = EvaluateWaves(positionWS, ctx, spacing, motion);
 
 		float rippleFade = damping * RippleDepthFade(ctx.depth);
+		SimFade(positionWS, river, rippleFade);
 		float3 ripple = RippleDisplacement(positionWS, false) * rippleFade;
 		o.current = now.displacement + ripple;
 		o.previous = motion ? now.previousDisplacement + RippleDisplacement(positionWS, true) * rippleFade : 0.0;
 		// The actors' Kelvin wakes (last frame's taken as this one's).
 		float2 wakeSlope;
+#if defined(FLUIDFIELD_WATERSURFACE_HLSLI)
+		float wake = KelvinWakes(positionWS, spacing, wakeSlope, river) * damping;
+#else
 		float wake = KelvinWakes(positionWS, spacing, wakeSlope) * damping;
+#endif
 		o.current.z += wake;
 		o.previous.z += motion ? wake : 0.0;
 		float2 absXY = positionWS.xy + FrameBuffer::CameraPosAdjust.xy;
 		// The waves alone: AboveWaterline blends them with the surf simulation per pixel.
 		float waves = now.heightRaw + ripple.z;
+		SimDisplace(positionWS, spacing, motion, o.current.z, o.previous.z, waves);
 
 		// Near the waterline the mesh never dips under the bed: where the water ends is decided per pixel against the
 		// ground (AboveWaterline, Water.hlsl), so the edge follows the terrain, not the triangles. The mesh lies on the
@@ -1345,7 +1392,8 @@ namespace PBRWater
 			// Only where the vertices are a few metres apart: the projected grid's distant cells leave the edge to the
 			// pixels' waterline (AboveWaterline).
 			float holdSpacing = min(spacing, 4.0 * UnitsPerMetre);
-			float hold = saturate(2.0 - spacing / (4.0 * UnitsPerMetre));
+			float hold = spacing > 0.0 ? saturate(2.0 - spacing / (4.0 * UnitsPerMetre)) : 0.0;
+			SimFade(positionWS, river, hold);
 			// Held up to where water can be at this vertex: a little over the waves (more on a steep bed, where the next
 			// vertex's water stands higher, but never more than 1.5 m: on a cliff that term alone reached the bound), and on the surf simulation's grid over its sheet where it is wet. Not the run-up
 			// bound (Shore0.w, ~9 m in a storm): over every dry slope it laid the mesh on the ground that high, and the
@@ -1362,6 +1410,7 @@ namespace PBRWater
 		// Hard bound. Clamping also flushes NaN (D3D min/max return the non-NaN operand); a bad input lands on -limit,
 		// a hole in the water rather than a mesh thrown off-screen.
 		float limit = DisplacementLimit();
+		SimLimit(limit);
 		o.current = clamp(o.current, -limit, limit);
 		o.previous = clamp(o.previous, -limit, limit);
 		float2 gridUV;
@@ -1373,5 +1422,9 @@ namespace PBRWater
 		return o;
 	}
 }
+
+#if defined(FLUIDFIELD_WATERSURFACE_HLSLI)
+#	include "FluidField/PBRWaterSim.hlsli"
+#endif
 
 #endif  // __PBR_WATER_HLSLI__

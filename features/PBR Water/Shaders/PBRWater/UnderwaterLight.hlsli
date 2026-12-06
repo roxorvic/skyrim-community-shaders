@@ -73,7 +73,7 @@ float3 UnderwaterScatteringClosed(float distance)
 {
 	float3 sun, sky;
 	UnderwaterLights(sun, sky);
-	float3 light = (sun * saturate(SharedData::DirLightDirection.z) + sky) * exp(-Extinction.xyz * Extinction.w);
+	float3 light = (sun * (saturate(SharedData::DirLightDirection.z) * Color::BRDFScale) + sky) * 0.25 * exp(-Extinction.xyz * Extinction.w);
 	return Body.xyz * light * (1.0 - exp(-Extinction.xyz * distance));
 }
 
@@ -104,8 +104,8 @@ float3 UnderwaterScatteringMarched(float3 viewDirection, float distance, float j
 		float3 s = viewDirection * t;
 		float depth = max(level - s.z, 0.0);
 		float shadow = ShadowSampling::GetSurfaceShadow(s);
-		float3 sunHere = sun * exp(-Extinction.xyz * depth / max(toSun.z, 0.2)) * shadow * UnderwaterWaveFocus(s, depth, toSun) * phase;
-		float3 skyHere = sky * exp(-Extinction.xyz * depth);
+		float3 sunHere = sun * exp(-Extinction.xyz * depth / max(toSun.z, 0.2)) * shadow * UnderwaterWaveFocus(s, depth, toSun) * (phase * 0.25 * Color::BRDFScale);
+		float3 skyHere = sky * 0.25 * exp(-Extinction.xyz * depth);
 		float3 segmentTransmittance = exp(-Extinction.xyz * segment);
 		scattered += transmittance * Body.xyz * (sunHere + skyHere) * (1.0 - segmentTransmittance);
 		transmittance *= segmentTransmittance;

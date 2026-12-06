@@ -1,0 +1,278 @@
+#pragma once
+
+// Free of plugin headers (no PCH, globals or CommonLib) so tests/FluidField can run the solver on a WARP device.
+
+#include <d3d11.h>
+#include <winrt/base.h>
+
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <span>
+
+namespace FluidFieldSim
+{
+	/** @brief Placement and length of one simulation step. */
+	struct StepParams
+	{
+		std::int32_t gridMin[2]{};  ///< World cell of logical texel (0, 0)
+		float cellSize = 16.0f;     ///< World units per texel
+		float deltaTime = 0.0f;     ///< Seconds to simulate
+	};
+
+	/** @brief Water emitter, matching `Emitter` in WaterForcesCS.hlsl: the wind `Emitter`'s layout, first pad as depth rate. */
+	struct WaterEmitter
+	{
+		float position[2];  ///< Logical texel coordinates (texel centres at +0.5)
+		float radius;       ///< Gaussian falloff radius in texels
+		float depthRate;    ///< World units per second added to depth at the centre
+		float velocity[2];  ///< Velocity the water near the emitter is pulled toward
+		float pad1[2];      ///< Waterfalls (D22): a marker (above zero) and foam rate; zero otherwise
+	};
+	static_assert(sizeof(WaterEmitter) == 32);
+
+	/** @brief A falls' landing (it pours water in) or brink (the water leaves over it), matching `FallCurrent` in WaterForcesCS.hlsl. */
+	struct WaterFallCurrent
+	{
+		float position[2];   ///< World units
+		float direction[2];  ///< The falls' horizontal direction (unit length), or zero
+		float halfWidth;     ///< World units, across its direction
+		float strength;      ///< Scales a landing's pour: the falls' size and the Falls Push setting
+		float level;         ///< Its water's surface height: other water is left alone
+		float kind;          ///< Above zero a landing: the horizontal speed its water arrives at, in hundreds of world units a second; -1 a brink
+	};
+	static_assert(sizeof(WaterFallCurrent) == 32);
+
+	/** @brief Physical and blending parameters, matching `WaterCB` in WaterCommon.hlsli. */
+	struct WaterParams
+	{
+		float gravity = 687.0f;     ///< 9.81 m/s^2 in Skyrim units (1 unit = 1.428 cm)
+		float maxDepth = 300.0f;    ///< Depth used for transport is capped here
+		float wetThreshold = 1.0f;  ///< Depth below which a cell is dry
+		float current[2]{};         ///< Background current, world units per second
+		float edgeWidth = 16.0f;    ///< Texels of the absorbing border; set from the grid size each step
+		float edgeRelax = 4.0f;     ///< Per-second pull toward calm vanilla water at the very edge (quadratic ramp inward)
+		float damping = 0.2f;       ///< Fraction of velocity lost per second
+		/// Unified Water's world flowmap (64 texels per cell, rows from the north); when set, replaces `current` as the relax target
+		ID3D11ShaderResourceView* flowmap = nullptr;
+		float flowmapCells[2]{};          ///< Flowmap size in cells
+		std::int32_t flowmapOffset[2]{};  ///< Added to a cell's coordinates to get its flowmap tile
+		float riverSpeed = 0.0f;          ///< World units per second at full flowmap strength
+		float foamStrength = 1.0f;        ///< Scales how much foam the flow makes (0: none)
+		float foamMax = 1.0f;             ///< Most foam a cell holds (1 is fully white once drawn)
+		/// Another level's flow output (foam in z) and placement, seeding foam in cells entering the grid so the near level inherits it
+		ID3D11ShaderResourceView* seedFoam = nullptr;
+		std::int32_t seedGridMin[2]{};
+		std::uint32_t seedRes = 0;
+		float seedCellSize = 0.0f;
+		/// The falls' landings and brinks: where water comes into the sim and leaves it
+		std::span<const WaterFallCurrent> fallCurrents;
+		float refZ = 0.0f;  ///< World height the surface output's height is stored against (FluidFieldSettings::RefZ)
+		/// The still-water noise on the surface handed over (WaterOutputCS): world units at full strength (0: none), the shares
+		/// of it on a still and on a lively surface, and the rates (world units per second its depth changes by) between them
+		float noiseHeight = 0.0f;
+		float noiseStill = 0.4f;
+		float noiseLively = 0.1f;
+		float noiseStillRate = 1.4f;
+		float noiseLivelyRate = 10.5f;
+	};
+
+	/**
+	 * @brief Shallow water: depth and staggered velocity, semi-Lagrangian advection, height and velocity from the surface slope
+	 * (Bridson & Mueller-Fischer, "Fluid Simulation", SIGGRAPH 2007 course, heightfield chapter).
+	 *
+	 * Bed and vanilla surface come from a coarse world-aligned map the caller uploads. Owns all its GPU resources.
+	 */
+	class ShallowWaterSolver
+	{
+	public:
+		static constexpr std::uint32_t MAX_EMITTERS = 96;  // Wakes, splashes and the falls' pushes
+		static constexpr std::uint32_t MAX_FALL_CURRENTS = 96;
+		static constexpr float NO_WATER = -1.0e8f;       ///< Map surface value meaning "no vanilla water here"
+		static constexpr float MAX_FLOW_SPEED = 300.0f;  ///< Fastest the water flows (units/s, about 4.3 m/s): it and the fastest wave size the step
+
+		using NameFn = std::function<void(ID3D11DeviceChild*, const char*)>;
+		using CompileFn = std::function<ID3D11ComputeShader*(const wchar_t* fileName)>;
+
+		/** @brief Creates the state, output, map and obstacle textures. Releases any previous ones first. */
+		void CreateResources(ID3D11Device* device, std::uint32_t resolution, std::uint32_t mapResolution, std::uint32_t obstacleResolution, const NameFn& name);
+		bool CompileShaders(const CompileFn& compile);
+		void ReleaseShaders();
+		void ReleaseResources();
+
+		bool HasResources() const { return resolution != 0; }
+		bool HasShaders() const;
+		std::uint32_t GetResolution() const { return resolution; }
+		std::uint32_t GetMapResolution() const { return mapResolution; }
+		std::uint32_t GetObstacleResolution() const { return obstacleResolution; }
+
+		/** @brief Uploads mapResolution^2 (bed, surface) pairs, toroidal: lattice point (x, y) at texel (x mod res, y mod res). */
+		void UploadMap(ID3D11DeviceContext* context, std::span<const float> bedAndSurface, float mapSpacing);
+		bool HasMap() const { return mapUploaded; }
+
+		/**
+		 * @brief Writes a size x size block of fine bed detail (height, fine x, fine y, kind), rows south to north, from fine
+		 * point (originX, originY). The origin must be a multiple of size and size must divide the resolution, so it never wraps.
+		 */
+		void UploadObstacleBlock(ID3D11DeviceContext* context, std::int32_t originX, std::int32_t originY, std::uint32_t size, const float* texels, float spacing);
+		/** @brief Erases all fine detail. Needed once after creation or a reset before blocks are uploaded. */
+		void ClearObstacles(ID3D11DeviceContext* context);
+		bool ObstaclesNeedClear() const { return obstaclesNeedClear; }
+
+		/** @brief Forgets all state and the map; after the next upload, the first step starts every cell from vanilla water. */
+		void Reset();
+
+		/**
+		 * @brief Runs one sub-step: forces, advection, height and velocity.
+		 * @param grid Grid placement and sub-step length.
+		 * @param wrap Called as `wrap(passName, runPass)` around each pass, for profiling zones.
+		 */
+		template <class Wrap>
+		void Step(ID3D11DeviceContext* context, const StepParams& grid, const WaterParams& params, std::span<const WaterEmitter> emitters, Wrap&& wrap)
+		{
+			BeginStep(context, grid, params, emitters);
+			wrap("Water Forces", [&] { Forces(context); });
+			wrap("Water Advect", [&] { Advect(context); });
+			wrap("Water Height", [&] { Height(context); });
+			wrap("Water Velocity", [&] { Velocity(context); });
+			wrap("Water Foam", [&] { Foam(context); });
+			EndStep(context);
+		}
+
+		/** @brief Writes the surface and flow outputs from the latest state. */
+		bool WriteOutputs(ID3D11DeviceContext* context);
+
+		/** @brief (slope x, slope y, height above vanilla, coverage) per texel, in storage order. */
+		ID3D11ShaderResourceView* GetSurfaceSRV() const { return surface.srv.get(); }
+		ID3D11Texture2D* GetSurfaceTexture() const { return surface.texture.get(); }
+		/** @brief Cell-centred velocity (xy) and foam (z, 0 to about 1.5) per texel, in storage order. */
+		ID3D11ShaderResourceView* GetFlowSRV() const { return flow.srv.get(); }
+		/** @brief The bed lattice (WaterCommon.hlsli ObstacleMap). */
+		ID3D11ShaderResourceView* GetBedSRV() const { return obstacles.srv.get(); }
+		/** @brief The falls' landings and brinks as last stepped (WaterFallCurrent). */
+		ID3D11ShaderResourceView* GetFallCurrentSRV() const { return fallCurrentSRV.get(); }
+		/** @brief The surface output as it was before the last WriteOutputs (motion vectors). */
+		ID3D11ShaderResourceView* GetPreviousSurfaceSRV() const { return previousSurface.srv.get(); }
+
+		/** @brief Debug (stalls the GPU): the latest depth, cell map (bed, vanilla depth), velocity (staggered faces) and
+		 * surface output, each as a tightly packed array of resolution^2 texels in storage order. False if unavailable. */
+		bool ReadState(ID3D11Device* a_device, ID3D11DeviceContext* a_context, std::vector<float>& a_depth, std::vector<float>& a_cellMap,
+			std::vector<float>& a_velocity, std::vector<std::uint16_t>& a_surface) const;
+
+	private:
+		struct Layer
+		{
+			winrt::com_ptr<ID3D11Texture2D> texture;
+			winrt::com_ptr<ID3D11ShaderResourceView> srv;
+			winrt::com_ptr<ID3D11UnorderedAccessView> uav;
+		};
+
+		// Matches FluidFieldCB in Common.hlsli
+		struct alignas(16) GridConstants
+		{
+			std::int32_t gridMin[2];
+			std::int32_t prevGridMin[2];
+			std::uint32_t gridRes;
+			float cellSize;
+			float deltaTime;
+			float velocityDecay;
+			std::uint32_t historyValid;
+			std::uint32_t emitterCount;
+			std::uint32_t pad[2];
+		};
+		static_assert(sizeof(GridConstants) == 48);
+
+		// Matches WaterCB in WaterCommon.hlsli
+		struct alignas(16) WaterConstants
+		{
+			float gravity;
+			float maxDepth;
+			float maxSpeed;
+			float wetThreshold;
+			float current[2];
+			std::uint32_t mapRes;
+			float mapSpacing;
+			float edgeWidth;
+			float edgeRelax;
+			std::uint32_t obstacleRes;
+			float obstacleSpacing;
+			float riverSpeed;
+			std::uint32_t flowmapEnabled;
+			float flowmapCells[2];
+			std::int32_t flowmapOffset[2];
+			float simTime;
+			float foamStrength;
+			float foamMax;
+			std::int32_t seedGridMin[2];
+			std::uint32_t seedRes;
+			float seedCellSize;
+			std::uint32_t fallCurrentCount;
+			float refZ;
+			float noiseHeight;
+			float noiseStill;
+			float noiseLively;
+			float noiseStillRate;
+			float noiseLivelyRate;
+			float noisePad[4];
+		};
+		static_assert(sizeof(WaterConstants) == 144);
+
+		static Layer CreateNoise(ID3D11Device* device, std::uint32_t a_seed, const NameFn& name, const char* label);
+		static Layer CreateLayer(ID3D11Device* device, std::uint32_t resolution, DXGI_FORMAT format, const NameFn& name, const char* label, bool unordered = true);
+		static void UpdateBuffer(ID3D11DeviceContext* context, ID3D11Buffer* buffer, const void* data, std::size_t size);
+
+		void BeginStep(ID3D11DeviceContext* context, const StepParams& grid, const WaterParams& params, std::span<const WaterEmitter> emitters);
+		void EndStep(ID3D11DeviceContext* context);
+		void Forces(ID3D11DeviceContext* context);
+		void Advect(ID3D11DeviceContext* context);
+		void Height(ID3D11DeviceContext* context);
+		void Velocity(ID3D11DeviceContext* context);
+		void Foam(ID3D11DeviceContext* context);
+
+		/** @brief Binds SRVs t0..t3 (plus the map at t4) and up to three UAVs, then dispatches over the whole grid. */
+		void Dispatch(ID3D11DeviceContext* context, ID3D11ComputeShader* shader, std::span<ID3D11ShaderResourceView* const> srvs, std::span<ID3D11UnorderedAccessView* const> uavs);
+
+		std::uint32_t resolution = 0;
+		ID3D11ShaderResourceView* seedFoamSRV = nullptr;  ///< This step's seed foam (not owned)
+		std::uint32_t mapResolution = 0;
+		float mapSpacing = 64.0f;
+		bool mapUploaded = false;
+		std::uint32_t obstacleResolution = 0;
+		float obstacleSpacing = 16.0f;
+		bool obstaclesNeedClear = true;
+
+		std::array<Layer, 2> depth;     // Ping-pong, `current` holds the latest
+		std::array<Layer, 2> velocity;  // Ping-pong, `current` holds the latest
+		std::array<Layer, 2> cellMap;   // Ping-pong: the forces pass compares the new bed with the previous one
+		std::array<Layer, 2> foam;      // Ping-pong, `currentFoam` holds the latest
+		Layer surface;
+		Layer previousSurface;
+		Layer flow;
+		Layer noise[2];  ///< The slow-water noise's big and small tile, made once (CreateNoise)
+		Layer map;
+		Layer obstacles;
+		std::uint32_t currentDepth = 0;
+		std::uint32_t currentVelocity = 0;
+		std::uint32_t currentCellMap = 0;
+		std::uint32_t currentFoam = 0;
+
+		winrt::com_ptr<ID3D11Buffer> gridConstants;
+		winrt::com_ptr<ID3D11Buffer> waterConstants;
+		winrt::com_ptr<ID3D11Buffer> emitterBuffer;
+		winrt::com_ptr<ID3D11ShaderResourceView> emitterSRV;
+		winrt::com_ptr<ID3D11Buffer> fallCurrentBuffer;
+		winrt::com_ptr<ID3D11ShaderResourceView> fallCurrentSRV;
+
+		winrt::com_ptr<ID3D11ComputeShader> forcesCS;
+		winrt::com_ptr<ID3D11ComputeShader> advectCS;
+		winrt::com_ptr<ID3D11ComputeShader> heightCS;
+		winrt::com_ptr<ID3D11ComputeShader> velocityCS;
+		winrt::com_ptr<ID3D11ComputeShader> outputCS;
+		winrt::com_ptr<ID3D11ComputeShader> foamCS;
+
+		std::int32_t prevGridMin[2]{};
+		float simTime = 0.0f;  ///< Seconds simulated since the last reset
+		bool historyValid = false;
+		bool stepped = false;  ///< A step ran since the last reset, so b0/b1 hold a valid placement
+	};
+}

@@ -8,6 +8,7 @@
 
 #include "Features/CloudShadows.h"
 #include "Features/DynamicCubemaps.h"
+#include "Features/FluidFieldShallowWater.h"
 #include "Features/TerrainShadows.h"
 #include "Features/UnifiedWater.h"
 #include "Features/Upscaling.h"
@@ -376,6 +377,7 @@ bool PBRWater::BakeSurfaceMaterial(ID3D11ShaderResourceView* depthSRV)
 	ID3D11Buffer* cbs[1] = { surfaceMaterialCB->CB() };
 	context->CSSetConstantBuffers(0, 1, cbs);
 	BindWaterCompute(deferredDrawBuffer->CB(), drawSRVs);
+	globals::features::fluidFieldShallowWater.BindForDisplacement(context);  // the material reads its surface in its area
 	ID3D11ShaderResourceView* srvs[4] = { deferredTags->srv.get(), deferredWaves->srv.get(), depthSRV, deferredTiles->srv.get() };
 	context->CSSetShaderResources(0, 4, srvs);
 	ID3D11UnorderedAccessView* uavs[2] = { surfaceMaterial[0]->uav.get(), surfaceMaterial[1]->uav.get() };

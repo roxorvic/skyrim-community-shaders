@@ -12,7 +12,7 @@
  * cell meshes lack.
  *
  * The mesh's triangles are read back once (WaterMeshes::Triangles) into a buffer the vertex shader reads (Water.hlsl
- * RiverLatticeVertex). Once a frame each triangle takes its level, n = 1, 2, 4, 8 or 16 cuts a side, from its longest edge
+ * RiverLatticeVertex). Once a frame, per reference of the mesh (its own World), each triangle takes its level, n = 1, 2, 4, 8 or 16 cuts a side, from its longest edge
  * on screen (RiverEdgeCuts, with a margin so it is never below the shader's own count), and the triangles are sorted by
  * level: each level is one instanced draw of its lattice. Each edge snaps its points to its own cuts, the same from both
  * triangles that share it and at most either one's level, so the lattice is fine near the camera, coarse far off and never
@@ -30,7 +30,7 @@ public:
 
 	/**
 	 * @brief Whether `geometry` is drawn as its lattice this frame. Reads the mesh back the first time it needs one and
-	 * sorts its triangles by level once a frame.
+	 * sorts its triangles by level once a frame per reference.
 	 * @param pixelsPerUnit pixels per unit at a distance of one unit (PBRWater GpuData::Tess0.w)
 	 * @param targetPixels the longest a lattice edge may stand on screen (Water.hlsl RiverLatticePixels)
 	 * @param estimate the mesh's vertex spacing from its bound (units): no read-back where even that is fine enough
@@ -53,23 +53,29 @@ private:
 	struct Mesh
 	{
 		winrt::com_ptr<ID3D11ShaderResourceView> corners;
-		winrt::com_ptr<ID3D11Buffer> order;  ///< the triangles by level this frame (Water.hlsl RiverTriangles)
+		/// One reference's triangles by level this frame: each reference of the mesh has its own World.
+		struct Placement
+		{
+			std::vector<uint32_t> sorted;
+			uint32_t counts[Levels]{};
+			uint32_t sortedFrame = UINT32_MAX;
+		};
+		winrt::com_ptr<ID3D11Buffer> order;  ///< `uploaded`'s triangles by level (Water.hlsl RiverTriangles)
 		winrt::com_ptr<ID3D11ShaderResourceView> orderSRV;
 		std::vector<float> positions;  ///< model space, three corners a triangle
-		std::vector<uint32_t> sorted;
-		uint32_t counts[Levels]{};
+		std::unordered_map<const RE::BSGeometry*, Placement> placements;
+		const RE::BSGeometry* uploaded = nullptr;  ///< whose placement `order` holds
 		uint32_t triangles = 0;
 		uint64_t vertexDesc = 0;
 		const void* vertexBuffer = nullptr;
 		float longestEdge = 0.0f;  ///< model space
 		uint32_t usedFrame = 0;
-		uint32_t sortedFrame = UINT32_MAX;
 		bool failed = false;
 	};
 
 	Mesh* Find(RE::BSGeometry& geometry, uint32_t frame);
-	/// The triangles' levels for this frame's camera; false when every one is level 1.
-	bool Sort(Mesh& mesh, RE::BSGeometry& geometry, float pixelsPerUnit, float targetPixels);
+	/// `geometry`'s triangle levels for this frame's camera into `placement`; false when every one is level 1.
+	bool Sort(const Mesh& mesh, Mesh::Placement& placement, RE::BSGeometry& geometry, float pixelsPerUnit, float targetPixels);
 	void Evict(uint32_t frame);
 
 	winrt::com_ptr<ID3D11Buffer> indices[Levels];

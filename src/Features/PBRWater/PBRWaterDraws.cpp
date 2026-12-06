@@ -8,6 +8,7 @@
 
 #include "Features/CloudShadows.h"
 #include "Features/DynamicCubemaps.h"
+#include "Features/FluidFieldShallowWater.h"
 #include "Features/TerrainShadows.h"
 #include "Features/UnifiedWater.h"
 #include "Features/Upscaling.h"
@@ -62,7 +63,7 @@ void PBRWater::SetupDraw(RE::BSShader* waterShader, RE::BSRenderPass* pass)
 	const bool waves = WavesReach(*pass->geometry);
 
 	const auto snap = snapshot.load(std::memory_order_acquire);
-	const bool hasWaves = waves && snap && ((snap->ocean && !snap->ocean->calm && ocean.IsReady()) || snap->shore.enabled || settings.EnableRipples);
+	const bool hasWaves = waves && snap && ((snap->ocean && !snap->ocean->calm && ocean.IsReady()) || snap->shore.enabled || settings.EnableRipples || globals::features::fluidFieldShallowWater.Covers(pass->geometry->worldBound));
 
 	// The grid is drawn by our own vertex shader (its modes, Tess0.x): while that is still compiling the vanilla shaders
 	// are bound, and the draw stays the engine's.
@@ -273,6 +274,7 @@ void PBRWater::BindDrawResources()
 	// The waves' heightfield is the pixel stage's alone, in a slot nothing else uses.
 	ID3D11ShaderResourceView* heightfield = d.SunMap0.w > 0.5f && sunMapTexture ? sunMapTexture->srv.get() : nullptr;
 	context->PSSetShaderResources(WaveHeightfieldSlot, 1, &heightfield);
+	globals::features::fluidFieldShallowWater.BindForDisplacement(context, true);  // its surface, which the vertices sit on in its area
 	// The first grid's warp density (PBRWater.hlsli GridDensity): the spacing the grid's vertices and pixels agree on.
 	ID3D11ShaderResourceView* gridDensity = projectedGrid.DensitySRV();
 	context->VSSetShaderResources(GridDensitySlot, 1, &gridDensity);

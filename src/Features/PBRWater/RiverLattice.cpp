@@ -148,9 +148,11 @@ void RiverLattice::Evict(uint32_t frame)
 		return;
 	evictedFrame = frame;
 	std::erase_if(meshes, [frame](const auto& entry) { return frame - entry.second.usedFrame > EvictAfter; });
+	for (auto& [data, mesh] : meshes)
+		std::erase_if(mesh.placements, [frame](const auto& entry) { return frame - entry.second.sortedFrame > EvictAfter; });
 }
 
-bool RiverLattice::Sort(Mesh& mesh, RE::BSGeometry& geometry, float pixelsPerUnit, float targetPixels)
+bool RiverLattice::Sort(const Mesh& mesh, Mesh::Placement& placement, RE::BSGeometry& geometry, float pixelsPerUnit, float targetPixels)
 {
 	// The corners camera-relative, as the shader's World takes them.
 	const auto& world = geometry.world;
@@ -163,7 +165,7 @@ bool RiverLattice::Sort(Mesh& mesh, RE::BSGeometry& geometry, float pixelsPerUni
 		out[2] += world.translate.z - eye.z;
 	};
 	std::vector<uint8_t> levels(mesh.triangles);
-	std::fill(std::begin(mesh.counts), std::end(mesh.counts), 0u);
+	std::fill(std::begin(placement.counts), std::end(placement.counts), 0u);
 	bool any = false;
 	for (uint32_t t = 0; t < mesh.triangles; ++t) {
 		float c[3][3];
@@ -177,18 +179,17 @@ bool RiverLattice::Sort(Mesh& mesh, RE::BSGeometry& geometry, float pixelsPerUni
 		while (level + 1 < Levels && static_cast<float>(LevelOf(level)) < needed)
 			++level;
 		levels[t] = level;
-		++mesh.counts[level];
+		++placement.counts[level];
 		any = any || level > 0;
 	}
 	if (!any)
 		return false;
 	uint32_t offsets[Levels]{};
 	for (uint32_t k = 1; k < Levels; ++k)
-		offsets[k] = offsets[k - 1] + mesh.counts[k - 1];
-	mesh.sorted.resize(mesh.triangles);
+		offsets[k] = offsets[k - 1] + placement.counts[k - 1];
+	placement.sorted.resize(mesh.triangles);
 	for (uint32_t t = 0; t < mesh.triangles; ++t)
-		mesh.sorted[offsets[levels[t]]++] = t;
-	globals::d3d::context->UpdateSubresource(mesh.order.get(), 0, nullptr, mesh.sorted.data(), 0, 0);
+		placement.sorted[offsets[levels[t]]++] = t;
 	return true;
 }
 
@@ -207,13 +208,23 @@ bool RiverLattice::Choose(RE::BSGeometry& geometry, float pixelsPerUnit, float t
 	Mesh* mesh = Find(geometry, frame);
 	if (!mesh || mesh->longestEdge * geometry.world.scale * pixelsPerUnit / (nearest * targetPixels) <= 1.0f)
 		return false;
-	// Every pass of the frame draws the same lattice (the stencil's depth and the surface's must match).
-	if (mesh->sortedFrame != frame) {
-		mesh->sortedFrame = frame;
-		if (!Sort(*mesh, geometry, pixelsPerUnit, targetPixels))
-			mesh->sorted.clear();
+	// Each reference takes its levels from its own World once a frame, and every pass draws those (the stencil's depth
+	// and the surface's must match). The references share one order buffer: it is uploaded when the reference changes.
+	auto& placement = mesh->placements[&geometry];
+	if (placement.sortedFrame != frame) {
+		placement.sortedFrame = frame;
+		if (!Sort(*mesh, placement, geometry, pixelsPerUnit, targetPixels))
+			placement.sorted.clear();
+		if (mesh->uploaded == &geometry)
+			mesh->uploaded = nullptr;
 	}
-	return !mesh->sorted.empty();
+	if (placement.sorted.empty())
+		return false;
+	if (mesh->uploaded != &geometry) {
+		globals::d3d::context->UpdateSubresource(mesh->order.get(), 0, nullptr, placement.sorted.data(), 0, 0);
+		mesh->uploaded = &geometry;
+	}
+	return true;
 }
 
 ID3D11Buffer* RiverLattice::EngineCB(bool river, bool lattice) const
@@ -225,9 +236,10 @@ ID3D11Buffer* RiverLattice::EngineCB(bool river, bool lattice) const
 void RiverLattice::Draw(RE::BSGeometry& geometry, bool river)
 {
 	const auto found = meshes.find(geometry.GetGeometryRuntimeData().rendererData);
-	if (found == meshes.end() || found->second.failed || found->second.sorted.empty())
+	if (found == meshes.end() || found->second.failed || found->second.uploaded != &geometry)
 		return;
 	const Mesh& mesh = found->second;
+	const auto& counts = mesh.placements.at(&geometry).counts;
 	auto context = globals::d3d::context;
 
 	winrt::com_ptr<ID3D11Buffer> engineIndices;
@@ -246,12 +258,12 @@ void RiverLattice::Draw(RE::BSGeometry& geometry, bool river)
 	// shader ignores what they fetch.
 	uint32_t first = 0;
 	for (uint32_t k = 0; k < Levels; ++k) {
-		if (mesh.counts[k] == 0)
+		if (counts[k] == 0)
 			continue;
 		drawConstants->Update(float4{ river ? 1.0f : 0.0f, static_cast<float>(LevelOf(k)), static_cast<float>(first), 0.0f });
 		context->IASetIndexBuffer(indices[k].get(), DXGI_FORMAT_R16_UINT, 0);
-		context->DrawIndexedInstanced(indexCounts[k], mesh.counts[k], 0, 0, 0);
-		first += mesh.counts[k];
+		context->DrawIndexedInstanced(indexCounts[k], counts[k], 0, 0, 0);
+		first += counts[k];
 	}
 
 	ID3D11ShaderResourceView* none[3] = {};

@@ -20,6 +20,8 @@
 #include "FeatureConstraints.h"
 #include "FeatureIssues.h"
 #include "Features/CSEditor.h"
+#include "Features/FluidFieldShallowWater.h"
+#include "Features/PBRWater.h"
 #include "Features/PerformanceOverlay.h"
 #include "Fonts.h"
 #include "Globals.h"
@@ -786,6 +788,12 @@ void FeatureListRenderer::HandlePendingFeatureSelection(
 	if (pendingFeatureSelection == globals::features::performanceOverlay.GetShortName()) {
 		ProfilingRenderer::SelectTab(ProfilingRenderer::Tab::PerformanceOverlay);
 		pendingFeatureSelection = std::string(MenuPageIds::kProfiling);
+	}
+
+	// Shallow Water is part of PBR Water: its settings open on PBR Water's Water Sim tab
+	if (pendingFeatureSelection == globals::features::fluidFieldShallowWater.GetShortName() && globals::features::pbrWater.loaded) {
+		globals::features::fluidFieldShallowWater.openTab = true;
+		pendingFeatureSelection = globals::features::pbrWater.GetShortName();
 	}
 
 	// General and Advanced are sections of Settings now: their page IDs open it at the matching section

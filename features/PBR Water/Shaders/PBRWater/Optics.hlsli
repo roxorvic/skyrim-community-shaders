@@ -111,7 +111,7 @@ namespace PBRWater
 		[branch] if (ClarityEnabled())
 		{
 			t.mixed = MixedTurbidity(patches);
-			t.bottom = max(ResuspensionTurbidity(depthUnits, fetchRatio, damping, shoreBreak), Clarity1.w * RippleStirredSediment(positionWS)) + Clarity2.z * RippleSilt(positionWS);
+			t.bottom = max(ResuspensionTurbidity(depthUnits, fetchRatio, damping, shoreBreak), Clarity1.w * RippleStirredSediment(positionWS) * fetchRatio * damping) + Clarity2.z * RippleSilt(positionWS);
 		}
 		return t;
 	}
@@ -132,9 +132,9 @@ namespace PBRWater
 
 	struct WaterOptics
 	{
-		float3 extinction;     // c = a + b (1/unit)
-		float3 scattering;     // b (1/unit)
-		float3 downwelling;    // K_d for light travelling straight down (1/unit); divide by the direction cosine
+		float3 extinction;   // c = a + b (1/unit)
+		float3 scattering;   // b (1/unit)
+		float3 downwelling;  // K_d for light travelling straight down (1/unit); divide by the direction cosine
 	};
 
 	/// Single-scattering albedo of the sediment: mostly scattering, absorbing a little more blue,
@@ -201,7 +201,7 @@ namespace PBRWater
 	 * HP Water BSDF, macro volume term (diffR): light scattered towards the viewer along a ray through the water, the
 	 * sum over exponentially spaced segments of L (1 - T) albedo P T_accum (Beer-Lambert per segment, albedo =
 	 * scattering / extinction). Sunlight carries the phase function and is attenuated by K_d with depth; skylight is
-	 * isotropic. High albedo (sediment) tends to isotropic: the multiple-scattering stand-in of the model.
+	 * taken as coming straight down. High albedo (sediment) tends to isotropic: the multiple-scattering stand-in of the model.
 	 * @param rayDir direction the view ray travels through the water (unit)
 	 * @param path length of the ray in the water (units); only the first 12 / min(extinction) of it contributes
 	 * @param startDepth depth of the ray's start below the surface (units)
@@ -218,9 +218,12 @@ namespace PBRWater
 		float3 albedo = saturate(o.scattering / extinction);
 		float dMax = min(path, 12.0 / min(extinction.x, min(extinction.y, extinction.z)));
 		float phase = ScatterPhase(dot(sunTravel, -rayDir), Optics0.x);
-		phase = lerp(phase, 1.0, smoothstep(0.0, 0.5, Color::RGBToLuminance(albedo)));
+		float isotropic = smoothstep(0.7, 1.0, Color::RGBToLuminance(albedo));
+		phase = lerp(phase, 1.0, isotropic);
 		// The forward lobe peaks at ~45x; over a whole column that blows out when the view crosses the sun's direction.
 		phase = min(phase, MaxColumnPhase);
+		// Skylight travels down on average; a uniform sky's irradiance is pi times its radiance, so pi / (4 pi) of it.
+		float skyPhase = 0.25 * min(lerp(ScatterPhase(rayDir.z, Optics0.x), 1.0, isotropic), MaxColumnPhase);
 		float sunCosine = max(-sunTravel.z, 0.3);
 		float k = log(ExpFactor);
 		float normaliser = 1.0 / (ExpFactor - 1.0);
@@ -233,7 +236,7 @@ namespace PBRWater
 			float d1 = dMax * (exp(k * (i + 1.0) / Samples) - 1.0) * normaliser;
 			float depth = max(startDepth - 0.5 * (d0 + d1) * rayDir.z, 0.0);
 			float3 segment = exp(-extinction * (d1 - d0));
-			float3 incident = sun * phase * exp(-o.downwelling * depth / sunCosine) + sky * exp(-o.downwelling * depth / 0.75);
+			float3 incident = sun * (phase * 0.25 * Color::BRDFScale) * exp(-o.downwelling * depth / sunCosine) + sky * skyPhase * exp(-o.downwelling * depth / 0.75);
 			accumulated += incident * (1.0 - segment) * albedo * transmittance;
 			transmittance *= segment;
 			d0 = d1;
@@ -262,7 +265,7 @@ namespace PBRWater
 		sunPath = sunPath < 0.0 ? 0.5 * thickness : sunPath;
 		float3 sunLight = sun * exp(-extinction * sunPath);
 
-		float3 thinLayer = sunLight * albedo * (1.0 - exp(-extinction * thickness)) * ScatterPhase(dot(-toLight, toEye), Optics0.x) *
+		float3 thinLayer = sunLight * albedo * (1.0 - exp(-extinction * thickness)) * (ScatterPhase(dot(-toLight, toEye), Optics0.x) * 0.25 * Color::BRDFScale) *
 		                   ((1.0 - saturate(NdotL)) * SssScatterBoost);
 		float3 backlit = sunLight * exp(-extinction * thickness) * (saturate(-NdotL) * min(PhaseHG(dot(toEye, -toLight), BacklitG), BacklitPhaseMax));
 		return thinLayer + backlit;

@@ -628,6 +628,28 @@ namespace SharedData
 		float2 pad0;
 	};
 
+	struct FluidFieldSettings
+	{
+		int2 GridMin;  // World cell of the water grid's south-west corner
+		uint GridRes;  // Cells per side, a power of two
+		float CellSize;
+		uint Enabled;     // Water outputs are valid this frame
+		int2 FarGridMin;  // The far water level's placement (coarser, wider)
+		uint FarGridRes;
+		float FarCellSize;
+		uint FarEnabled;   // The far level has valid outputs this frame
+		float Fade;        // 0 to 1 over the first moments after a (re)start, so the water eases in
+		uint DebugView;    // The selected debug view (FluidField::Debug*): 0 off
+		int2 PrevGridMin;  // Last frame's placement of the surface copies (t70, t71), for motion vectors
+		int2 PrevFarGridMin;
+		float RefZ;           // World height the surface's height is stored against
+		float PrevRefZ;       // RefZ the surface copies (t70, t71) were written with
+		float2 DetailOrigin;  // World position of the particles' detail texture's south-west corner (t64)
+		float DetailTexel;    // World units per texel of it; 0: no particles
+		uint DetailRes;       // Its texels per side
+		float2 detailPad;
+	};
+
 	struct ProceduralAuroraSettings
 	{
 		float4 FringeColor;  // xyz: lower edge color, w: lower edge amount
@@ -675,6 +697,7 @@ namespace SharedData
 		ViewAtmosphereSettings viewAtmosphereSettings;
 		ProceduralSunSettings proceduralSunSettings;
 		ProceduralAuroraSettings proceduralAuroraSettings;
+		FluidFieldSettings fluidFieldSettings;
 	};
 
 	Texture2D<float4> DepthTexture : register(t17);
