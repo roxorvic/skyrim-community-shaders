@@ -21,11 +21,11 @@ namespace PBRWater
 {
 	static const float WaterIOR = 1.333;
 
-	/// Pure water's absorption (1/m) at 610, 550 and 465 nm, the red, green and blue primaries' peaks: Pope and Fry 1997,
-	/// "Absorption spectrum (380-700 nm) of pure water. II. Integrating cavity measurements", Appl. Opt. 36, 8710-8723
-	/// (0.002644, 0.000565 and 0.0001011 per cm; omlc.org/spectra/water/data/pope97.txt). No water, however clear, takes
-	/// less. Red is gone within a few metres, blue lasts tens.
-	static const float3 PureWaterAbsorption = float3(0.2644, 0.0565, 0.0101);
+	/// Pure water's absorption (1/m) averaged over each linear-sRGB channel's band under sunlight (CIE 1931 colour matching
+	/// through the sRGB matrix, 5778 K): Pope and Fry 1997, Appl. Opt. 36, 8710-8723 (omlc.org/spectra/water/data/pope97.txt).
+	/// One wavelength per channel over-absorbs red by a quarter: absorption climbs from 0.22 to 0.62 /m across its band.
+	/// No water, however clear, takes less. Red is gone within a few metres, blue lasts tens.
+	static const float3 PureWaterAbsorption = float3(0.213, 0.055, 0.0089);
 	/// Pure water's own scattering (1/m; Morel 1974, ~ lambda^-4.32): tiny, half of it back towards the surface, and what
 	/// makes the clearest water blue.
 	static const float3 PureWaterScattering = float3(0.0010, 0.0019, 0.0045);
