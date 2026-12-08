@@ -149,6 +149,10 @@ namespace FluidFieldSim
 		ID3D11ShaderResourceView* GetFlowSRV() const { return flow.srv.get(); }
 		/** @brief The bed lattice (WaterCommon.hlsli ObstacleMap). */
 		ID3D11ShaderResourceView* GetBedSRV() const { return obstacles.srv.get(); }
+		/** @brief The coarse water map (WaterCommon.hlsli WaterMap): bed, vanilla surface, flow scale. */
+		ID3D11ShaderResourceView* GetMapSRV() const { return map.srv.get(); }
+		/** @brief The bed lattice for a GPU producer (BedCapture): cleared first if a reset asked for it; a_spacing goes to its constants. */
+		ID3D11UnorderedAccessView* GetObstacleUAV(ID3D11DeviceContext* context, float a_spacing);
 		/** @brief The falls' landings and brinks as last stepped (WaterFallCurrent). */
 		ID3D11ShaderResourceView* GetFallCurrentSRV() const { return fallCurrentSRV.get(); }
 		/** @brief The surface output as it was before the last WriteOutputs (motion vectors). */

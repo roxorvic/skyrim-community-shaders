@@ -20,8 +20,19 @@ float2 LoadCellMap(int2 logical)
 	return CellMap[LogicalToStorage(clamp(logical, 0, int(GridRes) - 1))];
 }
 
+/** @brief Semi-implicit Manning friction (Casulli 1990) on the face's own speed, u and the mean of the four other-component faces around it, at its upwind depth. */
+float Friction(float velocity, float across, float depthA, float depthB)
+{
+#if SWE_FACE_FRICTION
+	const float hFace = velocity > 0.0 ? depthA : velocity < 0.0 ? depthB :
+	                                                               0.5 * (depthA + depthB);
+	velocity /= 1.0 + ManningRate(sqrt(velocity * velocity + across * across), hFace) * DeltaTime;
+#endif
+	return velocity;
+}
+
 /** @brief New velocity on the face between cell a (behind) and cell b (ahead). */
-float FaceVelocity(float velocity, float depthA, float2 mapA, float depthB, float2 mapB)
+float FaceVelocity(float velocity, float across, float depthA, float2 mapA, float depthB, float2 mapB)
 {
 	float bedA = mapA.x, bedB = mapB.x;
 	bool wetA = depthA > WetThreshold;
@@ -44,7 +55,7 @@ float FaceVelocity(float velocity, float depthA, float2 mapA, float depthB, floa
 		const float upperDepth = drop > 0.0 ? depthA : depthB;
 		const float outward = Gravity * DeltaTime * (upperDepth / CellSize + FALL_SLOPE);
 		velocity = drop > 0.0 ? max(velocity + outward, 0.0) : min(velocity - outward, 0.0);
-		return clamp(velocity, -MaxSpeed, MaxSpeed);
+		return clamp(Friction(velocity, across, depthA, depthB), -MaxSpeed, MaxSpeed);
 	}
 
 	float rise = etaB - etaA;
@@ -56,7 +67,7 @@ float FaceVelocity(float velocity, float depthA, float2 mapA, float depthB, floa
 	const float slope = (bedB - bedA) / CellSize;
 	const float film = saturate(abs(bedB - bedA) / max(etaA > etaB ? depthA : depthB, 1e-3) - FILM_STEP);
 	velocity -= Gravity * DeltaTime * rise / CellSize * lerp(1.0, 1.0 / (1.0 + slope * slope), film);
-	return clamp(velocity, -MaxSpeed, MaxSpeed);
+	return clamp(Friction(velocity, across, depthA, depthB), -MaxSpeed, MaxSpeed);
 }
 
 [numthreads(FLUIDFIELD_GROUP_SIZE, FLUIDFIELD_GROUP_SIZE, 1)] void main(uint2 id : SV_DispatchThreadID) {
@@ -73,7 +84,11 @@ float FaceVelocity(float velocity, float depthA, float2 mapA, float depthB, floa
 	float2 mapW = LoadCellMap(logical + int2(-1, 0));
 	float2 mapS = LoadCellMap(logical + int2(0, -1));
 
+	// Other-component faces around each face: the v of the cells beside the u face, the u of the cells above/below the v face
+	const float acrossU = 0.25 * (LoadClamped(VelocityIn, logical).y + LoadClamped(VelocityIn, logical + int2(0, 1)).y + LoadClamped(VelocityIn, logical + int2(-1, 0)).y + LoadClamped(VelocityIn, logical + int2(-1, 1)).y);
+	const float acrossV = 0.25 * (LoadClamped(VelocityIn, logical).x + LoadClamped(VelocityIn, logical + int2(1, 0)).x + LoadClamped(VelocityIn, logical + int2(0, -1)).x + LoadClamped(VelocityIn, logical + int2(1, -1)).x);
+
 	VelocityOut[id] = float2(
-		FaceVelocity(velocity.x, dW, mapW, depth, map),
-		FaceVelocity(velocity.y, dS, mapS, depth, map));
+		FaceVelocity(velocity.x, acrossU, dW, mapW, depth, map),
+		FaceVelocity(velocity.y, acrossV, dS, mapS, depth, map));
 }

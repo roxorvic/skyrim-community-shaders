@@ -39,7 +39,7 @@ namespace FluidFieldSim
 			std::vector<std::array<float, 3>> positions;
 			std::vector<std::pair<int32_t, int32_t>> lattice;
 			for (int32_t q = 0; q < 4; q++) {
-				auto* shape = a_data.geom[q].get();
+				auto* shape = GetLandQuadrant(a_data, q);
 				auto* renderer = shape ? shape->GetGeometryRuntimeData().rendererData : nullptr;
 				if (!renderer || !renderer->rawVertexData || !renderer->rawIndexData)
 					return fail(std::format("quadrant {}: {}", q, !shape ? "no mesh" : !renderer            ? "no renderer data" :

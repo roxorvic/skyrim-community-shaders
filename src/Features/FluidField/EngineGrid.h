@@ -15,6 +15,20 @@ namespace FluidFieldSim
 		return a_grid->GetCell(a_x, a_y);
 	}
 
+	/**
+	 * @brief The land quadrant the engine draws: mesh[q]'s first child. LoadedLandData::geom[] is not it: the attach
+	 * (AL 18750) rebuilds all four quadrants once per quadrant and attaches build q's quadrant q, so geom[] keeps the last
+	 * build and geom[0..2] are unplaced orphans. Mirrors LandscapeSeamsFix's GetQuadGeometry.
+	 */
+	inline RE::BSTriShape* GetLandQuadrant(const RE::TESObjectLAND::LoadedLandData& a_data, uint32_t a_quadrant)
+	{
+		auto* node = a_data.mesh[a_quadrant];
+		if (!node || node->GetChildren().empty())
+			return nullptr;
+		auto* child = node->GetChildren()[0].get();
+		return child ? child->AsTriShape() : nullptr;
+	}
+
 	/** @brief Packs exterior cell coordinates into one map key. */
 	inline uint64_t MakeCellKey(int32_t a_cellX, int32_t a_cellY)
 	{

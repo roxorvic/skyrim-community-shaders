@@ -61,6 +61,26 @@ StructuredBuffer<FallCurrent> FallCurrents : register(t11);
 // Water whose surface is further than this from a falls' water level is another pool or river: left alone
 static const float FALL_LEVEL_MATCH = 64.0;
 
+// A/B switches (swe-physical-v2 §3): the old path stays under 0
+#ifndef SWE_RUNTIME_Q
+#	define SWE_RUNTIME_Q 0
+#endif
+// Bed friction per face on the full velocity (WaterVelocityCS); the slope-driven river needs it, so it follows SWE_RUNTIME_Q
+#ifndef SWE_FACE_FRICTION
+#	define SWE_FACE_FRICTION SWE_RUNTIME_Q
+#endif
+
+// Bed friction (Manning, Chow 1959 §5): a rate g n² |u| / h^(4/3) in 1/s. g n² / h_m^(1/3) is dimensionless and |u| / h
+// unit-free, so only the depth's cube root needs metres. n: a rocky mountain stream (s/m^1/3)
+static const float MANNING_N = 0.04;
+static const float GRAVITY_SI = 9.81;
+static const float METRES_PER_UNIT = 0.01428;
+float ManningRate(float a_speed, float a_depth)
+{
+	const float h = max(a_depth, WetThreshold);
+	return GRAVITY_SI * MANNING_N * MANNING_N / pow(abs(h * METRES_PER_UNIT), 1.0 / 3.0) * a_speed / h;
+}
+
 Texture2D<float4> WaterMap : register(t4);
 Texture2D<float4> ObstacleMap : register(t5);
 // Unified Water's world flowmap: 64 texels per cell, southern tile row last. RG * 2 - 1 is the flow in world axes

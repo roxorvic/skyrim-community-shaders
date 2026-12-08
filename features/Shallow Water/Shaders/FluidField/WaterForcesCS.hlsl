@@ -73,11 +73,6 @@ static const float DRY_LEVEL_CAP = 24.0;
 static const float BODY_PULL = 30.0;
 
 static const float BED_CHANGE_THRESHOLD = 2.0;  // World units
-// Bed friction (Manning): a film creeps and drains off a rock, deep water barely feels it. Manning's n of a rocky stream
-// (s/m^1/3); SI gravity and metres per unit for its depth term
-static const float MANNING_N = 0.04;
-static const float GRAVITY_SI = 9.81;
-static const float METRES_PER_UNIT = 0.01428;
 // Overshoot reduction: a front this many cells high over one neighbour, eased this much per step (C&M: 2, 0.1 to 0.5)
 static const float OVERSHOOT_EDGE = 2.0;
 static const float OVERSHOOT_EASE = 0.25;
@@ -257,6 +252,7 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 				depth -= OVERSHOOT_EASE * max(0.0, eta - 0.5 * (eta + etaPrev));
 		}
 	}
+#if !SWE_FACE_FRICTION
 	// Bed friction, implicit so a film never reverses. In the river the rest current already stands for its balance of
 	// gravity and friction: only the deviation from it feels the bed. Water on a bed above vanilla's (a rock, a bank) feels
 	// it whole, so it runs off as a sheet instead of sliding about or sitting there
@@ -266,6 +262,7 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 		const float2 felt = vanillaWet ? velocity - restVelocity : velocity;
 		velocity -= felt * (1.0 - 1.0 / (1.0 + friction * length(felt) / h * DeltaTime));
 	}
+#endif
 	DepthOut[id] = max(depth, 0.0);
 	// The rest current stands for the river's slope, which vanilla's flat planes lack: the water is not pulled to it, but
 	// only its deviation from it decays (and feels the bed, above), so damping calms waves, not the river

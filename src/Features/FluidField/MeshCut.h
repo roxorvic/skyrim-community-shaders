@@ -54,6 +54,14 @@ namespace FluidFieldSim
 
 		void Clear();
 
+		/** @brief D176: waterfall and rapids effects are never solid, or they leave dry cells along each fall's foot. */
+		static bool IsFallingWater(const RE::TESBoundObject* a_base);
+		/**
+		 * @brief Water at a bound's centre, or under one of four points around it, with the bound within reach of its level.
+		 * @param a_surface The water's level there.
+		 */
+		static bool FindWaterAt(const RE::NiBound& a_bound, const WaterSurfaces& a_water, float& a_surface);
+
 		/** @brief The mesh spans of the column at a lattice point; empty where no mesh stands. */
 		std::span<const Span> GetSpans(int32_t a_fineX, int32_t a_fineY) const;
 

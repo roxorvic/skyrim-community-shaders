@@ -18,7 +18,7 @@ namespace FluidFieldSim
 	class WaterMapBuilder
 	{
 	public:
-		/** @brief Floats per map texel: bed height, vanilla surface (NO_WATER where none), river flow scale, unused. */
+		/** @brief Floats per map texel: bed height, vanilla surface (NO_WATER where none), river flow scale, 1 where the bed is the landscape's (0: a placeholder). */
 		static constexpr uint32_t MAP_CHANNELS = 4;
 		static constexpr float MAP_SPACING = 64.0f;  ///< Half the landscape's 128-unit vertex spacing
 		static constexpr uint32_t SLICES = 8;        ///< Calls one rebuild is spread over
@@ -35,6 +35,9 @@ namespace FluidFieldSim
 
 		void Clear();
 
+		/** @brief LandscapeCache version the last completed map was built from. */
+		uint64_t GetBuiltLandscapeVersion() const { return builtLandscapeVersion; }
+
 		/** @brief MAP_CHANNELS floats per texel in storage order; surface is ShallowWaterSolver::NO_WATER where there is none. */
 		std::span<const float> GetData() const { return data; }
 
@@ -47,5 +50,6 @@ namespace FluidFieldSim
 		int32_t builtOrigin[2]{ INT32_MIN, INT32_MIN };  ///< Origin of the last completed map
 		uint64_t builtVersion = 0;                       ///< Input version of the last completed map
 		uint64_t buildingVersion = 0;
+		uint64_t buildingLandscapeVersion = 0, builtLandscapeVersion = 0;
 	};
 }

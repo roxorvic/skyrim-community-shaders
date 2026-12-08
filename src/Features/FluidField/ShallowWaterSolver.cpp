@@ -265,6 +265,16 @@ namespace FluidFieldSim
 		obstacleSpacing = a_spacing;
 	}
 
+	ID3D11UnorderedAccessView* ShallowWaterSolver::GetObstacleUAV(ID3D11DeviceContext* context, float a_spacing)
+	{
+		if (!obstacles.uav)
+			return nullptr;
+		if (obstaclesNeedClear)
+			ClearObstacles(context);
+		obstacleSpacing = a_spacing;
+		return obstacles.uav.get();
+	}
+
 	void ShallowWaterSolver::UploadMap(ID3D11DeviceContext* context, std::span<const float> bedAndSurface, float a_mapSpacing)
 	{
 		if (!map.texture || bedAndSurface.size() < static_cast<std::size_t>(mapResolution) * mapResolution * WaterMapBuilder::MAP_CHANNELS)

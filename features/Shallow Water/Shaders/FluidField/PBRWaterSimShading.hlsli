@@ -102,7 +102,9 @@ namespace PBRWater
 			// (a sheet's film is the pixel's own, its surface over the ground behind it: the sheet only lets it show, eased in)
 			const float simDepth = FluidField::SampleFlowOutput(pbrAbsXY).w;
 			const float simFilm = max(simDepth, SheetShare(pbrDetail, waveParamXYZ.z + FrameBuffer::CameraPosAdjust.z) * 0.3 * UnitsPerMetre);
-			film = lerp(film, clamp(film, simDepth - FilmUnder, simFilm + FilmSlack), pbrFluidShare);
+			// Raised to the sim's depth only where the ground stood over the plane (dry flecks), never thickening a film the pixel already has
+			const float bounded = film <= 0.0 ? clamp(film, simDepth - FilmUnder, simFilm + FilmSlack) : min(film, simFilm + FilmSlack);
+			film = lerp(film, bounded, pbrFluidShare);
 			// The plane also ends where the sim's water has left it: past a falls' crest (WaterOutputCS PastCrest) or over
 			// the next pool down; from there the falls' sheet is the water. Never by a discard: the water blend then
 			// composites whatever an old frame left in this target (it showed as flat patches of stale colour)

@@ -141,6 +141,7 @@ void FluidFieldShallowWater::DrawDebugSection()
 	ImGui::Combo(T(TKEY("debug_view"), "Debug View"), &debugView, views, IM_ARRAYSIZE(views));
 	if (Util::Button(T(TKEY("debug_probe"), "Log Probe")))
 		probeWanted = true;
+	ImGui::Checkbox(T(TKEY("bed_capture"), "Bed From Depth Capture"), &bedFromCapture);
 }
 
 #undef I18N_KEY_PREFIX
@@ -204,6 +205,7 @@ void FluidFieldShallowWater::ClearShaderCache()
 	nearWater.solver.ReleaseShaders();
 	farWater.solver.ReleaseShaders();
 	particles.ReleaseShaders();
+	bedCapture.ReleaseShaders();
 	waterShaderFailed = false;
 }
 
@@ -228,6 +230,7 @@ void FluidFieldShallowWater::Release()
 	waterShaderData = {};
 	if (meshCut.GetFineSpacing() > 0.0f)
 		meshCut.Clear();
+	bedCapture.Release();
 	if (auto* context = globals::d3d::context) {
 		ID3D11ShaderResourceView* nulls[6] = {};
 		context->PSSetShaderResources(DETAIL_SLOT, 1, nulls);
@@ -278,11 +281,13 @@ void FluidFieldShallowWater::Prepass()
 
 	// Every load leaves the player somewhere new: find the bed again and start the water from rest
 	const bool reset = field.ConsumeLoad(seenLoads);
-	if (reset)
+	if (reset) {
 		meshCut.Clear();
+		bedCapture.Invalidate();
+	}
 	const auto& water = field.GetWater();
 	const auto playerPos = field.GetPlayerPosition();
-	if (settings.MeshCutObstacles) {
+	if (settings.MeshCutObstacles && !bedFromCapture) {
 		ZoneScopedN("FluidField - Mesh Cut");
 		globals::profiler->BeginPass("FluidField::Mesh Cut");
 		meshCut.Update(water, GetObstacleSpacing());
@@ -381,6 +386,9 @@ void FluidFieldShallowWater::UpdateParticles(ID3D11DeviceContext* a_context, flo
 		.bed = nearWater.solver.GetBedSRV(),
 		.falls = nearWater.solver.GetFallCurrentSRV(),
 		.fallCount = static_cast<uint32_t>(std::min<std::size_t>(fallCurrents.size(), FluidFieldSim::ShallowWaterSolver::MAX_FALL_CURRENTS)),
+		.map = nearWater.solver.GetMapSRV(),
+		.mapRes = nearWater.solver.GetMapResolution(),
+		.mapSpacing = FluidFieldSim::WaterMapBuilder::MAP_SPACING,
 		.gridMin = { waterShaderData.GridMin[0], waterShaderData.GridMin[1] },
 		.gridRes = waterShaderData.GridRes,
 		.cellSize = waterShaderData.CellSize,
@@ -481,6 +489,33 @@ std::array<float, FluidFieldSim::MeshCut::BLOCK * FluidFieldSim::MeshCut::BLOCK 
 		}
 	}
 	return texels;
+}
+
+void FluidFieldShallowWater::UpdateBed(ID3D11DeviceContext* a_context, const RE::NiPoint3& a_playerPos, const FluidFieldSim::LandscapeCache& a_landscape,
+	const FluidFieldSim::WaterSurfaces& a_water)
+{
+	if (bedFromCapture != bedFromCaptureUsed) {
+		// The other producer's texels must not linger: start the lattice empty
+		bedFromCaptureUsed = bedFromCapture;
+		nearWater.solver.ClearObstacles(a_context);
+		residentMeshBlocks.clear();
+		composedBedBlocks.clear();
+		pendingBedBlocks.clear();
+		meshWindowCentre[0] = meshWindowCentre[1] = INT32_MIN;
+		bedCapture.Invalidate();
+	}
+	if (bedFromCapture) {
+		ZoneScopedN("FluidField - Bed Capture");
+		if (nearWater.solver.ObstaclesNeedClear())
+			bedCapture.Invalidate();
+		const float spacing = GetObstacleSpacing();
+		const FluidFieldSim::BedCapture::Inputs inputs{ .waterMap = nearWater.solver.GetMapSRV(), .mapRes = nearWater.solver.GetMapResolution(), .mapSpacing = FluidFieldSim::WaterMapBuilder::MAP_SPACING, .mapVersion = nearMapVersion, .mapLandscapeVersion = nearMapLandscapeVersion, .landscapeVersion = a_landscape.GetVersion(), .obstacleRes = nearWater.solver.GetObstacleResolution(), .spacing = spacing, .playerX = a_playerPos.x, .playerY = a_playerPos.y, .meshes = settings.MeshCutObstacles };
+		if (bedCapture.Update(a_context, nearWater.solver.GetObstacleUAV(a_context, spacing), a_water, inputs))
+			return;
+		bedFromCapture = bedFromCaptureUsed = false;  // shaders failed: MeshCut's path from the next frame
+		nearWater.solver.ClearObstacles(a_context);
+	}
+	UploadObstacles(a_context, a_playerPos, a_landscape, a_water);
 }
 
 void FluidFieldShallowWater::UploadObstacles(ID3D11DeviceContext* a_context, const RE::NiPoint3& a_playerPos, const FluidFieldSim::LandscapeCache& a_landscape,
@@ -660,6 +695,8 @@ void FluidFieldShallowWater::LogProbe(ID3D11DeviceContext* a_context)
 		if (bound)
 			bound->Release();
 		particles.LogState(globals::d3d::device, a_context);
+		if (bedFromCapture)
+			bedCapture.LogState();
 		logger::info("[Fluid Field] Probe bed: {} lattice points composed with a mesh on them since the last probe, {} of them ({:.0f}%) where there is no water", bedMeshPoints, bedDryMeshPoints,
 			bedMeshPoints ? 100.0 * static_cast<double>(bedDryMeshPoints) / static_cast<double>(bedMeshPoints) : 0.0);
 		bedMeshPoints = bedDryMeshPoints = 0;
@@ -726,6 +763,8 @@ void FluidFieldShallowWater::LogProbe(ID3D11DeviceContext* a_context)
 			break;
 		}
 	}
+	if (bedFromCapture)
+		bedCapture.LogTile(hx < 0 ? eye.x : (static_cast<float>(hx + nearWater.gridMin[0]) + 0.5f) * cell, hx < 0 ? eye.y : (static_cast<float>(hy + nearWater.gridMin[1]) + 0.5f) * cell);
 	if (hx < 0) {
 		logger::info("[Fluid Field] Probe: the camera does not look at simulated water");
 		return;
@@ -933,6 +972,10 @@ void FluidFieldShallowWater::StepWater(ID3D11DeviceContext* a_context, WaterLeve
 		const uint64_t inputVersion = water.GetSignature() ^ (landscape.GetVersion() << 40);
 		if (map.Update(landscape, water, a_playerPos.x, a_playerPos.y, levelSolver.GetMapResolution(), inputVersion)) {
 			levelSolver.UploadMap(a_context, map.GetData(), FluidFieldSim::WaterMapBuilder::MAP_SPACING);
+			if (a_near) {
+				nearMapVersion = inputVersion;
+				nearMapLandscapeVersion = map.GetBuiltLandscapeVersion();
+			}
 			// Warm up a couple of seconds at once so the river already flows when it first shows
 			if (a_level.awaitingMap)
 				a_level.warmupSubsteps = static_cast<uint32_t>(WARMUP_SECONDS / WARMUP_SUBSTEP);
@@ -947,7 +990,7 @@ void FluidFieldShallowWater::StepWater(ID3D11DeviceContext* a_context, WaterLeve
 	levelEmitters.clear();
 	if (a_near) {
 		ZoneScopedN("FluidField - Water Obstacles");
-		UploadObstacles(a_context, a_playerPos, landscape, water);
+		UpdateBed(a_context, a_playerPos, landscape, water);
 		// One Wake Strength for all water: PBR Water's
 		const auto& pbr = globals::features::pbrWater;
 		const auto& wakes = wakeSources.Update(water, a_playerPos, a_gridMin, a_cellSize, a_resolution, a_deltaTime,

@@ -45,18 +45,6 @@ namespace FluidFieldSim
 			}
 		}
 
-		/** @brief D176: waterfall and rapids effects are never solid, or they leave dry cells along each fall's foot. */
-		bool IsFallingWater(const RE::TESBoundObject* a_base)
-		{
-			const auto* model = a_base ? a_base->As<RE::TESModel>() : nullptr;
-			const char* path = model ? model->GetModel() : nullptr;
-			if (!path)
-				return false;
-			std::string lower(path);
-			std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char a_c) { return static_cast<char>(std::tolower(a_c)); });
-			return lower.find("effects\\") != std::string::npos && (lower.find("waterfall") != std::string::npos || lower.find("waterwall") != std::string::npos || lower.find("rapids") != std::string::npos);
-		}
-
 		/** @brief Has collision somewhere in its 3D: mist, clouds and markers have none and never block water. */
 		bool HasCollision(RE::NiAVObject* a_object, uint32_t a_depth = 0)
 		{
@@ -206,6 +194,33 @@ namespace FluidFieldSim
 		}
 	}
 
+	/** @brief D176: waterfall and rapids effects are never solid, or they leave dry cells along each fall's foot. */
+	bool MeshCut::IsFallingWater(const RE::TESBoundObject* a_base)
+	{
+		const auto* model = a_base ? a_base->As<RE::TESModel>() : nullptr;
+		const char* path = model ? model->GetModel() : nullptr;
+		if (!path)
+			return false;
+		std::string lower(path);
+		std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char a_c) { return static_cast<char>(std::tolower(a_c)); });
+		return lower.find("effects\\") != std::string::npos && (lower.find("waterfall") != std::string::npos || lower.find("waterwall") != std::string::npos || lower.find("rapids") != std::string::npos);
+	}
+
+	bool MeshCut::FindWaterAt(const RE::NiBound& a_bound, const WaterSurfaces& a_water, float& a_surface)
+	{
+		// Water at the centre, or under one of four points around it for long walls and banks
+		bool found = a_water.SampleHeight(a_bound.center.x, a_bound.center.y, a_surface) != WaterSurfaces::Source::None;
+		const float reach = a_bound.radius * 0.7f;
+		for (int i = 0; i < 4 && !found; i++) {
+			const float dx = (i == 0) ? reach : (i == 1) ? -reach :
+			                                               0.0f;
+			const float dy = (i == 2) ? reach : (i == 3) ? -reach :
+			                                               0.0f;
+			found = a_water.SampleHeight(a_bound.center.x + dx, a_bound.center.y + dy, a_surface) != WaterSurfaces::Source::None;
+		}
+		return found && !(a_surface < a_bound.center.z - a_bound.radius || a_surface > a_bound.center.z + a_bound.radius + SUBMERGED_REACH);
+	}
+
 	void MeshCut::Scan(const WaterSurfaces& a_water)
 	{
 		auto* tes = RE::TES::GetSingleton();
@@ -226,18 +241,8 @@ namespace FluidFieldSim
 				if (!(bound.radius > 0.0f))
 					return RE::BSContainer::ForEachResult::kContinue;
 
-				// Water at the centre, or under one of four points around it for long walls and banks
 				float surface = 0.0f;
-				bool found = a_water.SampleHeight(bound.center.x, bound.center.y, surface) != WaterSurfaces::Source::None;
-				const float reach = bound.radius * 0.7f;
-				for (int i = 0; i < 4 && !found; i++) {
-					const float dx = (i == 0) ? reach : (i == 1) ? -reach :
-					                                               0.0f;
-					const float dy = (i == 2) ? reach : (i == 3) ? -reach :
-					                                               0.0f;
-					found = a_water.SampleHeight(bound.center.x + dx, bound.center.y + dy, surface) != WaterSurfaces::Source::None;
-				}
-				if (!found || surface < bound.center.z - bound.radius || surface > bound.center.z + bound.radius + SUBMERGED_REACH)
+				if (!FindWaterAt(bound, a_water, surface))
 					return RE::BSContainer::ForEachResult::kContinue;
 				if (!HasCollision(root))
 					return RE::BSContainer::ForEachResult::kContinue;

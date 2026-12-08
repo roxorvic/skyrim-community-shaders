@@ -1358,6 +1358,7 @@
     "feature.extended_translucency.softness_tooltip": "Control the softness of the alpha increase, increase the softness reduce the increased amount of alpha.",
     "feature.extended_translucency.transparency_increase": "Transparency Increase",
     "feature.extended_translucency.transparency_increase_tooltip": "Translucent material will make the material more opaque on average, which could be different from the intent. Reduce the alpha to counter this effect and increase the dynamic range of the output.",
+    "feature.fluid_field_shallow_water.bed_capture": "Bed From Depth Capture",
     "feature.fluid_field_shallow_water.debug_carried_checker": "Carried Checker",
     "feature.fluid_field_shallow_water.debug_edge_test": "Waterline Test",
     "feature.fluid_field_shallow_water.debug_fluid_bed": "Water Depth",

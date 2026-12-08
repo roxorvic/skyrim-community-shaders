@@ -16,6 +16,7 @@ namespace FluidFieldSim
 		constexpr std::uint32_t DETAIL_GROUP = 8;  // ...and in WaterParticleDetailCS
 		constexpr std::uint32_t GRID_SLOT = 0;     // t0..t2: the near level's surface, flow and bed
 		constexpr std::uint32_t OWN_SLOT = 3;      // t3, t4: the particles, or their two sums
+		constexpr std::uint32_t MAP_SLOT = 6;      // t6: the water map
 		constexpr std::uint32_t EXTRA_SLOT = 5;    // t5: the falls (move pass), last frame's detail (detail pass)
 	}
 
@@ -239,7 +240,9 @@ namespace FluidFieldSim
 			.fallCount = params.falls ? params.fallCount : 0u,
 			.prevWindowMin = { prevWindowMin[0], prevWindowMin[1] },
 			.time = time,
-			.pad = 0.0f
+			.mapRes = params.map ? params.mapRes : 0u,
+			.mapSpacing = params.mapSpacing,
+			.pad = {}
 		};
 		D3D11_MAPPED_SUBRESOURCE mapped{};
 		if (SUCCEEDED(context->Map(constants.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
@@ -251,6 +254,7 @@ namespace FluidFieldSim
 		context->CSSetConstantBuffers(0, 1, &cb);
 		ID3D11ShaderResourceView* grid[] = { params.surface, params.flow, params.bed };
 		context->CSSetShaderResources(GRID_SLOT, 3, grid);
+		context->CSSetShaderResources(MAP_SLOT, 1, &params.map);
 		ID3D11UnorderedAccessView* noUAVs[2] = {};
 		const std::uint32_t moveGroups = (COUNT + MOVE_GROUP - 1) / MOVE_GROUP;
 
@@ -287,6 +291,8 @@ namespace FluidFieldSim
 		context->CSSetShaderResources(OWN_SLOT, 3, noOwn);
 		ID3D11ShaderResourceView* noGrid[3] = {};
 		context->CSSetShaderResources(GRID_SLOT, 3, noGrid);
+		ID3D11ShaderResourceView* noMap = nullptr;
+		context->CSSetShaderResources(MAP_SLOT, 1, &noMap);
 		context->CSSetShader(nullptr, nullptr, 0);
 		return true;
 	}

@@ -32,6 +32,9 @@ namespace FluidFieldSim
 			ID3D11ShaderResourceView* bed = nullptr;    ///< The bed lattice
 			ID3D11ShaderResourceView* falls = nullptr;  ///< The falls' landings and brinks (WaterFallCurrent), which seed most particles
 			std::uint32_t fallCount = 0;
+			ID3D11ShaderResourceView* map = nullptr;  ///< The water map (landscape bed)
+			std::uint32_t mapRes = 0;
+			float mapSpacing = 0.0f;
 			std::int32_t gridMin[2]{};
 			std::uint32_t gridRes = 0;
 			float cellSize = 0.0f;
@@ -101,9 +104,11 @@ namespace FluidFieldSim
 			std::uint32_t fallCount;
 			float prevWindowMin[2];
 			float time;
-			float pad;
+			std::uint32_t mapRes;
+			float mapSpacing;
+			float pad[3];
 		};
-		static_assert(sizeof(Constants) == 80);
+		static_assert(sizeof(Constants) == 96);
 
 		void CreateResources(ID3D11Device* device, const NameFn& name);
 		bool CompileShaders(const CompileFn& compile);

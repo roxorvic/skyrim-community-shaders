@@ -16,7 +16,8 @@ namespace FluidFieldSim
 
 	uint32_t WaterMapBuilder::ResolutionFor(float a_gridSize)
 	{
-		const auto needed = static_cast<uint32_t>(std::ceil(a_gridSize / MAP_SPACING));
+		// The bed capture window reaches 0.5625 * size + 64 from the centre; the map covers n * MAP_SPACING / 2
+		const auto needed = static_cast<uint32_t>(std::ceil((0.5625f * a_gridSize + 64.0f) / (MAP_SPACING * 0.5f)));
 		return std::clamp(std::bit_ceil(needed), 16u, 512u);
 	}
 
@@ -28,6 +29,7 @@ namespace FluidFieldSim
 		nextRow = 0;
 		builtOrigin[0] = builtOrigin[1] = INT32_MIN;
 		builtVersion = 0;
+		builtLandscapeVersion = 0;
 	}
 
 	bool WaterMapBuilder::Update(const LandscapeCache& a_landscape, const WaterSurfaces& a_water,
@@ -48,6 +50,7 @@ namespace FluidFieldSim
 			originLattice[0] = originX;
 			originLattice[1] = originY;
 			buildingVersion = a_inputVersion;
+			buildingLandscapeVersion = a_landscape.GetVersion();
 		}
 
 		const uint32_t endRow = std::min(n, nextRow + std::max(1u, n / SLICES));
@@ -65,9 +68,10 @@ namespace FluidFieldSim
 				float bed = std::numeric_limits<float>::quiet_NaN();
 				if (!a_landscape.SampleHeight(wx, wy, bed))
 					bed = std::numeric_limits<float>::quiet_NaN();
+				const bool landKnown = std::isfinite(bed);
 				if (!hasWater)
 					surface = ShallowWaterSolver::NO_WATER;
-				if (!std::isfinite(bed))
+				if (!landKnown)
 					bed = hasWater ? surface - UNKNOWN_BED_DEPTH : 0.0f;
 
 				const auto tx = static_cast<uint32_t>(lx) & (n - 1);
@@ -76,6 +80,7 @@ namespace FluidFieldSim
 				build[index] = bed;
 				build[index + 1] = surface;
 				build[index + 2] = hasWater ? flowScale : 0.0f;
+				build[index + 3] = landKnown ? 1.0f : 0.0f;
 			}
 		}
 		nextRow = endRow;
@@ -87,6 +92,7 @@ namespace FluidFieldSim
 		builtOrigin[0] = originLattice[0];
 		builtOrigin[1] = originLattice[1];
 		builtVersion = buildingVersion;
+		builtLandscapeVersion = buildingLandscapeVersion;
 		return true;
 	}
 }

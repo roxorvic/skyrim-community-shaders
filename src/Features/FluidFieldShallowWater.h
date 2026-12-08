@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Feature.h"
+#include "FluidField/BedCapture.h"
 #include "FluidField/MeshCut.h"
 #include "FluidField/ShallowWaterSolver.h"
 #include "FluidField/VanillaFoam.h"
@@ -185,6 +186,14 @@ private:
 	float GetObstacleSpacing() const { return settings.WaterSize / static_cast<float>(GetBedResolution()); }
 
 	FluidFieldSim::MeshCut meshCut;
+	FluidFieldSim::BedCapture bedCapture;
+	/** @brief Debug (not saved): the bed from the top-down capture; off: MeshCut + UploadObstacles. */
+	bool bedFromCapture = true;
+	/** @brief Which producer the obstacle texture holds the bed of now. */
+	bool bedFromCaptureUsed = true;
+	/** @brief Inputs of the near level's last uploaded water map. */
+	uint64_t nearMapVersion = 0;
+	uint64_t nearMapLandscapeVersion = 0;  ///< LandscapeCache version the uploaded near map was built from
 	/** @brief Debug, since the last probe: lattice points composed with a mesh on them, and those of them with no water at all. */
 	mutable uint64_t bedMeshPoints = 0, bedDryMeshPoints = 0;
 
@@ -238,6 +247,8 @@ private:
 	 * budget; only inside the wrapped texture's window, so none alias.
 	 */
 	void UploadObstacles(ID3D11DeviceContext* a_context, const RE::NiPoint3& a_playerPos, const FluidFieldSim::LandscapeCache& a_landscape, const FluidFieldSim::WaterSurfaces& a_water);
+	/** @brief The near level's bed: the capture, or UploadObstacles when it is off or its shaders failed. */
+	void UpdateBed(ID3D11DeviceContext* a_context, const RE::NiPoint3& a_playerPos, const FluidFieldSim::LandscapeCache& a_landscape, const FluidFieldSim::WaterSurfaces& a_water);
 	/**
 	 * @brief One block of the bed at lattice coordinates: per point, the landscape as drawn and the meshes' solid spans
 	 * resolved against the water's level there (MeshCut::ResolveBed).
