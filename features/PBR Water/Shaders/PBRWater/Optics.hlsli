@@ -145,6 +145,13 @@ namespace PBRWater
 		return 0.6 + 0.35 * c / max(c.r, max(c.g, c.b));
 	}
 
+	/// Share of a Henyey-Greenstein scatterer's light sent backwards (its integral over the back hemisphere).
+	float HGBackscatterFraction(float g)
+	{
+		g = abs(g) < 1e-3 ? 1e-3 : g;
+		return (1.0 - g) / (2.0 * g) * ((1.0 + g) * rsqrt(1.0 + g * g) - 1.0);
+	}
+
 	WaterOptics GetWaterOptics(float3 baseExtinction, float turbidity)
 	{
 		WaterOptics o;
@@ -158,8 +165,8 @@ namespace PBRWater
 		float3 excess = max(baseExtinction - pure, 0.0);
 		float particles = 0.5 * min(excess.r, min(excess.g, excess.b));
 		o.scattering = PureWaterScattering * MetresPerUnit + particles + sediment * sedimentAlbedo;
-		// K_d ~ a + b_b with a backscatter fraction of ~10% for the forward-peaked particle phase function.
-		o.downwelling = max(o.extinction - 0.9 * o.scattering, 0.0) * Optics0.y;
+		// K_d ~ a + b_b (Gordon 1989), b_b from the particles' phase function.
+		o.downwelling = max(o.extinction - (1.0 - HGBackscatterFraction(Optics0.x)) * o.scattering, 0.0) * Optics0.y;
 		return o;
 	}
 
