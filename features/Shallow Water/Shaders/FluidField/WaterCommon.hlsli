@@ -8,9 +8,10 @@
 //   CellMap  RG32F: per-cell bed height and vanilla depth, refreshed every step from WaterMap
 // WaterMap: coarse, world-aligned, toroidal, built on the CPU at MapSpacing: R bed height, G vanilla surface height
 // (NO_WATER where none), B river flow scale. ObstacleMap: the bed lattice, as fine as the near level's cells or finer (ObstacleSpacing): R bed height,
-// GB the texel's own lattice coordinates (to reject stale wrapped texels), A kind (0 none, 1 landscape, 2 mesh).
+// GB the texel's own lattice coordinates (to reject stale wrapped texels), A kind (0 none, 1 landscape, 2 mesh, 3 inside a solid: a wall at the clip).
 
 #include "FluidField/Common.hlsli"
+#include "FluidField/Switches.hlsli"
 
 cbuffer WaterCB : register(b1)
 {
@@ -111,10 +112,11 @@ float2 SampleRiverFlow(float2 worldPos)
 }
 
 /** @brief One point of the bed lattice; false where it holds none (or another place's, wrapped). */
-bool LoadObstaclePoint(int2 a_point, out float a_bed)
+bool LoadObstaclePoint(int2 a_point, out float a_bed, out bool a_wall)
 {
 	const float4 o = ObstacleMap[uint2(a_point & int(ObstacleRes - 1))];
 	a_bed = o.x;
+	a_wall = SWE_BED_INSIDE && o.w > 2.5;
 	return o.w > 0.5 && all(int2(o.yz) == a_point);
 }
 
@@ -131,8 +133,14 @@ bool LoadObstacle(float2 worldPos, out float bed)
 	const float2 centre = worldPos / ObstacleSpacing - 0.5;
 	bed = 0.0;
 	float nearest;
-	if (!LoadObstaclePoint(int2(round(centre)), nearest))
+	bool wall;
+	if (!LoadObstaclePoint(int2(round(centre)), nearest, wall))
 		return false;
+	// Inside a solid (kind 3): the cell is a wall; such points never raise a water cell's bed toward the clip
+	if (wall) {
+		bed = nearest;
+		return true;
+	}
 	const int2 first = int2(floor(centre)) - 1;
 	float sum = 0.0, weight = 0.0;
 	[unroll] for (int y = 0; y < 4; y++)
@@ -143,7 +151,7 @@ bool LoadObstacle(float2 worldPos, out float bed)
 			const float2 d = abs(float2(at) - centre);
 			const float w = max(0.0, 1.0 - d.x / REACH) * max(0.0, 1.0 - d.y / REACH);
 			float value;
-			if (w > 0.0 && LoadObstaclePoint(at, value)) {
+			if (w > 0.0 && LoadObstaclePoint(at, value, wall) && !wall) {
 				sum += w * value;
 				weight += w;
 			}

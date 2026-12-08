@@ -1,6 +1,8 @@
 #ifndef FLUIDFIELD_WATERPARTICLES_HLSLI
 #define FLUIDFIELD_WATERPARTICLES_HLSLI
 
+#include "FluidField/Switches.hlsli"
+
 // Fluid Field water particles: parcels of surface water round the camera. Each rides the near level's flow where that
 // has water, and the ground itself (the bed lattice, finer than the level's cells) where it has none: up a rock's face
 // as far as its speed carries it, over a low rock as a sheet, through a gap narrower than a cell. Each draws a small
@@ -45,7 +47,7 @@ Texture2D<float4> FlowTex : register(t1);     // Its flow: velocity, foam (the s
 Texture2D<float4> BedTex : register(t2);      // The bed lattice: height, the point's own lattice coordinates, kind
 Texture2D<float4> LandMap : register(t6);     // The water map: R the landscape bed, A 1 where R is known
 
-// A lattice point that ended in the capture's clip plateau (kind 2) takes the landscape bed instead, so a bank or rock
+// A lattice point that ended in the capture's clip plateau (kind 3, inside a solid) takes the landscape bed instead, so a bank or rock
 // step is not a ramp up to the plateau
 #ifndef SWE_SHEET_LAND
 #	define SWE_SHEET_LAND 1
@@ -122,7 +124,7 @@ bool FineBed(float2 a_world, out float a_bed, out float a_span)
 		bed[k] = o.x;
 #if SWE_SHEET_LAND
 		float land;
-		if (o.w > 1.5 && LandBed((float2(corner) + 0.5) * BedSpacing, land))
+		if (o.w > (SWE_BED_INSIDE ? 2.5 : 1.5) && LandBed((float2(corner) + 0.5) * BedSpacing, land))
 			bed[k] = land;
 #endif
 	}

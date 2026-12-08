@@ -1,6 +1,8 @@
 #ifndef FLUIDFIELD_BEDCAPTURE_HLSLI
 #define FLUIDFIELD_BEDCAPTURE_HLSLI
 
+#include "FluidField/Switches.hlsli"
+
 // Bed capture (BedCapture.cpp): the meshes and landscape of a 128-point tile drawn top-down; per sample the nearest
 // surface below the local clip (vanilla level + ClipMargin) and the nearest above it, as sortable height keys
 
@@ -89,8 +91,9 @@ float KeyHeight(uint a_key)
 }
 
 /**
- * @brief One sample's bed. Landscape above the clip: its height. Inside a solid at the clip (the nearest face below faces
- * down, or the nearest above is a mesh facing up): the clip; else the nearest surface below it, but a mesh face under the
+ * @brief One sample's bed. Landscape above the clip: its height. A down-facing face over the water's level is a roof: the
+ * land's bed under it (SWE_BED_INSIDE). Inside a solid at the clip (the nearest face below faces down, or the nearest above
+ * is a mesh facing up): the clip, kind 3; else the nearest surface below it, but a mesh face under the
  * known landscape bed is buried in the land and gives the land's bed (SWE_BED_FLOOR). False where there is no water near or
  * nothing was drawn.
  */
@@ -118,10 +121,19 @@ bool ClassifySample(uint a_below, uint a_above, float a_clip, float2 a_world, ou
 	if (below && MapBed(a_world, mapBed) && KeyHeight(a_below) < mapBed - DEEP_BELOW)
 		below = false;
 #endif
+#if SWE_BED_INSIDE
+	float roofBed;
+	// shortcut: the bed under a roof is the land's (the capture keeps one face below the clip); a mesh bed under a roof needs a third key, upgrade if shots show wrong beds under docks or arches
+	if (below && !(a_below & KEY_UP) && KeyHeight(a_below) > a_clip - ClipMargin && MapBed(a_world, roofBed) && roofBed < KeyHeight(a_below)) {
+		a_height = roofBed;
+		a_kind = 1;
+		return true;
+	}
+#endif
 	const bool inside = aboveUp || (below && !(a_below & KEY_UP));
 	if (inside) {
 		a_height = a_clip;
-		a_kind = 2;
+		a_kind = SWE_BED_INSIDE ? 3 : 2;
 		return true;
 	}
 	if (!below)
