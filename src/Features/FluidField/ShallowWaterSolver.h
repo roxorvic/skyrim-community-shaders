@@ -2,6 +2,8 @@
 
 // Free of plugin headers (no PCH, globals or CommonLib) so tests/FluidField can run the solver on a WARP device.
 
+#include "ReachDischarge.h"
+
 #include <d3d11.h>
 #include <winrt/base.h>
 
@@ -109,6 +111,13 @@ namespace FluidFieldSim
 		/** @brief Uploads mapResolution^2 (bed, surface) pairs, toroidal: lattice point (x, y) at texel (x mod res, y mod res). */
 		void UploadMap(ID3D11DeviceContext* context, std::span<const float> bedAndSurface, float mapSpacing);
 		bool HasMap() const { return mapUploaded; }
+
+		/**
+		 * @brief Uploads the river network (ReachDischarge): the station of every map texel (mapResolution², as
+		 * ReachDischarge::Index gives it), the reaches and the stations. Read by the reach passes and, under SWE_RUNTIME_Q,
+		 * by the forces pass.
+		 */
+		void UploadReaches(ID3D11DeviceContext* context, std::span<const std::uint16_t> stationIndex, std::span<const WaterReach> reaches, std::span<const WaterStation> stations);
 
 		/**
 		 * @brief Writes a size x size block of fine bed detail (height, fine x, fine y, kind), rows south to north, from fine
@@ -255,6 +264,8 @@ namespace FluidFieldSim
 		Layer noise[2];  ///< The slow-water noise's big and small tile, made once (CreateNoise)
 		Layer map;
 		Layer obstacles;
+		Layer planeMap;  ///< Station per map texel (FluidField/Reach.hlsli PlaneMap)
+		bool reachesUploaded = false;
 		std::uint32_t currentDepth = 0;
 		std::uint32_t currentVelocity = 0;
 		std::uint32_t currentCellMap = 0;
@@ -266,6 +277,17 @@ namespace FluidFieldSim
 		winrt::com_ptr<ID3D11ShaderResourceView> emitterSRV;
 		winrt::com_ptr<ID3D11Buffer> fallCurrentBuffer;
 		winrt::com_ptr<ID3D11ShaderResourceView> fallCurrentSRV;
+		winrt::com_ptr<ID3D11Buffer> reachBuffer;  ///< WaterReach × MAX_REACHES
+		winrt::com_ptr<ID3D11ShaderResourceView> reachSRV;
+		winrt::com_ptr<ID3D11Buffer> stationBuffer;  ///< WaterStation × MAX_STATIONS
+		winrt::com_ptr<ID3D11ShaderResourceView> stationSRV;
+		winrt::com_ptr<ID3D11Buffer> reachSumBuffer;  ///< (Σ h^{5/3}, count) per station, then per link (WaterReachSumCS)
+		winrt::com_ptr<ID3D11UnorderedAccessView> reachSumUAV;
+		winrt::com_ptr<ID3D11Buffer> reachStateBuffer;  ///< float4 per station (WaterReachSolveCS)
+		winrt::com_ptr<ID3D11ShaderResourceView> reachStateSRV;
+		winrt::com_ptr<ID3D11UnorderedAccessView> reachStateUAV;
+		winrt::com_ptr<ID3D11Buffer> stationLogSlopeBuffer;  ///< ln S per station, between the solve and smooth passes
+		winrt::com_ptr<ID3D11UnorderedAccessView> stationLogSlopeUAV;
 
 		winrt::com_ptr<ID3D11ComputeShader> forcesCS;
 		winrt::com_ptr<ID3D11ComputeShader> advectCS;

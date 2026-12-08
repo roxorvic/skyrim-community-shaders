@@ -16,11 +16,13 @@ namespace FluidFieldSim
 		constexpr std::uint32_t GROUP_SIZE = 8;  // FLUIDFIELD_GROUP_SIZE in Common.hlsli
 		constexpr std::uint32_t MAX_SRVS = 4;    // t0..t3; the map sits at t4, fine detail at t5, the flowmap at t6
 		constexpr std::uint32_t MAP_SLOT = 4;
-		constexpr std::uint32_t BOUND_SRVS = 12;         // Slots t0..t11, up to the falls' currents
+		constexpr std::uint32_t BOUND_SRVS = 17;         // Slots t0..t16, up to the reach stations
 		constexpr std::uint32_t NOISE_SLOT = 9;          // The slow-water noise's two tiles (t9, t10), read by the output pass
 		constexpr std::uint32_t FALL_CURRENT_SLOT = 11;  // The falls' landings and brinks, read by the forces and output passes
 		constexpr std::uint32_t FOAM_SLOT = 7;           // The foam pass reads last step's foam here
 		constexpr std::uint32_t MAX_UAVS = 3;
+		constexpr std::uint32_t REACH_SLOT = 12;    // PlaneMap, Reaches, ReachState (t12..t14), FluidField/Reach.hlsli
+		constexpr std::uint32_t STATION_SLOT = 16;  // Stations
 
 		ID3D11ShaderResourceView* const NULL_SRVS[BOUND_SRVS] = {};
 		ID3D11UnorderedAccessView* const NULL_UAVS[MAX_UAVS] = {};
@@ -131,6 +133,7 @@ namespace FluidFieldSim
 		foam[1] = CreateLayer(device, a_resolution, DXGI_FORMAT_R16_FLOAT, name, "WaterFoam1");
 		map = CreateLayer(device, a_mapResolution, DXGI_FORMAT_R32G32B32A32_FLOAT, name, "WaterMap", false);
 		obstacles = CreateLayer(device, a_obstacleResolution, DXGI_FORMAT_R32G32B32A32_FLOAT, name, "WaterObstacles");
+		planeMap = CreateLayer(device, a_mapResolution, DXGI_FORMAT_R16_UINT, name, "WaterPlaneMap", false);
 
 		D3D11_BUFFER_DESC cbDesc{
 			.ByteWidth = sizeof(GridConstants),
@@ -170,6 +173,46 @@ namespace FluidFieldSim
 		emitterSRVDesc.Buffer.NumElements = MAX_FALL_CURRENTS;
 		winrt::check_hresult(device->CreateShaderResourceView(fallCurrentBuffer.get(), &emitterSRVDesc, fallCurrentSRV.put()));
 		name(fallCurrentSRV.get(), "FluidField::WaterFallCurrents SRV");
+
+		// The river network (ReachDischarge) and the reach passes' sums and state, all starting at zero
+		emitterDesc.ByteWidth = sizeof(WaterReach) * ReachDischarge::MAX_REACHES;
+		emitterDesc.StructureByteStride = sizeof(WaterReach);
+		winrt::check_hresult(device->CreateBuffer(&emitterDesc, nullptr, reachBuffer.put()));
+		name(reachBuffer.get(), "FluidField::WaterReaches");
+		emitterSRVDesc.Buffer.NumElements = ReachDischarge::MAX_REACHES;
+		winrt::check_hresult(device->CreateShaderResourceView(reachBuffer.get(), &emitterSRVDesc, reachSRV.put()));
+		name(reachSRV.get(), "FluidField::WaterReaches SRV");
+		emitterDesc.ByteWidth = sizeof(WaterStation) * ReachDischarge::MAX_STATIONS;
+		emitterDesc.StructureByteStride = sizeof(WaterStation);
+		winrt::check_hresult(device->CreateBuffer(&emitterDesc, nullptr, stationBuffer.put()));
+		name(stationBuffer.get(), "FluidField::WaterStations");
+		emitterSRVDesc.Buffer.NumElements = ReachDischarge::MAX_STATIONS;
+		winrt::check_hresult(device->CreateShaderResourceView(stationBuffer.get(), &emitterSRVDesc, stationSRV.put()));
+		name(stationSRV.get(), "FluidField::WaterStations SRV");
+
+		const std::vector<std::uint8_t> zeros(16 * (ReachDischarge::MAX_STATIONS + ReachDischarge::MAX_REACHES));
+		const D3D11_SUBRESOURCE_DATA zeroData{ .pSysMem = zeros.data(), .SysMemPitch = 0, .SysMemSlicePitch = 0 };
+		const auto rawBuffer = [&](std::uint32_t a_bytes, const char* a_label, winrt::com_ptr<ID3D11Buffer>& a_buffer, winrt::com_ptr<ID3D11UnorderedAccessView>& a_uav) {
+			const D3D11_BUFFER_DESC desc{ .ByteWidth = a_bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS, .CPUAccessFlags = 0, .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS, .StructureByteStride = 0 };
+			winrt::check_hresult(device->CreateBuffer(&desc, &zeroData, a_buffer.put()));
+			const D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{ .Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER, .Buffer = { .FirstElement = 0, .NumElements = a_bytes / 4, .Flags = D3D11_BUFFER_UAV_FLAG_RAW } };
+			winrt::check_hresult(device->CreateUnorderedAccessView(a_buffer.get(), &uavDesc, a_uav.put()));
+			const std::string label = std::string("FluidField::") + a_label;
+			name(a_buffer.get(), label.c_str());
+			name(a_uav.get(), (label + " UAV").c_str());
+		};
+		rawBuffer((ReachDischarge::MAX_STATIONS + ReachDischarge::MAX_REACHES) * 8, "WaterReachSums", reachSumBuffer, reachSumUAV);
+		rawBuffer(ReachDischarge::MAX_STATIONS * 4, "WaterStationLogSlope", stationLogSlopeBuffer, stationLogSlopeUAV);
+		{
+			const D3D11_BUFFER_DESC desc{ .ByteWidth = 16 * ReachDischarge::MAX_STATIONS, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, .CPUAccessFlags = 0, .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, .StructureByteStride = 16 };
+			winrt::check_hresult(device->CreateBuffer(&desc, &zeroData, reachStateBuffer.put()));
+			name(reachStateBuffer.get(), "FluidField::WaterReachState");
+			winrt::check_hresult(device->CreateShaderResourceView(reachStateBuffer.get(), &emitterSRVDesc, reachStateSRV.put()));
+			name(reachStateSRV.get(), "FluidField::WaterReachState SRV");
+			const D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{ .Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER, .Buffer = { .FirstElement = 0, .NumElements = ReachDischarge::MAX_STATIONS, .Flags = 0 } };
+			winrt::check_hresult(device->CreateUnorderedAccessView(reachStateBuffer.get(), &uavDesc, reachStateUAV.put()));
+			name(reachStateUAV.get(), "FluidField::WaterReachState UAV");
+		}
 
 		resolution = a_resolution;
 		mapResolution = a_mapResolution;
@@ -229,6 +272,18 @@ namespace FluidFieldSim
 		emitterSRV = nullptr;
 		fallCurrentBuffer = nullptr;
 		fallCurrentSRV = nullptr;
+		planeMap = {};
+		reachBuffer = nullptr;
+		reachSRV = nullptr;
+		stationBuffer = nullptr;
+		stationSRV = nullptr;
+		reachSumBuffer = nullptr;
+		reachSumUAV = nullptr;
+		reachStateBuffer = nullptr;
+		reachStateSRV = nullptr;
+		reachStateUAV = nullptr;
+		stationLogSlopeBuffer = nullptr;
+		stationLogSlopeUAV = nullptr;
 		resolution = 0;
 		mapResolution = 0;
 		obstacleResolution = 0;
@@ -242,6 +297,7 @@ namespace FluidFieldSim
 		historyValid = false;
 		stepped = false;
 		mapUploaded = false;
+		reachesUploaded = false;
 		obstaclesNeedClear = true;
 	}
 
@@ -282,6 +338,26 @@ namespace FluidFieldSim
 		context->UpdateSubresource(map.texture.get(), 0, nullptr, bedAndSurface.data(), mapResolution * sizeof(float) * WaterMapBuilder::MAP_CHANNELS, 0);
 		mapSpacing = a_mapSpacing;
 		mapUploaded = true;
+	}
+
+	void ShallowWaterSolver::UploadReaches(ID3D11DeviceContext* context, std::span<const std::uint16_t> stationIndex, std::span<const WaterReach> a_reaches, std::span<const WaterStation> a_stations)
+	{
+		if (!planeMap.texture || stationIndex.size() < static_cast<std::size_t>(mapResolution) * mapResolution)
+			return;
+		context->UpdateSubresource(planeMap.texture.get(), 0, nullptr, stationIndex.data(), mapResolution * sizeof(std::uint16_t), 0);
+		// Whole buffers, zero past the last entry: the passes run over every slot and skip the empty ones
+		const auto upload = [&](ID3D11Buffer* a_buffer, const void* a_data, std::size_t a_bytes, std::size_t a_capacity) {
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			if (FAILED(context->Map(a_buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+				return;
+			std::memcpy(mapped.pData, a_data, std::min(a_bytes, a_capacity));
+			if (a_bytes < a_capacity)
+				std::memset(static_cast<std::uint8_t*>(mapped.pData) + a_bytes, 0, a_capacity - a_bytes);
+			context->Unmap(a_buffer, 0);
+		};
+		upload(reachBuffer.get(), a_reaches.data(), a_reaches.size_bytes(), sizeof(WaterReach) * ReachDischarge::MAX_REACHES);
+		upload(stationBuffer.get(), a_stations.data(), a_stations.size_bytes(), sizeof(WaterStation) * ReachDischarge::MAX_STATIONS);
+		reachesUploaded = true;
 	}
 
 	void ShallowWaterSolver::UpdateBuffer(ID3D11DeviceContext* context, ID3D11Buffer* buffer, const void* data, std::size_t size)
@@ -366,6 +442,10 @@ namespace FluidFieldSim
 		context->CSSetShaderResources(MAP_SLOT, 3, mapSRVs);
 		ID3D11ShaderResourceView* fallCurrents = fallCurrentSRV.get();
 		context->CSSetShaderResources(FALL_CURRENT_SLOT, 1, &fallCurrents);
+		ID3D11ShaderResourceView* reachSRVs[] = { planeMap.srv.get(), reachSRV.get(), reachStateSRV.get() };
+		context->CSSetShaderResources(REACH_SLOT, 3, reachSRVs);
+		ID3D11ShaderResourceView* stations = stationSRV.get();
+		context->CSSetShaderResources(STATION_SLOT, 1, &stations);
 	}
 
 	void ShallowWaterSolver::EndStep(ID3D11DeviceContext* context)
