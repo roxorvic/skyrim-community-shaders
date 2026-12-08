@@ -328,14 +328,16 @@ namespace PBRWater
 		return max(omega, Params0.z);
 	}
 
-	/// Amplitude gain of a young, fetch-limited sea: JONSWAP alpha = 0.076 (gF/U^2)^-0.22 against Pierson-Moskowitz
-	/// 0.0081, so the short waves that survive the fetch carry more energy. Amplitude scales with sqrt(alpha).
+	/// Amplitude gain of a young, fetch-limited sea: JONSWAP alpha = 0.076 (gF/U^2)^-0.22 (fitted with gamma 3.3) against
+	/// the open sea's alpha (Pierson-Moskowitz 0.0081 times Goda's A_gamma, as WaveModel.cpp JonswapAlpha), so the short
+	/// waves that survive the fetch carry more energy. Amplitude scales with sqrt(alpha).
 	float FetchEnergyGain(float fetchMetres)
 	{
 		float U = max(Params0.y, 0.5);
 		float chi = GravityMetres * max(fetchMetres, 10.0) / (U * U);
 		float alpha = 0.076 * pow(chi, -0.22);
-		return sqrt(clamp(alpha / 0.0081, 1.0, 4.0));
+		const float openAlpha = 0.0081 * (1.0 - 0.287 * log(3.3));
+		return sqrt(clamp(alpha / openAlpha, 1.0, 4.0 * 0.0081 / openAlpha));
 	}
 
 	/// JONSWAP fetch-limited growth: Hs(F) = 0.0016 sqrt(gF) U / g relative to Hs(open sea) = 0.21 U^2 / g.

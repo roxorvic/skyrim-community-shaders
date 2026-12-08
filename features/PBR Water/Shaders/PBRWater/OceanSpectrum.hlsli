@@ -25,8 +25,8 @@ cbuffer OceanCB : register(b0)
 	float4 FoamShift[2];  // the foam's drift so far, texels per cascade (0..size): xy cascade 0, zw 1, then 2 and 3 (OceanAssembleCS)
 };
 
-static const float OceanJonswapAlpha = 0.0081;
 static const float OceanJonswapGamma = 3.3;
+static const float OceanJonswapAlpha = 0.0081 * (1.0 - 0.287 * log(OceanJonswapGamma));  // PM's alpha times Goda's A_gamma; mirrors WaveModel.cpp JonswapAlpha
 
 uint OceanHash(uint x)
 {

@@ -18,8 +18,10 @@ namespace PBRWaterModel
 	namespace
 	{
 		constexpr float Omega0 = static_cast<float>(TwoPi / LoopPeriod);
-		constexpr float JonswapAlpha = 0.0081f;  // Pierson-Moskowitz Phillips constant (open sea)
 		constexpr float JonswapGamma = 3.3f;
+		// Pierson-Moskowitz's Phillips constant times Goda's A_gamma = 1 - 0.287 ln gamma, so the peak enhancement keeps PM's energy (open sea).
+		// Mirrors OceanSpectrum.hlsli OceanJonswapAlpha and PBRWater.hlsli FetchEnergyGain.
+		const float JonswapAlpha = 0.0081f * (1.0f - 0.287f * std::log(JonswapGamma));
 		constexpr float BandMargin = 0.9999f;
 
 		double Wrap(double phase)
@@ -840,11 +842,11 @@ namespace PBRWaterModel
 
 	float FetchEnergyGain(float fetchMetres, float windSpeed)
 	{
-		// JONSWAP alpha = 0.076 (gF/U^2)^-0.22 against the Pierson-Moskowitz 0.0081 of the open sea.
+		// JONSWAP alpha = 0.076 (gF/U^2)^-0.22 (fitted with gamma 3.3) against the open sea's JonswapAlpha; the cap keeps 4x PM's 0.0081.
 		const float U = std::max(windSpeed, 0.5f);
 		const float chi = G * std::max(fetchMetres, 10.0f) / (U * U);
 		const float alpha = 0.076f * std::pow(chi, -0.22f);
-		return std::sqrt(std::clamp(alpha / 0.0081f, 1.0f, 4.0f));
+		return std::sqrt(std::clamp(alpha / JonswapAlpha, 1.0f, 4.0f * 0.0081f / JonswapAlpha));
 	}
 
 	bool Bathymetry::Contains(float x, float y) const
