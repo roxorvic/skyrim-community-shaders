@@ -74,7 +74,7 @@ void PBRWater::DrawUnderwaterVolume()
 	float tint[3] = { linear(shallow.red), linear(shallow.green), linear(shallow.blue) };
 	const float tintMax = std::max({ tint[0], tint[1], tint[2], 1e-4f });
 	const float visibility = std::max(form->data.aboveWaterFogDistFar * settings.Visibility, 1.0f);
-	constexpr float pureAbsorption[3] = { 0.35f, 0.06f, 0.012f };       // 1/m (Optics.hlsli PureWaterAbsorption)
+	constexpr float pureAbsorption[3] = { 0.2644f, 0.0565f, 0.0101f };  // 1/m, must match Optics.hlsli PureWaterAbsorption
 	constexpr float pureScattering[3] = { 0.0010f, 0.0019f, 0.0045f };  // 1/m (Optics.hlsli PureWaterScattering)
 	float extinction[3], excess[3];
 	for (int i = 0; i < 3; ++i) {
