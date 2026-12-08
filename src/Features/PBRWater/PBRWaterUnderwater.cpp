@@ -84,9 +84,18 @@ void PBRWater::DrawUnderwaterVolume()
 		excess[i] = std::max(extinction[i] - (pureAbsorption[i] + pureScattering[i]) / UnitsPerMetre, 0.0f);
 	}
 	const float particles = 0.5f * std::min({ excess[0], excess[1], excess[2] });
+	// The column's sediment as the surface adds it (Optics.hlsli GetWaterOptics, MixedTurbidity).
+	// shortcut: patches at their neutral value and no bed layer; sample them at the camera if underwater murk must vary.
+	const float turbidity = settings.EnableClarity ? settings.Turbidity + weatherTurbidity.load(std::memory_order_acquire) : 0.0f;
+	const float sediment = turbidity * settings.SedimentDensity / UnitsPerMetre;
+	const float colour[3] = { settings.SedimentColor.x, settings.SedimentColor.y, settings.SedimentColor.z };
+	const float colourMax = std::max({ colour[0], colour[1], colour[2], 1e-3f });
 	float albedo[3];
-	for (int i = 0; i < 3; ++i)
-		albedo[i] = std::clamp((pureScattering[i] / UnitsPerMetre + particles) / std::max(extinction[i], 1e-8f), 0.0f, 1.0f);
+	for (int i = 0; i < 3; ++i) {
+		const float sedimentAlbedo = 0.6f + 0.35f * std::max(colour[i], 1e-3f) / colourMax;  // Optics.hlsli SedimentAlbedo
+		extinction[i] += sediment;
+		albedo[i] = std::clamp((pureScattering[i] / UnitsPerMetre + particles + sediment * sedimentAlbedo) / std::max(extinction[i], 1e-8f), 0.0f, 1.0f);
+	}
 
 	const auto eye = globals::game::frameBufferCached.GetCameraPosAdjust();
 	D3D11_VIEWPORT viewport{};
