@@ -143,7 +143,7 @@ void PBRWater::DrawUnderwaterVolume()
 		{ extinction[0], extinction[1], extinction[2], cameraDepth },
 		{ albedo[0], albedo[1], albedo[2], 0.0f },
 		{ static_cast<float>(width), static_cast<float>(height), 200.0f * UnitsPerMetre, cameraDepth },
-		{ shafts ? static_cast<float>(settings.LightShaftSamples) : 0.0f, 0.8f, settings.LightShaftFocus, historyValid ? 1.0f : 0.0f },
+		{ shafts ? static_cast<float>(settings.LightShaftSamples) : 0.0f, settings.ScatteringAnisotropy, settings.LightShaftFocus, historyValid ? 1.0f : 0.0f },
 		{ static_cast<float>(halfWidth), static_cast<float>(halfHeight), (frame & 1) * 0.5f, ((frame >> 1) & 1) * 0.5f },
 	};
 	underwaterCB->Update(data);

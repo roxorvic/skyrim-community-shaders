@@ -68,12 +68,21 @@ void UnderwaterLights(out float3 sun, out float3 sky)
 	sky = ColorManagement::SceneToLinear(Color::Ambient(max(0.0, SharedData::GetAmbient(float3(0.0, 0.0, 1.0)))));
 }
 
+/// Sunlight across the refracted beam per unit of the sun's light above: Fresnel transmission, and the beam widened from
+/// cos_i to cos_t by refraction.
+float UnderwaterSunEntry(float3 toSun)
+{
+	float cosI = saturate(SharedData::DirLightDirection.z);
+	return (1.0 - PBRWater::FresnelDielectric(cosI, 1.0 / PBRWater::WaterIOR)) * cosI / max(toSun.z, 0.2);
+}
+
 /// The light the water scatters towards the camera over `distance` units (linear, unencoded), in closed form: the light at the camera's depth everywhere, no shafts.
 float3 UnderwaterScatteringClosed(float distance)
 {
 	float3 sun, sky;
 	UnderwaterLights(sun, sky);
-	float3 light = (sun * (saturate(SharedData::DirLightDirection.z) * Color::BRDFScale) + sky) * 0.25 * exp(-Extinction.xyz * Extinction.w);
+	float3 toSun = PBRWater::RefractedSunDirection(SharedData::DirLightDirection.xyz);
+	float3 light = (sun * (UnderwaterSunEntry(toSun) * Color::BRDFScale) * exp(-Extinction.xyz * Extinction.w / toSun.z) + sky * exp(-Extinction.xyz * Extinction.w)) * 0.25;
 	return Body.xyz * light * (1.0 - exp(-Extinction.xyz * distance));
 }
 
@@ -86,7 +95,7 @@ float3 UnderwaterScatteringMarched(float3 viewDirection, float distance, float j
 	// The ray is in the water up to what it shows or to the surface above, whichever comes first.
 	float inWater = viewDirection.z > 1e-4 ? min(distance, level / viewDirection.z) : distance;
 	float3 toSun = PBRWater::RefractedSunDirection(SharedData::DirLightDirection.xyz);
-	float phase = PBRWater::PhaseHG(dot(viewDirection, toSun), Shafts.y);
+	float phase = PBRWater::ScatterPhase(dot(viewDirection, toSun), Shafts.y) * UnderwaterSunEntry(toSun);
 
 	// Exponential steps: t(u) = inWater (e^(K u) - 1) / (e^K - 1), u in 0..1.
 	static const float K = 2.0;
