@@ -42,6 +42,10 @@ static const bool RULE_ABOVE = true;
 static const float NO_WATER = -1.0e8;  // Mirrors WaterCommon.hlsli
 /** A surface this far under the landscape bed is a mesh beneath missing land, not a bed (the map's bed is bilinear at 64 units) */
 static const float DEEP_BELOW = 96.0;
+// A mesh face under the landscape bed is buried in the land: the bed there is the land's (replaces DEEP_BELOW's rejection)
+#ifndef SWE_BED_FLOOR
+#	define SWE_BED_FLOOR 1
+#endif
 
 bool HasWater(float a_level)
 {
@@ -86,8 +90,9 @@ float KeyHeight(uint a_key)
 
 /**
  * @brief One sample's bed. Landscape above the clip: its height. Inside a solid at the clip (the nearest face below faces
- * down, or the nearest above is a mesh facing up): the clip; else the nearest surface below it, unless that lies DEEP_BELOW
- * under the known landscape bed. False where there is no water near or nothing was drawn.
+ * down, or the nearest above is a mesh facing up): the clip; else the nearest surface below it, but a mesh face under the
+ * known landscape bed is buried in the land and gives the land's bed (SWE_BED_FLOOR). False where there is no water near or
+ * nothing was drawn.
  */
 bool ClassifySample(uint a_below, uint a_above, float a_clip, float2 a_world, out float a_height, out uint a_kind)
 {
@@ -102,10 +107,17 @@ bool ClassifySample(uint a_below, uint a_above, float a_clip, float2 a_world, ou
 		a_kind = 1;
 		return true;
 	}
+#if SWE_BED_FLOOR
+	float mapBed;
+	if (a_below != KEY_NONE_BELOW && (a_below & KEY_MESH) && MapBed(a_world, mapBed) && KeyHeight(a_below) < mapBed)
+		a_below = HeightKey(mapBed, KEY_UP);
+	const bool below = a_below != KEY_NONE_BELOW;
+#else
 	bool below = a_below != KEY_NONE_BELOW;
 	float mapBed;
 	if (below && MapBed(a_world, mapBed) && KeyHeight(a_below) < mapBed - DEEP_BELOW)
 		below = false;
+#endif
 	const bool inside = aboveUp || (below && !(a_below & KEY_UP));
 	if (inside) {
 		a_height = a_clip;
