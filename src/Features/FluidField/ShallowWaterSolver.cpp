@@ -230,6 +230,9 @@ namespace FluidFieldSim
 			{ &velocityCS, L"WaterVelocityCS.hlsl" },
 			{ &outputCS, L"WaterOutputCS.hlsl" },
 			{ &foamCS, L"WaterFoamCS.hlsl" },
+			{ &reachSumCS, L"WaterReachSumCS.hlsl" },
+			{ &reachSolveCS, L"WaterReachSolveCS.hlsl" },
+			{ &reachSmoothCS, L"WaterReachSmoothCS.hlsl" },
 		};
 		for (auto& [program, fileName] : shaders) {
 			if (auto shader = compile(fileName))
@@ -251,6 +254,9 @@ namespace FluidFieldSim
 		velocityCS = nullptr;
 		outputCS = nullptr;
 		foamCS = nullptr;
+		reachSumCS = nullptr;
+		reachSolveCS = nullptr;
+		reachSmoothCS = nullptr;
 	}
 
 	void ShallowWaterSolver::ReleaseResources()
@@ -520,6 +526,35 @@ namespace FluidFieldSim
 		ID3D11ShaderResourceView* nullSRVs[2] = {};
 		context->CSSetShaderResources(FOAM_SLOT, 2, nullSRVs);
 		currentFoam ^= 1;
+	}
+
+	void ShallowWaterSolver::Reach(ID3D11DeviceContext* context)
+	{
+		if (!stepped || !reachesUploaded || !reachSumCS || !reachSolveCS || !reachSmoothCS)
+			return;
+		ID3D11Buffer* cbs[] = { gridConstants.get(), waterConstants.get() };
+		context->CSSetConstantBuffers(0, 2, cbs);
+		ID3D11ShaderResourceView* cells = cellMap[currentCellMap].srv.get();
+		context->CSSetShaderResources(0, 1, &cells);
+		ID3D11ShaderResourceView* reachSRVs[] = { planeMap.srv.get(), reachSRV.get() };
+		context->CSSetShaderResources(REACH_SLOT, 2, reachSRVs);
+		ID3D11ShaderResourceView* stations = stationSRV.get();
+		context->CSSetShaderResources(STATION_SLOT, 1, &stations);
+		ID3D11UnorderedAccessView* uavs[] = { reachSumUAV.get(), reachStateUAV.get(), stationLogSlopeUAV.get() };
+		context->CSSetUnorderedAccessViews(MAX_UAVS, 3, uavs, nullptr);  // u3..u5
+
+		const std::uint32_t groups = (resolution + GROUP_SIZE - 1) / GROUP_SIZE;
+		context->CSSetShader(reachSumCS.get(), nullptr, 0);
+		context->Dispatch(groups, groups, 1);
+		constexpr std::uint32_t STATION_GROUPS = ReachDischarge::MAX_STATIONS / 64;  // numthreads(64) in WaterReachSolveCS
+		context->CSSetShader(reachSolveCS.get(), nullptr, 0);
+		context->Dispatch(STATION_GROUPS, 1, 1);
+		context->CSSetShader(reachSmoothCS.get(), nullptr, 0);
+		context->Dispatch(STATION_GROUPS, 1, 1);
+
+		ID3D11UnorderedAccessView* nullUAVs[3] = {};
+		context->CSSetUnorderedAccessViews(MAX_UAVS, 3, nullUAVs, nullptr);
+		EndStep(context);
 	}
 
 	bool ShallowWaterSolver::WriteOutputs(ID3D11DeviceContext* context)

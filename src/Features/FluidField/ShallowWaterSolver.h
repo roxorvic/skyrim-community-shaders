@@ -148,6 +148,14 @@ namespace FluidFieldSim
 			EndStep(context);
 		}
 
+		/**
+		 * @brief The reach passes (WaterReachSumCS, WaterReachSolveCS, WaterReachSmoothCS): each station's conveyance K_s
+		 * on this level's bed under vanilla's level and its energy slope S_f = (Q/K_s)², into ReachState. Run once a frame
+		 * before the first Step; uses the last step's placement, which the cell map was written with. Does nothing before
+		 * the first step or UploadReaches, or if the reach shaders failed to compile.
+		 */
+		void Reach(ID3D11DeviceContext* context);
+
 		/** @brief Writes the surface and flow outputs from the latest state. */
 		bool WriteOutputs(ID3D11DeviceContext* context);
 
@@ -295,6 +303,9 @@ namespace FluidFieldSim
 		winrt::com_ptr<ID3D11ComputeShader> velocityCS;
 		winrt::com_ptr<ID3D11ComputeShader> outputCS;
 		winrt::com_ptr<ID3D11ComputeShader> foamCS;
+		winrt::com_ptr<ID3D11ComputeShader> reachSumCS;  ///< Optional: Reach() is skipped without the three
+		winrt::com_ptr<ID3D11ComputeShader> reachSolveCS;
+		winrt::com_ptr<ID3D11ComputeShader> reachSmoothCS;
 
 		std::int32_t prevGridMin[2]{};
 		float simTime = 0.0f;  ///< Seconds simulated since the last reset
