@@ -141,7 +141,7 @@ namespace PBRWater
 	}
 
 	/**
-	 * GGX specular lobe for a light of finite angular size, Schlick Fresnel (f0 = 0.02) included. `toEye`/`toLight` point away from the
+	 * GGX specular lobe for a light of finite angular size, exact Fresnel included. `toEye`/`toLight` point away from the
 	 * surface.
 	 *
 	 * A light of angular radius theta reflected in a mirror covers a cone of half vectors of radius theta / (2
@@ -163,7 +163,7 @@ namespace PBRWater
 		float D = a2 / (Math::PI * d * d);
 
 		float Vis = BRDF::Vis_SmithJointApprox(roughness, NdotV, NdotL);
-		return D * Vis * FresnelSchlickWater(VdotH) * NdotL;
+		return D * Vis * FresnelAirWater(VdotH) * NdotL;
 	}
 
 	// ------------------------------------------------------------------------

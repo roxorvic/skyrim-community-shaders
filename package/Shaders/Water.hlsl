@@ -2183,7 +2183,7 @@ PS_OUTPUT main(PS_INPUT input)
 	// The water's own light: the HP Water volume term along the view ray, sunlight and skylight entering through the surface.
 	float3 pbrSunIn = PBRWater::RefractedSunDirection(SunDir.xyz);
 	float3 pbrSunEntry = ColorManagement::SceneToLinear(ShadowSampling::GetDirectionalLighting()) * dirShadow *
-	                     (saturate(SunDir.z) * (1.0 - PBRWater::FresnelSchlickWater(SunDir.z)));
+	                     (saturate(SunDir.z) * (1.0 - PBRWater::FresnelAirWater(SunDir.z)));
 	float3 pbrSkyEntry = ColorManagement::SceneToLinear(ShadowSampling::GetAmbientLighting(input.WPosition.xyz));
 	PBRWater::WaterOptics pbrBelowOptics = PBRWater::GetWaterOptics(PBRWater::Extinction(ShallowColor.xyz, FogParam.z * PBRWater::Light1.x), 0.0);
 	float pbrCameraDepth = max(length(input.WPosition.xyz) * viewDirection.z, 0.0);
@@ -2371,7 +2371,7 @@ PS_OUTPUT main(PS_INPUT input)
 	float3 pbrWaveSunShare = lerp(1.0, pbrWaveSunLight, pbrSunShare);
 	float pbrSunCosine = dot(normal, SunDir.xyz);
 	float3 pbrSunEntry = ColorManagement::SceneToLinear(ShadowSampling::GetDirectionalLighting()) * dirShadow * pbrWaveSunLight *
-	                     (saturate(pbrSunCosine) * (1.0 - PBRWater::FresnelSchlickWater(pbrSunCosine)));
+	                     (saturate(pbrSunCosine) * (1.0 - PBRWater::FresnelAirWater(pbrSunCosine)));
 	float3 pbrSkyEntry = ColorManagement::SceneToLinear(ShadowSampling::GetAmbientLighting(input.WPosition.xyz));
 	float3 pbrViewIn = refract(viewDirection, normal, 1.0 / PBRWater::WaterIOR);
 	pbrViewIn = any(pbrViewIn != 0.0) ? normalize(pbrViewIn) : viewDirection;

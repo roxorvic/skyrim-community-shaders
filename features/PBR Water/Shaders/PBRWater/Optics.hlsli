@@ -185,10 +185,11 @@ namespace PBRWater
 		return 0.5 * (rs * rs + rp * rp);
 	}
 
-	/// Schlick Fresnel for water (f0 = 0.02), the HP Water BSDF's entry and exit transmission is one minus this.
-	float FresnelSchlickWater(float cosTheta)
+	/// Fresnel for light entering water from air (exact: Schlick passes 8 % too little at 80 degrees, 19 % at 88); the HP
+	/// Water BSDF's entry and exit transmission is one minus this.
+	float FresnelAirWater(float cosTheta)
 	{
-		return 0.02 + 0.98 * pow(1.0 - saturate(cosTheta), 5.0);
+		return FresnelDielectric(cosTheta, 1.0 / WaterIOR);
 	}
 
 	/// Phase function of the water's scatterers: 5% Rayleigh, 95% Henyey-Greenstein (g = Optics0.x), isotropic = 1.
