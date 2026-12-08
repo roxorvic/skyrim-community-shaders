@@ -1,0 +1,1508 @@
+#include "ReachDischarge.h"
+
+#include "WaterMapBuilder.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <limits>
+#include <numeric>
+#include <unordered_set>
+
+namespace FluidFieldSim
+{
+	namespace
+	{
+		constexpr float METRES_PER_UNIT = 0.01428f;
+		constexpr float SPACING = WaterMapBuilder::MAP_SPACING;
+		constexpr uint32_t CHANNELS = WaterMapBuilder::MAP_CHANNELS;
+		constexpr float NO_WATER_HALF = -0.5e8f;  ///< Half ShallowWaterSolver::NO_WATER: surfaces below it are "no water"
+		constexpr float WET_THRESHOLD = 1.0f;     ///< Mirrors WaterParams::wetThreshold
+		constexpr uint32_t STILL_TEXELS = 10;     ///< Smaller networks are still water (H2: only 1-texel strays)
+		constexpr float LACEY = 4.75f;            ///< Lacey's regime perimeter P = 4.75 √Q (SI); P ≈ W for a wide channel
+		constexpr float SPLIT_GAP = 70.0f;        ///< World units of dry across a section that split it into two channels
+		/// shortcut: from literature/estimate, measured at B14 (part E rev2). Section scatter of ln Q_sec about its link's
+		/// median when the window holds fewer than MIN_POOLED sections (pool/riffle width ±30 % gives ±0.5 in ln Q)
+		constexpr float S_SEC_DEFAULT = 0.4f;
+		/// shortcut: from literature/estimate, measured at B14 (part E rev2). Floor of the pooled scatter, so identical
+		/// sections (a synthetic or uniform channel) do not make a link infinitely stiff
+		constexpr float S_SEC_MIN = 0.05f;
+		constexpr uint32_t MIN_POOLED = 8;
+		constexpr double NO_PRIOR = 1e3;           ///< σ of an unknown set by mass alone (swe-physical-v2 §1)
+		constexpr float MANNING_N = 0.04f;         ///< Mirrors MANNING_N in WaterCommon.hlsli
+		constexpr float FALL_LEVEL_MATCH = 64.0f;  ///< Mirrors FALL_LEVEL_MATCH in WaterCommon.hlsli
+		constexpr int FALL_SNAP = 2;               ///< Texels a fall's end may sit beside its water (H2: landings on a dry texel)
+		/// Window texels the mask is extended by (replicating its edge) before thinning, so the skeleton's end forks fall
+		/// outside the window and links cross its edge cleanly; wider than the widest channel's half-width
+		constexpr int PAD = 32;
+		/// Spurs shorter than this times the junction's distance to the bank are bank notches, not channels
+		constexpr float SPUR = 1.5f;
+		constexpr int MAX_ITERATIONS = 8;
+		constexpr double LOG_TOLERANCE = 1e-4;
+		constexpr uint64_t LANDING_TAG = 0x9E3779B97F4A7C15ull;
+
+		/** @brief Cache key: a plane key and the 256-unit world tile (4 lattice points) of a lattice point. */
+		uint64_t TileKey(uint64_t a_planeKey, int32_t a_lx, int32_t a_ly)
+		{
+			const auto tx = static_cast<uint32_t>(a_lx >> 2);
+			const auto ty = static_cast<uint32_t>(a_ly >> 2);
+			uint64_t h = ((static_cast<uint64_t>(tx) << 32) | ty) * 0x9E3779B97F4A7C15ull;
+			return a_planeKey ^ h ^ (h >> 29);
+		}
+
+		template <class T>
+		T Median(std::vector<T> a_values)
+		{
+			const std::size_t half = a_values.size() / 2;
+			std::nth_element(a_values.begin(), a_values.begin() + half, a_values.end());
+			const T upper = a_values[half];
+			if (a_values.size() % 2)
+				return upper;
+			return (upper + *std::max_element(a_values.begin(), a_values.begin() + half)) / T(2);
+		}
+
+		/** @brief Solves M x = r for a symmetric positive semi-definite M; dependent rows (a closed network) get x = 0. */
+		std::vector<double> SolveSemiDefinite(std::vector<double> a_m, std::vector<double> a_r, std::size_t a_n)
+		{
+			std::vector<std::size_t> pivotColumn;
+			double scale = 0.0;
+			for (std::size_t i = 0; i < a_n; i++)
+				scale = std::max(scale, std::abs(a_m[i * a_n + i]));
+			const double tolerance = 1e-12 * std::max(scale, 1e-300);
+			std::size_t row = 0;
+			for (std::size_t column = 0; column < a_n && row < a_n; column++) {
+				std::size_t pivot = row;
+				for (std::size_t i = row + 1; i < a_n; i++)
+					if (std::abs(a_m[i * a_n + column]) > std::abs(a_m[pivot * a_n + column]))
+						pivot = i;
+				if (std::abs(a_m[pivot * a_n + column]) <= tolerance)
+					continue;
+				for (std::size_t k = 0; k < a_n; k++)
+					std::swap(a_m[pivot * a_n + k], a_m[row * a_n + k]);
+				std::swap(a_r[pivot], a_r[row]);
+				const double inverse = 1.0 / a_m[row * a_n + column];
+				for (std::size_t k = 0; k < a_n; k++)
+					a_m[row * a_n + k] *= inverse;
+				a_r[row] *= inverse;
+				for (std::size_t i = 0; i < a_n; i++) {
+					const double factor = a_m[i * a_n + column];
+					if (i == row || factor == 0.0)
+						continue;
+					for (std::size_t k = 0; k < a_n; k++)
+						a_m[i * a_n + k] -= factor * a_m[row * a_n + k];
+					a_r[i] -= factor * a_r[row];
+				}
+				pivotColumn.push_back(column);
+				row++;
+			}
+			std::vector<double> x(a_n, 0.0);
+			for (std::size_t i = 0; i < pivotColumn.size(); i++)
+				x[pivotColumn[i]] = a_r[i];
+			return x;
+		}
+
+		/** @brief An unknown discharge of the reconciliation: its prior and where it enters (+) and leaves (−) nodes. */
+		struct Column
+		{
+			double qHat = 1.0;
+			double sigma = NO_PRIOR;
+			std::vector<std::pair<int, double>> entries;  ///< (node, coefficient)
+			int link = -1;
+		};
+
+		/**
+		 * @brief Mass reconciliation in log space (swe-physical-v2 §1): Gauss-Newton on the KKT closed form
+		 * Q = Q̂ − D Aᵀ (A D Aᵀ)⁻¹ (A Q̂ − b), b = 0, with D = diag((σ Q)²) re-formed from the current Q.
+		 * @return Iterations used.
+		 */
+		int Reconcile(const std::vector<Column>& a_columns, const std::vector<int>& a_rowOfNode, std::size_t a_rows, std::vector<double>& a_q)
+		{
+			const std::size_t columns = a_columns.size();
+			a_q.resize(columns);
+			for (std::size_t c = 0; c < columns; c++)
+				a_q[c] = a_columns[c].qHat;
+			if (a_rows == 0)
+				return 0;
+			std::vector<double> residual(a_rows, 0.0);
+			for (std::size_t c = 0; c < columns; c++)
+				for (const auto& [node, coefficient] : a_columns[c].entries)
+					if (const int row = a_rowOfNode[node]; row >= 0)
+						residual[row] += coefficient * a_columns[c].qHat;
+			int iteration = 0;
+			while (iteration < MAX_ITERATIONS) {
+				iteration++;
+				std::vector<double> d(columns);
+				for (std::size_t c = 0; c < columns; c++) {
+					const double s = a_columns[c].sigma * std::max(std::abs(a_q[c]), 1e-3);
+					d[c] = s * s;
+				}
+				std::vector<double> m(a_rows * a_rows, 0.0);
+				for (std::size_t c = 0; c < columns; c++)
+					for (const auto& [n1, k1] : a_columns[c].entries)
+						for (const auto& [n2, k2] : a_columns[c].entries)
+							if (a_rowOfNode[n1] >= 0 && a_rowOfNode[n2] >= 0)
+								m[a_rowOfNode[n1] * a_rows + a_rowOfNode[n2]] += k1 * d[c] * k2;
+				const auto lambda = SolveSemiDefinite(std::move(m), residual, a_rows);
+				double change = 0.0;
+				for (std::size_t c = 0; c < columns; c++) {
+					double correction = 0.0;
+					for (const auto& [node, coefficient] : a_columns[c].entries)
+						if (const int row = a_rowOfNode[node]; row >= 0)
+							correction += coefficient * lambda[row];
+					const double q = a_columns[c].qHat - d[c] * correction;
+					change = std::max(change, std::abs(std::log(std::max(std::abs(q), 1e-9) / std::max(std::abs(a_q[c]), 1e-9))));
+					a_q[c] = q;
+				}
+				if (change < LOG_TOLERANCE)
+					break;
+			}
+			return iteration;
+		}
+	}
+
+	float ReachDischarge::SectionDischarge(std::span<const uint8_t> a_wet, float a_step, float* a_widest)
+	{
+		float q = 0.0f, widest = 0.0f;
+		int start = -1, last = -1;
+		const auto close = [&] {
+			if (start < 0)
+				return;
+			const float width = static_cast<float>(last - start + 1) * a_step;
+			const float w = width * METRES_PER_UNIT / LACEY;
+			q += w * w;
+			widest = std::max(widest, width);
+		};
+		for (int i = 0; i < static_cast<int>(a_wet.size()); i++) {
+			if (!a_wet[i])
+				continue;
+			if (start >= 0 && static_cast<float>(i - last - 1) * a_step > SPLIT_GAP) {
+				close();
+				start = -1;
+			}
+			if (start < 0)
+				start = i;
+			last = i;
+		}
+		close();
+		if (a_widest)
+			*a_widest = widest;
+		return q;
+	}
+
+	void ReachDischarge::Clear()
+	{
+		reaches.clear();
+		stations.clear();
+		targets.clear();
+		easeTime.clear();
+		fallDischarge.clear();
+		links.clear();
+		stats = {};
+		stationMap.clear();
+		mapRes = 0;
+		built = false;
+		builtVersion = 0;
+		cache.clear();
+		tileReach.clear();
+	}
+
+	bool ReachDischarge::Update(std::span<const float> a_map, std::span<const uint64_t> a_keys, uint32_t a_res, const int32_t a_origin[2],
+		std::span<const FallEnds> a_falls, uint64_t a_inputVersion, float a_deltaTime)
+	{
+		bool changed = false;
+		if (!built || a_inputVersion != builtVersion) {
+			if (a_res < 4 || (a_res & (a_res - 1)) || a_map.size() < static_cast<std::size_t>(a_res) * a_res * CHANNELS)
+				return false;
+			Rebuild(a_map, a_keys, a_res, a_origin, a_falls);
+			built = true;
+			builtVersion = a_inputVersion;
+			changed = true;
+		}
+		for (std::size_t r = 0; r < reaches.size(); r++) {
+			auto& discharge = reaches[r].discharge;
+			if (reaches[r].kind != 0 || discharge == targets[r])
+				continue;
+			// Kinematic-wave easing (Lighthill & Whitham 1955): a discharge change travels as the river carries it
+			const float blend = easeTime[r] > 0.0f ? 1.0f - std::exp(-std::max(a_deltaTime, 0.0f) / easeTime[r]) : 1.0f;
+			discharge += (targets[r] - discharge) * blend;
+			if (std::abs(targets[r] - discharge) <= 1e-6f * targets[r])
+				discharge = targets[r];
+			changed = changed || blend > 0.0f;
+		}
+		return changed;
+	}
+
+	void ReachDischarge::Index(uint32_t a_res, const int32_t a_origin[2], std::vector<uint16_t>& a_out) const
+	{
+		a_out.assign(static_cast<std::size_t>(a_res) * a_res, 0);
+		if (!built || stationMap.empty())
+			return;
+		const auto n = static_cast<int32_t>(mapRes);
+		for (int32_t j = 0; j < static_cast<int32_t>(a_res); j++) {
+			const int32_t ly = a_origin[1] + j;
+			const int32_t sj = ly - mapOrigin[1];
+			if (sj < 0 || sj >= n)
+				continue;
+			for (int32_t i = 0; i < static_cast<int32_t>(a_res); i++) {
+				const int32_t lx = a_origin[0] + i;
+				const int32_t si = lx - mapOrigin[0];
+				if (si < 0 || si >= n)
+					continue;
+				a_out[static_cast<std::size_t>(static_cast<uint32_t>(ly) & (a_res - 1)) * a_res + (static_cast<uint32_t>(lx) & (a_res - 1))] =
+					stationMap[static_cast<std::size_t>(sj) * n + si];
+			}
+		}
+	}
+
+	void ReachDischarge::Rebuild(std::span<const float> a_map, std::span<const uint64_t> a_keys, uint32_t a_res, const int32_t a_origin[2], std::span<const FallEnds> a_falls)
+	{
+		const int n = static_cast<int>(a_res);
+		const std::size_t texels = static_cast<std::size_t>(n) * n;
+		const int32_t ox = a_origin[0], oy = a_origin[1];
+		const auto index = [n](int i, int j) { return static_cast<std::size_t>(j) * n + i; };
+		const auto inside = [n](int i, int j) { return i >= 0 && j >= 0 && i < n && j < n; };
+		const auto onBorder = [n](int i, int j) { return i == 0 || j == 0 || i == n - 1 || j == n - 1; };
+
+		// Window texels, row-major from the origin
+		std::vector<float> level(texels), bed(texels), flow(texels);
+		std::vector<uint8_t> wet(texels), land(texels);
+		std::vector<uint64_t> key(texels, 0);
+		for (int j = 0; j < n; j++) {
+			for (int i = 0; i < n; i++) {
+				const std::size_t t = static_cast<std::size_t>(static_cast<uint32_t>(oy + j) & (a_res - 1)) * a_res + (static_cast<uint32_t>(ox + i) & (a_res - 1));
+				const std::size_t w = index(i, j);
+				bed[w] = a_map[t * CHANNELS];
+				level[w] = a_map[t * CHANNELS + 1];
+				flow[w] = a_map[t * CHANNELS + 2];
+				land[w] = a_map[t * CHANNELS + 3] > 0.0f;
+				key[w] = t < a_keys.size() ? a_keys[t] : 0;
+				wet[w] = level[w] > NO_WATER_HALF && level[w] - bed[w] > WET_THRESHOLD;
+			}
+		}
+
+		// 1. Networks: wet texels of one plane key, 4-connected
+		struct Network
+		{
+			uint64_t key = 0;
+			uint32_t size = 0;
+			bool river = false;
+			bool still = false;
+			int lakeNode = -1;
+		};
+		std::vector<Network> networks;
+		std::vector<int> net(texels, -1);
+		std::vector<std::size_t> queue;
+		for (std::size_t seed = 0; seed < texels; seed++) {
+			if (!wet[seed] || net[seed] >= 0)
+				continue;
+			const int id = static_cast<int>(networks.size());
+			Network network{ .key = key[seed] };
+			queue.assign(1, seed);
+			net[seed] = id;
+			for (std::size_t head = 0; head < queue.size(); head++) {
+				const std::size_t w = queue[head];
+				network.size++;
+				network.river = network.river || flow[w] > 0.0f;
+				const int i = static_cast<int>(w % n), j = static_cast<int>(w / n);
+				const int di[4] = { 1, -1, 0, 0 }, dj[4] = { 0, 0, 1, -1 };
+				for (int k = 0; k < 4; k++) {
+					if (!inside(i + di[k], j + dj[k]))
+						continue;
+					const std::size_t q = index(i + di[k], j + dj[k]);
+					if (wet[q] && net[q] < 0 && key[q] == network.key) {
+						net[q] = id;
+						queue.push_back(q);
+					}
+				}
+			}
+			network.still = network.size < STILL_TEXELS;
+			networks.push_back(network);
+		}
+		const auto isRiver = [&](int a_net) { return a_net >= 0 && networks[a_net].river && !networks[a_net].still; };
+
+		// 2. Links. The mask closes one-texel dry gaps (64 units < SPLIT_GAP), so a rock inside a channel makes no island
+		std::vector<int> label(texels, -1);
+		for (std::size_t w = 0; w < texels; w++)
+			if (isRiver(net[w]))
+				label[w] = net[w];
+		{
+			auto closed = label;
+			for (int j = 1; j < n - 1; j++)
+				for (int i = 1; i < n - 1; i++) {
+					const std::size_t w = index(i, j);
+					if (wet[w])
+						continue;
+					if (label[w - 1] >= 0 && label[w - 1] == label[w + 1])
+						closed[w] = label[w - 1];
+					else if (label[w - n] >= 0 && label[w - n] == label[w + n])
+						closed[w] = label[w - n];
+				}
+			label.swap(closed);
+		}
+
+		const int m = n + 2 * PAD;
+		const std::size_t padded = static_cast<std::size_t>(m) * m;
+		std::vector<int> padLabel(padded);
+		for (int y = 0; y < m; y++)
+			for (int x = 0; x < m; x++)
+				padLabel[static_cast<std::size_t>(y) * m + x] = label[index(std::clamp(x - PAD, 0, n - 1), std::clamp(y - PAD, 0, n - 1))];
+
+		// Distance to the bank (chamfer 1, √2), in texels: a channel w texels wide reads about (w + 1) / 2 at its centre
+		std::vector<float> bank(padded);
+		{
+			constexpr float FAR_AWAY = 1e9f;
+			for (int y = 0; y < m; y++)
+				for (int x = 0; x < m; x++) {
+					const std::size_t p = static_cast<std::size_t>(y) * m + x;
+					const int own = padLabel[p];
+					if (own < 0) {
+						bank[p] = 0.0f;
+						continue;
+					}
+					bool edge = false;
+					const int dx[4] = { 1, -1, 0, 0 }, dy[4] = { 0, 0, 1, -1 };
+					for (int k = 0; k < 4; k++) {
+						const int qx = x + dx[k], qy = y + dy[k];
+						edge = edge || (qx >= 0 && qy >= 0 && qx < m && qy < m && padLabel[static_cast<std::size_t>(qy) * m + qx] != own);
+					}
+					bank[p] = edge ? 1.0f : FAR_AWAY;
+				}
+			const auto relax = [&](int x, int y, int qx, int qy, float step) {
+				if (qx < 0 || qy < 0 || qx >= m || qy >= m)
+					return;
+				float& d = bank[static_cast<std::size_t>(y) * m + x];
+				d = std::min(d, bank[static_cast<std::size_t>(qy) * m + qx] + step);
+			};
+			constexpr float DIAGONAL = 1.41421356f;
+			for (int y = 0; y < m; y++)
+				for (int x = 0; x < m; x++) {
+					relax(x, y, x - 1, y, 1.0f);
+					relax(x, y, x - 1, y - 1, DIAGONAL);
+					relax(x, y, x, y - 1, 1.0f);
+					relax(x, y, x + 1, y - 1, DIAGONAL);
+				}
+			for (int y = m - 1; y >= 0; y--)
+				for (int x = m - 1; x >= 0; x--) {
+					relax(x, y, x + 1, y, 1.0f);
+					relax(x, y, x + 1, y + 1, DIAGONAL);
+					relax(x, y, x, y + 1, 1.0f);
+					relax(x, y, x - 1, y + 1, DIAGONAL);
+				}
+		}
+
+		// Zhang-Suen thinning (Zhang & Suen 1984, CACM 27), then simple-point removal (Yokoi connectivity number) so the
+		// skeleton is 8-connected and one texel thin: every path texel then has exactly two neighbours
+		std::vector<uint8_t> thin(padded);
+		for (std::size_t p = 0; p < padded; p++)
+			thin[p] = padLabel[p] >= 0;
+		const auto ring = [&](int x, int y, int (&v)[8]) {
+			// N, NE, E, SE, S, SW, W, NW
+			const int dx[8] = { 0, 1, 1, 1, 0, -1, -1, -1 }, dy[8] = { 1, 1, 0, -1, -1, -1, 0, 1 };
+			const int own = padLabel[static_cast<std::size_t>(y) * m + x];
+			for (int k = 0; k < 8; k++) {
+				const int qx = x + dx[k], qy = y + dy[k];
+				const std::size_t q = static_cast<std::size_t>(qy) * m + qx;
+				v[k] = qx >= 0 && qy >= 0 && qx < m && qy < m && thin[q] && padLabel[q] == own;
+			}
+		};
+		for (bool changed = true; changed;) {
+			changed = false;
+			for (int pass = 0; pass < 2; pass++) {
+				std::vector<std::size_t> remove;
+				for (int y = 0; y < m; y++)
+					for (int x = 0; x < m; x++) {
+						const std::size_t p = static_cast<std::size_t>(y) * m + x;
+						if (!thin[p])
+							continue;
+						int v[8];
+						ring(x, y, v);
+						const int b = std::accumulate(v, v + 8, 0);
+						int a = 0;
+						for (int k = 0; k < 8; k++)
+							a += !v[k] && v[(k + 1) % 8];
+						const int north = v[0], east = v[2], south = v[4], west = v[6];
+						const bool sides = pass == 0 ? (north * east * south == 0 && east * south * west == 0) : (north * east * west == 0 && north * south * west == 0);
+						if (b >= 2 && b <= 6 && a == 1 && sides)
+							remove.push_back(p);
+					}
+				for (const auto p : remove)
+					thin[p] = 0;
+				changed = changed || !remove.empty();
+			}
+		}
+		for (bool changed = true; changed;) {
+			changed = false;
+			for (int y = 0; y < m; y++)
+				for (int x = 0; x < m; x++) {
+					const std::size_t p = static_cast<std::size_t>(y) * m + x;
+					if (!thin[p])
+						continue;
+					int v[8];
+					ring(x, y, v);
+					if (std::accumulate(v, v + 8, 0) < 2)
+						continue;
+					// Yokoi's 8-connectivity number over x1..x8 = E, NE, N, NW, W, SW, S, SE
+					const int xs[9] = { v[2], v[1], v[0], v[7], v[6], v[5], v[4], v[3], v[2] };
+					int connectivity = 0;
+					for (int k = 0; k < 8; k += 2)
+						connectivity += (1 - xs[k]) - (1 - xs[k]) * (1 - xs[k + 1]) * (1 - xs[(k + 2) % 8]);
+					if (connectivity == 1) {
+						thin[p] = 0;
+						changed = true;
+					}
+				}
+		}
+
+		std::vector<uint8_t> skeleton(texels);
+		for (int j = 0; j < n; j++)
+			for (int i = 0; i < n; i++)
+				skeleton[index(i, j)] = thin[static_cast<std::size_t>(j + PAD) * m + i + PAD];
+		const auto bankAt = [&](std::size_t w) { return bank[static_cast<std::size_t>(w / n + PAD) * m + w % n + PAD]; };
+		const auto neighbours = [&](std::size_t w, std::size_t (&out)[8]) {
+			const int i = static_cast<int>(w % n), j = static_cast<int>(w / n);
+			int count = 0;
+			for (int dj = -1; dj <= 1; dj++)
+				for (int di = -1; di <= 1; di++) {
+					if ((di || dj) && inside(i + di, j + dj)) {
+						const std::size_t q = index(i + di, j + dj);
+						if (skeleton[q] && label[q] == label[w])
+							out[count++] = q;
+					}
+				}
+			return count;
+		};
+
+		// Prune spurs: bank notches give short branches off the centre line
+		for (int pass = 0; pass < 8; pass++) {
+			bool pruned = false;
+			for (std::size_t w = 0; w < texels; w++) {
+				std::size_t around[8];
+				if (!skeleton[w] || neighbours(w, around) != 1 || onBorder(static_cast<int>(w % n), static_cast<int>(w / n)))
+					continue;
+				std::vector<std::size_t> spur{ w };
+				std::size_t previous = w, current = around[0];
+				int count = 0;
+				while ((count = neighbours(current, around)) == 2 && !onBorder(static_cast<int>(current % n), static_cast<int>(current / n))) {
+					spur.push_back(current);
+					const std::size_t next = around[0] == previous ? around[1] : around[0];
+					previous = current;
+					current = next;
+				}
+				if (count >= 3 && static_cast<float>(spur.size()) < SPUR * bankAt(current)) {
+					for (const auto s : spur)
+						skeleton[s] = 0;
+					pruned = true;
+				}
+			}
+			if (!pruned)
+				break;
+		}
+
+		// Nodes: ends and junction texels, adjacent ones merged
+		std::vector<int> nodeOf(texels, -1);
+		std::vector<std::vector<std::size_t>> clusters;
+		const auto isNodeTexel = [&](std::size_t w) {
+			std::size_t around[8];
+			return skeleton[w] && (neighbours(w, around) != 2 || onBorder(static_cast<int>(w % n), static_cast<int>(w / n)));
+		};
+		const auto makeCluster = [&](std::size_t seed) {
+			const int id = static_cast<int>(clusters.size());
+			clusters.emplace_back(1, seed);
+			nodeOf[seed] = id;
+			for (std::size_t head = 0; head < clusters[id].size(); head++) {
+				std::size_t around[8];
+				const int count = neighbours(clusters[id][head], around);
+				for (int k = 0; k < count; k++)
+					if (nodeOf[around[k]] < 0 && isNodeTexel(around[k])) {
+						nodeOf[around[k]] = id;
+						clusters[id].push_back(around[k]);
+					}
+			}
+		};
+		for (std::size_t w = 0; w < texels; w++)
+			if (nodeOf[w] < 0 && isNodeTexel(w))
+				makeCluster(w);
+
+		struct Link
+		{
+			int network = -1;
+			std::vector<std::size_t> path;
+			std::vector<float> arc;  ///< Texels along the path
+			int node[2]{};
+			bool forward = true;  ///< Flow runs from path front to back
+			std::vector<float> stationArc;
+			std::vector<uint32_t> stationTexels;
+			std::vector<std::vector<float>> stationBeds;
+			std::vector<float> sectionQ;
+			double qHat = 0.0, sigma = NO_PRIOR;
+			double qOwn = 0.0, sigmaOwn = NO_PRIOR;  ///< From this window's sections alone
+			uint32_t texelCount = 0;
+			double depthSum = 0.0, conveyanceSum = 0.0;
+			float bedSlope = 0.0f;
+			uint64_t key = 0;
+		};
+		std::vector<Link> linkList;
+		std::vector<uint8_t> used(texels);
+		const auto trace = [&](std::size_t a_start, std::size_t a_first) {
+			Link link;
+			link.path = { a_start };
+			std::size_t previous = a_start, current = a_first;
+			while (nodeOf[current] < 0) {
+				used[current] = 1;
+				link.path.push_back(current);
+				std::size_t around[8];
+				const int count = neighbours(current, around);
+				std::size_t next = current;
+				for (int k = 0; k < count; k++)
+					if (around[k] != previous && !used[around[k]]) {
+						next = around[k];
+						break;
+					}
+				if (next == current)
+					break;
+				previous = current;
+				current = next;
+			}
+			if (nodeOf[current] < 0)
+				return;  // an unterminated walk (cannot happen on a cleaned skeleton)
+			link.path.push_back(current);
+			// A texel hugging its own cluster is part of that junction, not a link
+			if (link.path.size() == 3 && nodeOf[current] == nodeOf[a_start])
+				return;
+			link.node[0] = nodeOf[a_start];
+			link.node[1] = nodeOf[current];
+			link.network = label[a_start];
+			linkList.push_back(std::move(link));
+		};
+		for (std::size_t c = 0; c < clusters.size(); c++)
+			for (std::size_t k = 0; k < clusters[c].size(); k++) {
+				std::size_t around[8];
+				const int count = neighbours(clusters[c][k], around);
+				for (int a = 0; a < count; a++)
+					if (nodeOf[around[a]] < 0 && !used[around[a]])
+						trace(clusters[c][k], around[a]);
+			}
+		// Rings without a junction (an island's shore inside one plane): any texel becomes their node
+		for (std::size_t w = 0; w < texels; w++) {
+			if (!skeleton[w] || nodeOf[w] >= 0 || used[w])
+				continue;
+			makeCluster(w);
+			std::size_t around[8];
+			if (neighbours(w, around) > 0)
+				trace(w, around[0]);
+		}
+		// A network whose skeleton is one cluster: one link through it
+		{
+			std::vector<uint8_t> linked(clusters.size());
+			for (const auto& link : linkList)
+				linked[link.node[0]] = linked[link.node[1]] = 1;
+			for (std::size_t c = 0; c < clusters.size(); c++) {
+				if (linked[c])
+					continue;
+				Link link;
+				link.path = { clusters[c].front() };
+				link.node[0] = link.node[1] = static_cast<int>(c);
+				link.network = label[clusters[c].front()];
+				linkList.push_back(std::move(link));
+			}
+		}
+		for (auto& link : linkList) {
+			link.arc.assign(1, 0.0f);
+			for (std::size_t k = 1; k < link.path.size(); k++) {
+				const bool diagonal = link.path[k] % n != link.path[k - 1] % n && link.path[k] / n != link.path[k - 1] / n;
+				link.arc.push_back(link.arc.back() + (diagonal ? 1.41421356f : 1.0f));
+			}
+			link.key = networks[link.network].key;
+		}
+
+		// Each wet texel to its nearest link: multi-source BFS from the skeleton inside the network, so it never crosses a bank
+		std::vector<int> sourceLink(texels, -1);
+		std::vector<float> sourceArc(texels, 0.0f);
+		queue.clear();
+		for (std::size_t l = 0; l < linkList.size(); l++)
+			for (std::size_t k = 0; k < linkList[l].path.size(); k++) {
+				const std::size_t w = linkList[l].path[k];
+				if (sourceLink[w] < 0) {
+					sourceLink[w] = static_cast<int>(l);
+					sourceArc[w] = linkList[l].arc[k];
+					queue.push_back(w);
+				}
+			}
+		for (std::size_t head = 0; head < queue.size(); head++) {
+			const std::size_t w = queue[head];
+			const int i = static_cast<int>(w % n), j = static_cast<int>(w / n);
+			const int di[4] = { 1, -1, 0, 0 }, dj[4] = { 0, 0, 1, -1 };
+			for (int k = 0; k < 4; k++) {
+				if (!inside(i + di[k], j + dj[k]))
+					continue;
+				const std::size_t q = index(i + di[k], j + dj[k]);
+				if (label[q] == label[w] && sourceLink[q] < 0) {
+					sourceLink[q] = sourceLink[w];
+					sourceArc[q] = sourceArc[w];
+					queue.push_back(q);
+				}
+			}
+		}
+
+		// 3. Sections every width along each link, perpendicular to the skeleton
+		const auto position = [](const Link& a_link, float a_arc, int a_n, float& a_x, float& a_y) {
+			const auto& arc = a_link.arc;
+			const std::size_t k = std::min<std::size_t>(std::upper_bound(arc.begin(), arc.end(), a_arc) - arc.begin(), arc.size() - 1);
+			const std::size_t k0 = k > 0 ? k - 1 : 0;
+			const float span = arc[k] - arc[k0];
+			const float t = span > 0.0f ? std::clamp((a_arc - arc[k0]) / span, 0.0f, 1.0f) : 0.0f;
+			a_x = static_cast<float>(a_link.path[k0] % a_n) * (1.0f - t) + static_cast<float>(a_link.path[k] % a_n) * t;
+			a_y = static_cast<float>(a_link.path[k0] / a_n) * (1.0f - t) + static_cast<float>(a_link.path[k] / a_n) * t;
+		};
+		std::vector<int> junctionDegree(clusters.size());
+		for (const auto& link : linkList) {
+			junctionDegree[link.node[0]]++;
+			junctionDegree[link.node[1]]++;
+		}
+		std::vector<double> residuals;
+		for (std::size_t l = 0; l < linkList.size(); l++) {
+			auto& link = linkList[l];
+			const float length = link.arc.back();
+			// A section inside a confluence reads the joined width: none within the junction's distance to the bank
+			const float clearStart = junctionDegree[link.node[0]] >= 3 ? bankAt(link.path.front()) : 0.0f;
+			const float clearEnd = junctionDegree[link.node[1]] >= 3 ? length - bankAt(link.path.back()) : length;
+			// Returns the section's Lacey discharge (0: cut by the window) and its width in texels
+			const auto section = [&](float a_arc, float& a_width) {
+				float cx, cy, x0, y0, x1, y1;
+				position(link, a_arc, n, cx, cy);
+				const std::size_t nearest = link.path[std::min<std::size_t>(std::lower_bound(link.arc.begin(), link.arc.end(), a_arc) - link.arc.begin(), link.path.size() - 1)];
+				const float halfWidth = bankAt(nearest);
+				const float reach = std::max(2.0f, halfWidth);
+				position(link, std::max(a_arc - reach, 0.0f), n, x0, y0);
+				position(link, std::min(a_arc + reach, length), n, x1, y1);
+				float tx = x1 - x0, ty = y1 - y0;
+				const float norm = std::hypot(tx, ty);
+				if (norm > 0.0f) {
+					tx /= norm;
+					ty /= norm;
+				} else {
+					tx = 1.0f;
+					ty = 0.0f;
+				}
+				const int extent = static_cast<int>(std::ceil(2.0f * halfWidth + 3.0f));
+				std::vector<uint8_t> samples(2 * extent + 1);
+				std::vector<uint8_t> cut(2 * extent + 1);
+				for (int s = -extent; s <= extent; s++) {
+					const int i = static_cast<int>(std::lround(cx - ty * s)), j = static_cast<int>(std::lround(cy + tx * s));
+					if (!inside(i, j)) {
+						cut[s + extent] = 1;
+						continue;
+					}
+					const std::size_t w = index(i, j);
+					samples[s + extent] = wet[w] && sourceLink[w] == static_cast<int>(l);
+				}
+				float widest = 0.0f;
+				const float q = SectionDischarge(samples, SPACING, &widest);
+				a_width = widest > 0.0f ? widest / SPACING : std::max(2.0f * halfWidth - 1.0f, 1.0f);
+				const auto first = std::find(samples.begin(), samples.end(), 1);
+				const auto last = std::find(samples.rbegin(), samples.rend(), 1);
+				if (first == samples.end())
+					return 0.0f;
+				const auto lo = std::max<std::ptrdiff_t>(first - samples.begin() - 1, 0);
+				const auto hi = std::min<std::ptrdiff_t>(samples.rend() - last, static_cast<std::ptrdiff_t>(samples.size()) - 1);
+				for (auto s = lo; s <= hi; s++)
+					if (cut[s])
+						return 0.0f;
+				return q;
+			};
+			float width = 0.0f;
+			section(0.0f, width);
+			if (length >= width) {
+				for (float a = 0.5f * width; a <= length;) {
+					const float q = section(a, width);
+					link.stationArc.push_back(a);
+					if (q > 0.0f && a >= clearStart && a <= clearEnd)
+						link.sectionQ.push_back(q);
+					a += std::max(width, 1.0f);
+				}
+			}
+			if (link.stationArc.empty())
+				link.stationArc.push_back(0.5f * length);
+			link.stationTexels.assign(link.stationArc.size(), 0);
+			link.stationBeds.resize(link.stationArc.size());
+			if (!link.sectionQ.empty()) {
+				std::vector<double> logs;
+				for (const float q : link.sectionQ)
+					logs.push_back(std::log(q));
+				const double median = Median(logs);
+				link.qHat = link.qOwn = std::exp(median);
+				for (const double v : logs)
+					residuals.push_back(v - median);
+			}
+		}
+
+		// Station of every wet texel, and the link's area, depth and bed per station
+		std::vector<int> stationOf(texels, -1);
+		for (std::size_t w = 0; w < texels; w++) {
+			if (!wet[w] || sourceLink[w] < 0)
+				continue;
+			auto& link = linkList[sourceLink[w]];
+			const auto& arcs = link.stationArc;
+			std::size_t s = std::lower_bound(arcs.begin(), arcs.end(), sourceArc[w]) - arcs.begin();
+			if (s == arcs.size() || (s > 0 && sourceArc[w] - arcs[s - 1] < arcs[s] - sourceArc[w]))
+				s = s > 0 ? s - 1 : 0;
+			stationOf[w] = static_cast<int>(s);
+			link.stationTexels[s]++;
+			link.stationBeds[s].push_back(bed[w]);
+			link.texelCount++;
+			const double depth = (level[w] - bed[w]) * METRES_PER_UNIT;
+			link.depthSum += depth;
+			link.conveyanceSum += std::pow(depth, 5.0 / 3.0);
+		}
+
+		stats = {};
+		stats.pooledSections = static_cast<uint32_t>(residuals.size());
+		double sSec = S_SEC_DEFAULT;
+		if (residuals.size() >= MIN_POOLED) {
+			const double centre = Median(residuals);
+			for (auto& r : residuals)
+				r = std::abs(r - centre);
+			sSec = 1.4826 * Median(residuals);
+		}
+		sSec = std::max(sSec, static_cast<double>(S_SEC_MIN));
+		stats.sSec = static_cast<float>(sSec);
+
+		// Direction from the thalweg (the vanilla planes are flat): lower-quartile bed per station against the arc
+		for (auto& link : linkList) {
+			link.sigmaOwn = link.sectionQ.empty() ? NO_PRIOR : sSec / std::sqrt(static_cast<double>(link.sectionQ.size()));
+			double sx = 0, sy = 0, sxx = 0, sxy = 0, count = 0;
+			const auto add = [&](double x, double y) {
+				sx += x;
+				sy += y;
+				sxx += x * x;
+				sxy += x * y;
+				count += 1;
+			};
+			for (std::size_t s = 0; s < link.stationArc.size(); s++) {
+				auto beds = link.stationBeds[s];
+				if (beds.empty())
+					continue;
+				const std::size_t quartile = beds.size() / 4;
+				std::nth_element(beds.begin(), beds.begin() + quartile, beds.end());
+				add(link.stationArc[s], beds[quartile]);
+			}
+			if (count < 2) {
+				sx = sy = sxx = sxy = count = 0;
+				for (std::size_t w = 0; w < texels; w++)
+					if (wet[w] && sourceLink[w] >= 0 && &linkList[sourceLink[w]] == &link)
+						add(sourceArc[w], bed[w]);
+			}
+			const double denominator = count * sxx - sx * sx;
+			const double rise = count >= 2 && denominator > 1e-9 ? (count * sxy - sx * sy) / denominator : 0.0;
+			link.bedSlope = static_cast<float>(-rise / SPACING);
+			link.forward = link.bedSlope >= 0.0f;
+		}
+
+		// 4. Graph: skeleton clusters, then one node per lake
+		const int clusterCount = static_cast<int>(clusters.size());
+		int nodeCount = clusterCount;
+		for (std::size_t k = 0; k < networks.size(); k++)
+			if (!networks[k].river && !networks[k].still)
+				networks[k].lakeNode = nodeCount++;
+		std::vector<uint8_t> open(nodeCount), attached(nodeCount);
+		std::vector<int> degree(nodeCount);
+		for (int c = 0; c < clusterCount; c++)
+			for (const auto w : clusters[c]) {
+				const int i = static_cast<int>(w % n), j = static_cast<int>(w / n);
+				for (int dj = -2; dj <= 2 && !open[c]; dj++)
+					for (int di = -2; di <= 2; di++)
+						if (!inside(i + di, j + dj) || !land[index(i + di, j + dj)])
+							open[c] = 1;  // the window's or the landscape data's edge: flow passes unseen
+			}
+		for (const auto& link : linkList) {
+			degree[link.node[0]]++;
+			degree[link.node[1]]++;
+		}
+		const auto nearestEnd = [&](int a_link, std::size_t a_texel) {
+			const auto& link = linkList[a_link];
+			const auto distance = [&](std::size_t a, std::size_t b) {
+				const double dx = static_cast<double>(a % n) - static_cast<double>(b % n), dy = static_cast<double>(a / n) - static_cast<double>(b / n);
+				return dx * dx + dy * dy;
+			};
+			return distance(link.path.front(), a_texel) <= distance(link.path.back(), a_texel) ? link.node[0] : link.node[1];
+		};
+		const auto nodeAt = [&](std::size_t a_texel) {
+			const int k = net[a_texel];
+			if (k < 0 || networks[k].still)
+				return -1;
+			if (!networks[k].river)
+				return networks[k].lakeNode;
+			return sourceLink[a_texel] >= 0 ? nearestEnd(sourceLink[a_texel], a_texel) : -1;
+		};
+
+		// Cache read: a link partly out of view keeps the better estimate from when it was whole (median over its tiles)
+		for (auto& link : linkList) {
+			link.qHat = link.sectionQ.empty() ? 1.0 : link.qHat;
+			link.sigma = link.sigmaOwn;
+			std::vector<std::pair<double, double>> hits;
+			for (const auto w : link.path)
+				if (const auto it = cache.find(TileKey(link.key, ox + static_cast<int32_t>(w % n), oy + static_cast<int32_t>(w / n))); it != cache.end())
+					hits.emplace_back(std::log(it->second.q), it->second.sigma);
+			if (hits.empty())
+				continue;
+			std::sort(hits.begin(), hits.end());
+			// The better estimate wins outright: merging would count the sections both views share twice
+			const auto [cachedLog, cachedSigma] = hits[hits.size() / 2];
+			if (cachedSigma < link.sigma) {
+				link.qHat = std::exp(cachedLog);
+				link.sigma = cachedSigma;
+			}
+		}
+
+		std::vector<Column> columns;
+		for (std::size_t l = 0; l < linkList.size(); l++) {
+			const auto& link = linkList[l];
+			Column column{ .qHat = link.qHat, .sigma = link.sigma, .link = static_cast<int>(l) };
+			column.entries = { { link.node[link.forward ? 0 : 1], -1.0 }, { link.node[link.forward ? 1 : 0], 1.0 } };
+			columns.push_back(std::move(column));
+		}
+
+		// Falls: one unknown per group of falls whose brinks sit on one link, no prior, split by width-rule shares
+		struct FallPlace
+		{
+			int group = -1;  ///< Column index
+			double share = 0.0;
+			int brinkLink = -1;
+			int32_t landing[2]{};
+		};
+		std::vector<FallPlace> fallPlaces(a_falls.size());
+		{
+			const auto findWater = [&](const float (&a_pos)[2], float a_level) -> std::ptrdiff_t {
+				const int ci = static_cast<int>(std::lround(a_pos[0] / SPACING)) - ox, cj = static_cast<int>(std::lround(a_pos[1] / SPACING)) - oy;
+				std::ptrdiff_t best = -1;
+				int bestDistance = std::numeric_limits<int>::max();
+				for (int dj = -FALL_SNAP; dj <= FALL_SNAP; dj++)
+					for (int di = -FALL_SNAP; di <= FALL_SNAP; di++) {
+						if (!inside(ci + di, cj + dj))
+							continue;
+						const std::size_t w = index(ci + di, cj + dj);
+						if (wet[w] && nodeAt(w) >= 0 && std::abs(level[w] - a_level) <= FALL_LEVEL_MATCH && di * di + dj * dj < bestDistance) {
+							bestDistance = di * di + dj * dj;
+							best = static_cast<std::ptrdiff_t>(w);
+						}
+					}
+				return best;
+			};
+			std::unordered_map<int, int> groupOfBrink;
+			std::unordered_map<int, double> shareSum;
+			for (std::size_t f = 0; f < a_falls.size(); f++) {
+				const auto& fall = a_falls[f];
+				const std::ptrdiff_t brink = fall.hasBrink ? findWater(fall.brink, fall.brinkLevel) : -1;
+				const std::ptrdiff_t landing = fall.hasLanding ? findWater(fall.landing, fall.landingLevel) : -1;
+				auto& place = fallPlaces[f];
+				if (landing >= 0) {
+					place.landing[0] = ox + static_cast<int32_t>(landing % n);
+					place.landing[1] = oy + static_cast<int32_t>(landing / n);
+				}
+				if (brink >= 0) {
+					const int brinkNode = nodeAt(brink);
+					const int groupKey = sourceLink[brink] >= 0 && networks[net[brink]].river ? sourceLink[brink] : static_cast<int>(linkList.size()) + brinkNode;
+					auto [it, fresh] = groupOfBrink.try_emplace(groupKey, static_cast<int>(columns.size()));
+					if (fresh)
+						columns.push_back({});
+					place.group = it->second;
+					place.brinkLink = networks[net[brink]].river ? sourceLink[brink] : -1;
+					place.share = static_cast<double>(fall.halfWidth) * fall.halfWidth;  // ∝ the width rule's Q̂ at 2·HalfWidth
+					shareSum[place.group] += place.share;
+					columns[place.group].entries.emplace_back(brinkNode, -place.share);
+					attached[brinkNode] = 1;
+					if (landing >= 0) {
+						columns[place.group].entries.emplace_back(nodeAt(landing), place.share);
+						attached[nodeAt(landing)] = 1;
+					}
+				} else if (landing >= 0) {
+					// A lone landing: mass sets it from the link below, with the cached value as its prior if one exists
+					Column column;
+					column.entries = { { nodeAt(landing), 1.0 } };
+					if (const auto it = cache.find(LANDING_TAG ^ TileKey(0, place.landing[0], place.landing[1])); it != cache.end()) {
+						column.qHat = it->second.q;
+						column.sigma = it->second.sigma;
+					}
+					attached[nodeAt(landing)] = 1;
+					place.group = static_cast<int>(columns.size());
+					place.share = 1.0;
+					columns.push_back(std::move(column));
+				}
+			}
+			for (auto& place : fallPlaces)
+				if (place.group >= 0 && shareSum.count(place.group))
+					place.share /= shareSum[place.group];
+			for (const auto& [group, total] : shareSum)
+				for (auto& entry : columns[group].entries)
+					entry.second /= total;
+		}
+
+		// Inter-plane contacts: wet-to-wet adjacency of two networks, an unknown from the upper's node to the lower's
+		{
+			std::unordered_set<uint64_t> seen;
+			for (int j = 0; j < n; j++)
+				for (int i = 0; i < n; i++) {
+					const std::size_t w = index(i, j);
+					for (int k = 0; k < 2; k++) {
+						if (!inside(i + 1 - k, j + k))
+							continue;
+						const std::size_t q = index(i + 1 - k, j + k);
+						if (net[w] < 0 || net[q] < 0 || net[w] == net[q] || nodeAt(w) < 0 || nodeAt(q) < 0)
+							continue;
+						const auto pair = (static_cast<uint64_t>(std::min(net[w], net[q])) << 32) | static_cast<uint32_t>(std::max(net[w], net[q]));
+						if (!seen.insert(pair).second)
+							continue;
+						const std::size_t upper = level[w] >= level[q] ? w : q, lower = upper == w ? q : w;
+						Column column;
+						column.entries = { { nodeAt(upper), -1.0 }, { nodeAt(lower), 1.0 } };
+						attached[nodeAt(upper)] = attached[nodeAt(lower)] = 1;
+						columns.push_back(std::move(column));
+					}
+				}
+		}
+
+		// 5. Reconcile: a row per node that conserves mass (not open, not a lake, a junction or with something attached)
+		std::vector<int> rowOfNode(nodeCount, -1);
+		std::size_t rows = 0;
+		for (int node = 0; node < clusterCount; node++)
+			if (!open[node] && (degree[node] >= 2 || attached[node]))
+				rowOfNode[node] = static_cast<int>(rows++);
+		std::vector<double> q;
+		for (int round = 0; round < 3; round++) {
+			stats.iterations = static_cast<uint32_t>(Reconcile(columns, rowOfNode, rows, q));
+			bool flipped = false;
+			for (auto& column : columns)
+				if (column.link >= 0 && q[&column - columns.data()] < 0.0) {
+					// A still pool link's direction comes from the reconciliation
+					auto& link = linkList[column.link];
+					link.forward = !link.forward;
+					for (auto& entry : column.entries)
+						entry.second = -entry.second;
+					stats.flips++;
+					flipped = true;
+				}
+			if (!flipped)
+				break;
+		}
+		{
+			double worst = 0.0, largest = 1e-12;
+			std::vector<double> balance(rows, 0.0);
+			for (std::size_t c = 0; c < columns.size(); c++) {
+				largest = std::max(largest, std::abs(q[c]));
+				for (const auto& [node, coefficient] : columns[c].entries)
+					if (rowOfNode[node] >= 0)
+						balance[rowOfNode[node]] += coefficient * q[c];
+			}
+			for (const double b : balance)
+				worst = std::max(worst, std::abs(b));
+			stats.massResidual = worst / largest;
+		}
+
+		// A link far under its estimate is a direction error: that network falls back to topological propagation
+		// (sources take Q̂, downstream links the sum of what flows in, split by Q̂ at a fork)
+		for (std::size_t k = 0; k < networks.size(); k++) {
+			bool suspect = false;
+			for (std::size_t l = 0; l < linkList.size(); l++)
+				suspect = suspect || (linkList[l].network == static_cast<int>(k) && !linkList[l].sectionQ.empty() && q[l] < 0.1 * linkList[l].qHat);
+			if (!suspect)
+				continue;
+			stats.fallbacks++;
+			std::vector<int> pending(nodeCount, 0);
+			std::vector<double> inflow(nodeCount, 0.0), outShare(nodeCount, 0.0);
+			std::vector<std::size_t> members;
+			for (std::size_t l = 0; l < linkList.size(); l++)
+				if (linkList[l].network == static_cast<int>(k)) {
+					members.push_back(l);
+					const auto& link = linkList[l];
+					pending[link.node[link.forward ? 1 : 0]]++;
+					outShare[link.node[link.forward ? 0 : 1]] += link.qHat;
+				}
+			std::vector<uint8_t> done(linkList.size());
+			for (bool progress = true; progress;) {
+				progress = false;
+				for (const auto l : members) {
+					const auto& link = linkList[l];
+					const int from = link.node[link.forward ? 0 : 1], to = link.node[link.forward ? 1 : 0];
+					if (done[l] || pending[from] > 0)
+						continue;
+					q[l] = inflow[from] > 0.0 ? inflow[from] * link.qHat / outShare[from] : link.qHat;
+					inflow[to] += q[l];
+					pending[to]--;
+					done[l] = 1;
+					progress = true;
+				}
+			}
+			for (const auto l : members)
+				if (!done[l])
+					q[l] = linkList[l].qHat;  // inside a loop the propagation cannot order
+		}
+
+		// Discharge of each fall, and the cache: a tile keeps the smallest-σ estimate seen. Links store their own sections'
+		// estimate, not the reconciled Q, so a cached value read back is not reconciled a second time
+		fallDischarge.assign(a_falls.size(), 0.0f);
+		for (std::size_t f = 0; f < a_falls.size(); f++) {
+			const auto& place = fallPlaces[f];
+			if (place.group < 0)
+				continue;
+			fallDischarge[f] = static_cast<float>(std::abs(q[place.group]) * place.share);
+			if (place.brinkLink >= 0 && a_falls[f].hasLanding) {
+				auto& cached = cache[LANDING_TAG ^ TileKey(0, place.landing[0], place.landing[1])];
+				const float sigma = static_cast<float>(linkList[place.brinkLink].sigmaOwn);
+				if (cached.sigma == 0.0f || sigma < cached.sigma)
+					cached = { fallDischarge[f], sigma };
+			}
+		}
+		for (std::size_t l = 0; l < linkList.size(); l++) {
+			const auto& link = linkList[l];
+			if (link.sectionQ.empty())
+				continue;
+			for (const auto w : link.path) {
+				auto& cached = cache[TileKey(link.key, ox + static_cast<int32_t>(w % n), oy + static_cast<int32_t>(w / n))];
+				if (cached.sigma == 0.0f || link.sigmaOwn < cached.sigma)
+					cached = { static_cast<float>(link.qOwn), static_cast<float>(link.sigmaOwn) };
+			}
+		}
+
+		// Reaches nearest the window centre first; index 0 is still water, which also takes any overflow
+		const auto previousReaches = reaches;
+		auto previousTiles = std::move(tileReach);
+		tileReach.clear();
+		reaches.assign(1, WaterReach{});
+		targets.assign(1, 0.0f);
+		easeTime.assign(1, 0.0f);
+		stations.assign(1, WaterStation{});
+		links.clear();
+
+		struct Entry
+		{
+			double distance;
+			int link;  ///< Or −1 for a lake
+			int network;
+		};
+		std::vector<Entry> order;
+		const auto centreDistance = [&](std::size_t w) {
+			const double dx = static_cast<double>(w % n) - 0.5 * n, dy = static_cast<double>(w / n) - 0.5 * n;
+			return dx * dx + dy * dy;
+		};
+		for (std::size_t l = 0; l < linkList.size(); l++)
+			order.push_back({ centreDistance(linkList[l].path[linkList[l].path.size() / 2]), static_cast<int>(l), linkList[l].network });
+		{
+			std::vector<std::size_t> firstTexel(networks.size(), texels);
+			for (std::size_t w = 0; w < texels; w++)
+				if (net[w] >= 0 && firstTexel[net[w]] == texels)
+					firstTexel[net[w]] = w;
+			for (std::size_t k = 0; k < networks.size(); k++)
+				if (networks[k].lakeNode >= 0)
+					order.push_back({ centreDistance(firstTexel[k]), -1, static_cast<int>(k) });
+		}
+		std::stable_sort(order.begin(), order.end(), [](const Entry& a, const Entry& b) { return a.distance < b.distance; });
+
+		std::vector<int> reachOfLink(linkList.size(), 0);
+		std::vector<uint32_t> firstStation(linkList.size(), 0);
+		std::vector<uint32_t> lakeStation(networks.size(), 0);
+		const double unitMetres = SPACING * METRES_PER_UNIT;
+		for (const auto& entry : order) {
+			if (reaches.size() >= MAX_REACHES) {
+				stats.droppedReaches++;
+				continue;
+			}
+			const auto r = static_cast<uint32_t>(reaches.size());
+			WaterReach reach;
+			LinkInfo info;
+			info.reach = r;
+			if (entry.link < 0) {
+				const auto& network = networks[entry.network];
+				double outlet = 0.0;
+				for (std::size_t c = 0; c < columns.size(); c++)
+					for (const auto& [node, coefficient] : columns[c].entries)
+						if (node == network.lakeNode)
+							outlet += coefficient * q[c];
+				reach.kind = 1;
+				reach.outletRate = static_cast<float>(outlet);
+				info.kind = 1;
+				info.q = reach.outletRate;
+				info.stations = 1;
+				if (stations.size() < MAX_STATIONS) {
+					lakeStation[entry.network] = static_cast<uint32_t>(stations.size());
+					stations.push_back({ .reach = r, .length = 1.0f, .neighbours = static_cast<uint32_t>(stations.size()) * 0x10001u, .mapTexels = static_cast<float>(network.size) });
+				} else
+					stats.droppedStations++;
+				reaches.push_back(reach);
+				targets.push_back(0.0f);
+				easeTime.push_back(0.0f);
+				links.push_back(std::move(info));
+				stats.lakes++;
+				continue;
+			}
+			const auto& link = linkList[entry.link];
+			const double lengthTexels = std::max<double>(link.arc.back(), 1.0);
+			const double width = link.texelCount / lengthTexels * unitMetres;
+			const double depth = link.texelCount ? link.depthSum / link.texelCount : 0.0;
+			const double discharge = std::max(q[entry.link], 0.0);
+			reach.kind = 0;
+			reach.width = static_cast<float>(width);
+			{
+				const std::size_t from = link.forward ? link.path.front() : link.path.back(), to = link.forward ? link.path.back() : link.path.front();
+				const float dx = static_cast<float>(static_cast<int>(to % n) - static_cast<int>(from % n));
+				const float dy = static_cast<float>(static_cast<int>(to / n) - static_cast<int>(from / n));
+				const float norm = std::hypot(dx, dy);
+				reach.axis[0] = norm > 0.0f ? dx / norm : 1.0f;
+				reach.axis[1] = norm > 0.0f ? dy / norm : 0.0f;
+			}
+			// Carry the eased discharge over from the reach that last held these tiles
+			std::vector<float> carried;
+			for (const auto w : link.path) {
+				const uint64_t tile = TileKey(link.key, ox + static_cast<int32_t>(w % n), oy + static_cast<int32_t>(w / n));
+				if (const auto it = previousTiles.find(tile); it != previousTiles.end() && it->second < previousReaches.size())
+					carried.push_back(previousReaches[it->second].discharge);
+				tileReach[tile] = r;
+			}
+			reach.discharge = carried.empty() ? static_cast<float>(discharge) : Median(carried);
+			// τ_Q = L_r / c_k with L_r = 6 W (pool-riffle spacing) and c_k = 5/3 U, U = Q / (W h̄)
+			const double speed = width > 0.0 && depth > 0.0 ? discharge / (width * depth) : 0.0;
+			easeTime.push_back(speed > 0.0 ? static_cast<float>(6.0 * width / (5.0 / 3.0 * speed)) : 0.0f);
+			targets.push_back(static_cast<float>(discharge));
+			reaches.push_back(reach);
+			reachOfLink[entry.link] = static_cast<int>(r);
+
+			const std::size_t count = link.stationArc.size();
+			if (stations.size() + count <= MAX_STATIONS) {
+				firstStation[entry.link] = static_cast<uint32_t>(stations.size());
+				for (std::size_t k = 0; k < count; k++) {
+					// Downstream order: path order when the link flows forward
+					const std::size_t s = link.forward ? k : count - 1 - k;
+					const float lo = s == 0 ? 0.0f : 0.5f * (link.stationArc[s - 1] + link.stationArc[s]);
+					const float hi = s + 1 == count ? link.arc.back() : 0.5f * (link.stationArc[s] + link.stationArc[s + 1]);
+					const auto self = static_cast<uint32_t>(stations.size());
+					const uint32_t up = k == 0 ? self : self - 1, down = k + 1 == count ? self : self + 1;
+					stations.push_back({ .reach = r,
+						.length = static_cast<float>(std::max<double>(hi - lo, 1.0) * unitMetres),
+						.neighbours = up | (down << 16),
+						.mapTexels = static_cast<float>(link.stationTexels[s]) });
+				}
+			} else
+				stats.droppedStations += static_cast<uint32_t>(count);
+
+			info.kind = 0;
+			info.sections = static_cast<uint32_t>(link.sectionQ.size());
+			info.stations = static_cast<uint32_t>(count);
+			info.qHat = static_cast<float>(link.sectionQ.empty() && link.sigma >= NO_PRIOR ? 0.0 : link.qHat);
+			info.sigma = static_cast<float>(link.sigma);
+			info.q = static_cast<float>(discharge);
+			info.width = static_cast<float>(width);
+			info.length = static_cast<float>(lengthTexels * unitMetres);
+			info.bedSlope = std::abs(link.bedSlope);
+			// Manning cross-check (Chow 1959 §6): K_map = (1/n) Σ h^{5/3} · texel area / L, never used
+			info.manning = static_cast<float>(link.conveyanceSum * unitMetres * unitMetres / (MANNING_N * lengthTexels * unitMetres) * std::sqrt(info.bedSlope));
+			info.stationArc = link.stationArc;
+			links.push_back(std::move(info));
+			stats.links++;
+		}
+
+		// The station map, world-anchored at this window
+		mapRes = a_res;
+		mapOrigin[0] = ox;
+		mapOrigin[1] = oy;
+		stationMap.assign(texels, 0);
+		for (std::size_t w = 0; w < texels; w++) {
+			if (!wet[w] || net[w] < 0)
+				continue;
+			if (!networks[net[w]].river) {
+				stationMap[w] = static_cast<uint16_t>(lakeStation[net[w]]);
+				continue;
+			}
+			const int l = sourceLink[w];
+			if (l < 0 || stationOf[w] < 0 || reachOfLink[l] == 0 || firstStation[l] == 0)
+				continue;
+			const auto& link = linkList[l];
+			const std::size_t count = link.stationArc.size();
+			const auto s = static_cast<std::size_t>(stationOf[w]);
+			stationMap[w] = static_cast<uint16_t>(firstStation[l] + (link.forward ? s : count - 1 - s));
+		}
+
+		stats.constrainedNodes = static_cast<uint32_t>(rows);
+		stats.unknowns = static_cast<uint32_t>(columns.size());
+	}
+
+	std::string ReachDischarge::DescribeReaches() const
+	{
+		std::string text;
+		char line[256];
+		std::snprintf(line, sizeof(line), "%u links, %u lakes, %u nodes, %u unknowns, GN %u it, %u flips, %u fallbacks, s_sec %.3f over %u sections, mass %.2e, dropped %u reaches %u stations\n",
+			stats.links, stats.lakes, stats.constrainedNodes, stats.unknowns, stats.iterations, stats.flips, stats.fallbacks, stats.sSec, stats.pooledSections,
+			stats.massResidual, stats.droppedReaches, stats.droppedStations);
+		text += line;
+		for (const auto& link : links) {
+			if (link.kind == 1)
+				std::snprintf(line, sizeof(line), "  reach %u lake: outlet %.3f m3/s\n", link.reach, link.q);
+			else
+				std::snprintf(line, sizeof(line), "  reach %u: Q %.3f (Qhat %.3f, sigma %.3f, %u sections, %u stations), W %.1f m, L %.0f m, S_bed %.4f, Q_M/Q %.2f\n",
+					link.reach, link.q, link.qHat, link.sigma, link.sections, link.stations, link.width, link.length, link.bedSlope, link.q > 0.0f ? link.manning / link.q : 0.0f);
+			text += line;
+		}
+		return text;
+	}
+}
+
+namespace FluidFieldSim
+{
+	namespace
+	{
+		/** @brief A synthetic map window: a_paint(lx, ly, level, bed, flowScale, key) sets each lattice point's water. */
+		template <class Paint>
+		void Synthesize(uint32_t a_res, const int32_t a_origin[2], Paint&& a_paint, std::vector<float>& a_map, std::vector<uint64_t>& a_keys)
+		{
+			a_map.assign(static_cast<std::size_t>(a_res) * a_res * CHANNELS, 0.0f);
+			a_keys.assign(static_cast<std::size_t>(a_res) * a_res, 0);
+			for (uint32_t j = 0; j < a_res; j++)
+				for (uint32_t i = 0; i < a_res; i++) {
+					const int32_t lx = a_origin[0] + static_cast<int32_t>(i), ly = a_origin[1] + static_cast<int32_t>(j);
+					float level = -1.0e8f, bed = 0.0f, flow = 0.0f;
+					uint64_t key = 0;
+					a_paint(lx, ly, level, bed, flow, key);
+					const std::size_t t = static_cast<std::size_t>(static_cast<uint32_t>(ly) & (a_res - 1)) * a_res + (static_cast<uint32_t>(lx) & (a_res - 1));
+					a_map[t * CHANNELS] = bed;
+					a_map[t * CHANNELS + 1] = level;
+					a_map[t * CHANNELS + 2] = flow;
+					a_map[t * CHANNELS + 3] = 1.0f;
+					a_keys[t] = key;
+				}
+		}
+
+		float Lacey(float a_texels)
+		{
+			const float w = a_texels * SPACING * METRES_PER_UNIT / LACEY;
+			return w * w;
+		}
+
+		/** @brief The link (LinkInfo) whose station holds a world lattice point, or nullptr. */
+		const ReachDischarge::LinkInfo* LinkAt(const ReachDischarge& a_reaches, uint32_t a_res, const int32_t a_origin[2], int32_t a_lx, int32_t a_ly)
+		{
+			std::vector<uint16_t> index;
+			a_reaches.Index(a_res, a_origin, index);
+			const uint16_t station = index[static_cast<std::size_t>(static_cast<uint32_t>(a_ly) & (a_res - 1)) * a_res + (static_cast<uint32_t>(a_lx) & (a_res - 1))];
+			if (!station)
+				return nullptr;
+			const uint32_t reach = a_reaches.GetStations()[station].reach;
+			for (const auto& link : a_reaches.GetLinks())
+				if (link.reach == reach)
+					return &link;
+			return nullptr;
+		}
+
+		// The Y junction of cases 2 and 7, in world lattice points: tributary A (6 wide) from the west, B (8 wide) from the
+		// north, joining into C (12 wide) running east. Beds fall along the flow
+		void PaintJunction(int32_t lx, int32_t ly, float& level, float& bed, float& flow, uint64_t& key)
+		{
+			const bool a = lx < 70 && ly >= 61 && ly <= 66;
+			const bool c = lx >= 70 && lx <= 120 && ly >= 58 && ly <= 69;
+			const bool b = lx >= 70 && lx <= 77 && ly >= 70;
+			if (!a && !b && !c)
+				return;
+			level = 0.0f;
+			flow = 1.0f;
+			key = 1;
+			bed = b && !c ? -137.0f + 0.5f * static_cast<float>(ly - 64) : -100.0f - 0.5f * static_cast<float>(lx);
+		}
+	}
+
+	bool ReachDischarge::SelfTest(std::string& a_report)
+	{
+		bool pass = true;
+		char line[320];
+		const auto check = [&](bool a_ok, const char* a_what) {
+			std::snprintf(line, sizeof(line), "    %s %s\n", a_ok ? "PASS" : "FAIL", a_what);
+			a_report += line;
+			pass = pass && a_ok;
+		};
+		const auto relative = [](double a, double b) { return std::abs(a - b) / std::max(std::abs(b), 1e-12); };
+		constexpr uint32_t N = 128;
+		const int32_t origin[2] = { 0, 0 };
+		std::vector<float> map;
+		std::vector<uint64_t> keys;
+
+		// 1 and 6. A straight channel 8 texels (7.31 m) wide, falling east; a 3x3 pond of the same water type beside it
+		{
+			Synthesize(N, origin, [](int32_t lx, int32_t ly, float& level, float& bed, float& flow, uint64_t& key) {
+				if (ly >= 60 && ly <= 67) {
+					level = 0.0f;
+					bed = -100.0f - 0.5f * static_cast<float>(lx);
+					flow = 1.0f;
+					key = 1;
+				} else if (lx >= 20 && lx <= 22 && ly >= 20 && ly <= 22) {
+					level = 0.0f;
+					bed = -50.0f;
+					flow = 1.0f;
+					key = 2;
+				} }, map, keys);
+			ReachDischarge reaches;
+			reaches.Update(map, keys, N, origin, {}, 1, 0.0f);
+			const auto& links = reaches.GetLinks();
+			const double expected = Lacey(8.0f);
+			std::snprintf(line, sizeof(line), "1 straight W=8: links %zu, Q %.6f expected %.6f, sections %u, stations %u\n", links.size(),
+				links.empty() ? 0.0 : links[0].q, expected, links.empty() ? 0u : links[0].sections, links.empty() ? 0u : links[0].stations);
+			a_report += line;
+			check(links.size() == 1, "one link");
+			if (!links.empty()) {
+				check(relative(links[0].q, expected) < 1e-4, "Q = (W/4.75)^2 within 1e-4");
+				double worst = 0.0;
+				for (std::size_t s = 1; s < links[0].stationArc.size(); s++)
+					worst = std::max(worst, std::abs(links[0].stationArc[s] - links[0].stationArc[s - 1] - 8.0));
+				std::snprintf(line, sizeof(line), "    station spacing: worst |delta - W| %.3f texels\n", worst);
+				a_report += line;
+				check(links[0].stationArc.size() > 1 && worst < 0.01, "stations every W");
+				const auto& reach = reaches.GetReaches()[links[0].reach];
+				check(reach.axis[0] > 0.99f, "axis points downstream (east)");
+			}
+			const auto* pond = LinkAt(reaches, N, origin, 21, 21);
+			std::snprintf(line, sizeof(line), "6 still pond 3x3: station link %s, reach 0 kind %u\n", pond ? "found" : "none", reaches.GetReaches()[0].kind);
+			a_report += line;
+			check(!pond && reaches.GetReaches()[0].kind == 2, "pond < 10 texels is still (index 0, kind 2)");
+		}
+
+		// 2. Y junction
+		double junction[3]{}, junctionSigma[3]{};
+		{
+			Synthesize(N, origin, PaintJunction, map, keys);
+			ReachDischarge reaches;
+			reaches.Update(map, keys, N, origin, {}, 1, 0.0f);
+			const auto& stats = reaches.GetStats();
+			const LinkInfo* found[3] = { LinkAt(reaches, N, origin, 30, 63), LinkAt(reaches, N, origin, 73, 110), LinkAt(reaches, N, origin, 110, 63) };
+			std::snprintf(line, sizeof(line), "2 Y junction (A 6, B 8 -> C 12): links %u, nodes %u, GN iterations %u, mass residual %.2e\n", stats.links, stats.constrainedNodes, stats.iterations, stats.massResidual);
+			a_report += line;
+			for (int k = 0; k < 3; k++)
+				if (found[k]) {
+					std::snprintf(line, sizeof(line), "    %c: Qhat %.4f (width rule %.4f) sigma %.3f sections %u -> Q %.4f\n", "ABC"[k], found[k]->qHat, Lacey(k == 0 ? 6.0f : k == 1 ? 8.0f :
+																																														 12.0f),
+						found[k]->sigma, found[k]->sections, found[k]->q);
+					a_report += line;
+					junction[k] = found[k]->q;
+					junctionSigma[k] = found[k]->sigma;
+				}
+			check(stats.links == 3 && found[0] && found[1] && found[2] && found[0] != found[1] && found[1] != found[2], "three links A, B, C");
+			check(stats.constrainedNodes == 1, "one junction row");
+			check(relative(junction[0] + junction[1], junction[2]) < 1e-6 && stats.massResidual < 1e-6, "|AQ - b| < 1e-6 relative");
+			check(stats.iterations <= 8, "Gauss-Newton converges in <= 8 iterations");
+		}
+
+		// 3. An island 4 texels wide splits a 16-texel channel into two 6-texel branches
+		{
+			Synthesize(N, origin, [](int32_t lx, int32_t ly, float& level, float& bed, float& flow, uint64_t& key) {
+				const bool island = ly >= 62 && ly <= 65 && lx >= 40 && lx <= 87;
+				if (ly >= 56 && ly <= 71 && !island) {
+					level = 0.0f;
+					bed = -100.0f - 0.5f * static_cast<float>(lx);
+					flow = 1.0f;
+					key = 1;
+				} }, map, keys);
+			ReachDischarge reaches;
+			reaches.Update(map, keys, N, origin, {}, 1, 0.0f);
+			const auto& stats = reaches.GetStats();
+			const LinkInfo* up = LinkAt(reaches, N, origin, 15, 63);
+			const LinkInfo* south = LinkAt(reaches, N, origin, 64, 58);
+			const LinkInfo* north = LinkAt(reaches, N, origin, 64, 69);
+			const LinkInfo* down = LinkAt(reaches, N, origin, 115, 63);
+			const bool all = up && south && north && down;
+			std::snprintf(line, sizeof(line), "3 island loop: links %u, nodes %u, GN %u, mass %.2e; Q up %.4f, branches %.4f + %.4f, down %.4f (Qhat %.4f / %.4f / %.4f)\n",
+				stats.links, stats.constrainedNodes, stats.iterations, stats.massResidual, up ? up->q : 0.0f, south ? south->q : 0.0f, north ? north->q : 0.0f, down ? down->q : 0.0f,
+				up ? up->qHat : 0.0f, south ? south->qHat : 0.0f, down ? down->qHat : 0.0f);
+			a_report += line;
+			check(stats.links == 4 && all && south != north, "four links: upstream, two branches, downstream");
+			check(all && relative(south->q + north->q, up->q) < 1e-6 && relative(up->q, down->q) < 1e-6 && stats.massResidual < 1e-6, "mass exact at both junctions");
+		}
+
+		// 4. Braids: a section splits only at dry gaps over 70 units
+		{
+			std::vector<uint8_t> split(18, 1), joined(17, 1);
+			split[10] = split[11] = 0;  // 128 units dry
+			joined[10] = 0;             // 64 units dry: a rock
+			const float qSplit = SectionDischarge(split, SPACING), qJoined = SectionDischarge(joined, SPACING);
+			std::snprintf(line, sizeof(line), "4 braids: 10+6 texels, gap 2 -> Q %.5f (expected %.5f); gap 1 -> Q %.5f (expected %.5f, one run of 17)\n",
+				qSplit, Lacey(10.0f) + Lacey(6.0f), qJoined, Lacey(17.0f));
+			a_report += line;
+			check(relative(qSplit, Lacey(10.0f) + Lacey(6.0f)) < 1e-6, "gap > 70 u sums two channels");
+			check(relative(qJoined, Lacey(17.0f)) < 1e-6, "gap < 70 u does not split");
+			Synthesize(N, origin, [](int32_t lx, int32_t ly, float& level, float& bed, float& flow, uint64_t& key) {
+				if (ly >= 59 && ly <= 68 && !(ly == 63 && lx >= 40 && lx <= 80)) {
+					level = 0.0f;
+					bed = -100.0f - 0.5f * static_cast<float>(lx);
+					flow = 1.0f;
+					key = 1;
+				} }, map, keys);
+			ReachDischarge reaches;
+			reaches.Update(map, keys, N, origin, {}, 1, 0.0f);
+			const auto& links = reaches.GetLinks();
+			std::snprintf(line, sizeof(line), "    channel 10 wide with a 1-texel rock line: links %zu, Q %.4f (width rule %.4f)\n", links.size(), links.empty() ? 0.0f : links[0].q, Lacey(10.0f));
+			a_report += line;
+			check(links.size() == 1 && relative(links[0].q, Lacey(10.0f)) < 1e-4, "a rock line makes no island");
+		}
+
+		// 5. Two falls between two planes: one group, no prior, set by mass, split by width shares (half widths 128, 64)
+		{
+			Synthesize(N, origin, [](int32_t lx, int32_t ly, float& level, float& bed, float& flow, uint64_t& key) {
+				if (lx <= 60 && ly >= 60 && ly <= 67) {
+					level = 500.0f;
+					bed = 400.0f - 0.2f * static_cast<float>(lx);
+					flow = 1.0f;
+					key = 10;
+				} else if (lx >= 70 && ly >= 58 && ly <= 69) {
+					level = 0.0f;
+					bed = -100.0f - 0.2f * static_cast<float>(lx);
+					flow = 1.0f;
+					key = 11;
+				} }, map, keys);
+			FallEnds falls[2];
+			falls[0] = { .brink = { 60 * SPACING, 62 * SPACING }, .brinkLevel = 500.0f, .landing = { 70 * SPACING, 62 * SPACING }, .landingLevel = 0.0f, .halfWidth = 128.0f, .hasBrink = true, .hasLanding = true };
+			falls[1] = { .brink = { 60 * SPACING, 65 * SPACING }, .brinkLevel = 500.0f, .landing = { 70 * SPACING, 66 * SPACING }, .landingLevel = 0.0f, .halfWidth = 64.0f, .hasBrink = true, .hasLanding = true };
+			ReachDischarge reaches;
+			reaches.Update(map, keys, N, origin, falls, 1, 0.0f);
+			const auto& stats = reaches.GetStats();
+			const LinkInfo* upper = LinkAt(reaches, N, origin, 30, 63);
+			const LinkInfo* lower = LinkAt(reaches, N, origin, 100, 63);
+			const auto fallQ = reaches.GetFallDischarges();
+			std::snprintf(line, sizeof(line), "5 falls: links %u, nodes %u, unknowns %u, GN %u, mass %.2e; upper Qhat %.4f -> %.4f, lower Qhat %.4f -> %.4f, falls %.4f + %.4f\n",
+				stats.links, stats.constrainedNodes, stats.unknowns, stats.iterations, stats.massResidual, upper ? upper->qHat : 0.0f, upper ? upper->q : 0.0f,
+				lower ? lower->qHat : 0.0f, lower ? lower->q : 0.0f, fallQ[0], fallQ[1]);
+			a_report += line;
+			check(upper && lower && stats.constrainedNodes == 2 && stats.unknowns == 3, "two links and one fall group (3 unknowns, 2 rows)");
+			check(upper && lower && relative(upper->q, lower->q) < 1e-6 && relative(fallQ[0] + fallQ[1], upper->q) < 1e-6, "the group carries the upper link's Q into the lower");
+			check(relative(fallQ[0] / fallQ[1], 4.0) < 1e-4, "split 4:1 by width-rule shares");
+			check(upper && lower && upper->q > upper->qHat && lower->q < lower->qHat, "both priors pull, neither is fixed");
+		}
+
+		// 7. Cache: shifting the window 68 texels east leaves A a stub inside the confluence (no sections, no prior of its
+		// own) while B and C stay whole; link Q stays within σ, where mass alone would set A from B's and C's estimates
+		{
+			Synthesize(N, origin, PaintJunction, map, keys);
+			ReachDischarge cached;
+			cached.Update(map, keys, N, origin, {}, 1, 0.0f);
+			const int32_t shifted[2] = { 68, 0 };
+			Synthesize(N, shifted, PaintJunction, map, keys);
+			cached.Update(map, keys, N, shifted, {}, 2, 0.0f);
+			ReachDischarge fresh;
+			fresh.Update(map, keys, N, shifted, {}, 1, 0.0f);
+			const int32_t probes[3][2] = { { 69, 63 }, { 73, 110 }, { 110, 63 } };
+			bool within = true;
+			for (int k = 0; k < 3; k++) {
+				const LinkInfo* before = nullptr;
+				{
+					ReachDischarge first;
+					Synthesize(N, origin, PaintJunction, map, keys);
+					first.Update(map, keys, N, origin, {}, 1, 0.0f);
+					before = LinkAt(first, N, origin, probes[k][0], probes[k][1]);
+					junction[k] = before ? before->q : 0.0;
+					junctionSigma[k] = before ? before->sigma : 0.0;
+				}
+				const LinkInfo* after = LinkAt(cached, N, shifted, probes[k][0], probes[k][1]);
+				const LinkInfo* none = LinkAt(fresh, N, shifted, probes[k][0], probes[k][1]);
+				const double change = after && junction[k] > 0.0 ? std::abs(std::log(after->q / junction[k])) : 1e9;
+				std::snprintf(line, sizeof(line), "7 cache %c: Q before %.4f (sigma %.3f), after shift %.4f (|dlnQ| %.4f, %u sections), without cache %.4f (%u sections)\n", "ABC"[k], junction[k],
+					junctionSigma[k], after ? after->q : 0.0f, change, after ? after->sections : 0u, none ? none->q : 0.0f, none ? none->sections : 0u);
+				a_report += line;
+				within = within && change < junctionSigma[k];
+			}
+			check(within, "every link's Q within its sigma after the shift");
+		}
+		return pass;
+	}
+}

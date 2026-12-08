@@ -40,10 +40,15 @@ namespace FluidFieldSim
 
 		/** @brief MAP_CHANNELS floats per texel in storage order; surface is ShallowWaterSolver::NO_WATER where there is none. */
 		std::span<const float> GetData() const { return data; }
+		/** @brief Each texel's water plane key (WaterSurfaces::SampleHeight, 0 where there is no water), indexed as GetData()'s texels. CPU only. */
+		std::span<const uint64_t> GetPlaneKeys() const { return planeKeys; }
+		/** @brief South-west lattice point of the last completed map (world = lattice * MAP_SPACING). */
+		const int32_t* GetOrigin() const { return builtOrigin; }
 
 	private:
 		std::vector<float> data;   ///< Last completed map
 		std::vector<float> build;  ///< Map being built
+		std::vector<uint64_t> planeKeys, buildKeys;
 		uint32_t resolution = 0;
 		uint32_t nextRow = 0;
 		int32_t originLattice[2]{};                      ///< South-west lattice point of the rebuild in progress

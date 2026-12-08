@@ -74,14 +74,19 @@ namespace FluidFieldSim
 						slopedFormID = formID;
 						continue;
 					}
-					surfaces.push_back({ .minX = bound->center.x - bound->size.x,
+					Surface surface{ .minX = bound->center.x - bound->size.x,
 						.minY = bound->center.y - bound->size.y,
 						.maxX = bound->center.x + bound->size.x,
 						.maxY = bound->center.y + bound->size.y,
 						.height = bound->center.z,
 						.planeHeight = planeHeight,
 						.waterFormID = formID,
-						.flowScale = flowScale });
+						.flowScale = flowScale };
+					uint64_t key = 14695981039346656037ull;
+					for (const float edge : { surface.minX, surface.minY, surface.maxX, surface.maxY })
+						key = HashFloat(key, edge / 8.0f);
+					surface.key = HashFloat(key, surface.height) & ~CELL_WATER_KEY;
+					surfaces.push_back(surface);
 				}
 			}
 		}
@@ -124,15 +129,23 @@ namespace FluidFieldSim
 
 	WaterSurfaces::Source WaterSurfaces::SampleHeight(float a_worldX, float a_worldY, float& a_height, float& a_flowScale) const
 	{
+		uint64_t planeKey = 0;
+		return SampleHeight(a_worldX, a_worldY, a_height, a_flowScale, planeKey);
+	}
+
+	WaterSurfaces::Source WaterSurfaces::SampleHeight(float a_worldX, float a_worldY, float& a_height, float& a_flowScale, uint64_t& a_planeKey) const
+	{
 		// Highest water object covering the point wins
 		bool found = false;
 		a_flowScale = 0.0f;
+		a_planeKey = 0;
 		for (const auto& surface : surfaces) {
 			if (a_worldX < surface.minX || a_worldX > surface.maxX || a_worldY < surface.minY || a_worldY > surface.maxY)
 				continue;
 			if (!found || surface.height > a_height) {
 				a_height = surface.height;
 				a_flowScale = surface.flowScale;
+				a_planeKey = surface.key;
 			}
 			found = true;
 		}
@@ -141,6 +154,7 @@ namespace FluidFieldSim
 
 		if (hasInteriorWater) {
 			a_height = interiorWater;
+			a_planeKey = CELL_WATER_KEY;
 			return Source::CellWater;
 		}
 
@@ -148,6 +162,7 @@ namespace FluidFieldSim
 		const int32_t cellY = static_cast<int32_t>(std::floor(a_worldY / 4096.0f));
 		if (const auto it = cellWater.find(MakeCellKey(cellX, cellY)); it != cellWater.end()) {
 			a_height = it->second;
+			a_planeKey = it->first | CELL_WATER_KEY;
 			return Source::CellWater;
 		}
 		return Source::None;

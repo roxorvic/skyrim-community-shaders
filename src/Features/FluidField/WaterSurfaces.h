@@ -27,6 +27,7 @@ namespace FluidFieldSim
 			float planeHeight = 0.0f;  ///< Height implied by the water object's plane, for the check
 			uint32_t waterFormID = 0;  ///< The water object's water type, for the check's log
 			float flowScale = 0.0f;    ///< 1 when the water type uses the flowmap (rivers); 0 for lakes and the sea
+			uint64_t key = 0;          ///< Plane identity: a hash of the bound (8 units) and height (1 unit), stable across rebuilds
 		};
 
 		enum class Source : uint8_t
@@ -52,6 +53,14 @@ namespace FluidFieldSim
 		 * (vanilla renders those still even over world flowmap data).
 		 */
 		Source SampleHeight(float a_worldX, float a_worldY, float& a_height, float& a_flowScale) const;
+		/**
+		 * @brief As SampleHeight, plus the plane's identity (ReachDischarge's networks): Surface::key for a water object, the
+		 * packed cell key with CELL_WATER_KEY set for cell water. 0 where there is no water.
+		 */
+		Source SampleHeight(float a_worldX, float a_worldY, float& a_height, float& a_flowScale, uint64_t& a_planeKey) const;
+
+		/** @brief Tag bit of a cell water plane key (SampleHeight); water object keys never have it. */
+		static constexpr uint64_t CELL_WATER_KEY = 1ull << 63;
 
 		/** @brief A water plane overlapping a query box: its footprint and height. */
 		struct Plane

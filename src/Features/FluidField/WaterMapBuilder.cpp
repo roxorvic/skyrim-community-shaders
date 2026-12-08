@@ -25,6 +25,8 @@ namespace FluidFieldSim
 	{
 		data.clear();
 		build.clear();
+		planeKeys.clear();
+		buildKeys.clear();
 		resolution = 0;
 		nextRow = 0;
 		builtOrigin[0] = builtOrigin[1] = INT32_MIN;
@@ -47,6 +49,7 @@ namespace FluidFieldSim
 			if (!data.empty() && a_inputVersion == builtVersion && originX == builtOrigin[0] && originY == builtOrigin[1])
 				return false;
 			build.assign(static_cast<std::size_t>(n) * n * MAP_CHANNELS, 0.0f);
+			buildKeys.assign(static_cast<std::size_t>(n) * n, 0);
 			originLattice[0] = originX;
 			originLattice[1] = originY;
 			buildingVersion = a_inputVersion;
@@ -63,7 +66,8 @@ namespace FluidFieldSim
 
 				float surface = 0.0f;
 				float flowScale = 0.0f;
-				const bool hasWater = a_water.SampleHeight(wx, wy, surface, flowScale) != WaterSurfaces::Source::None;
+				uint64_t planeKey = 0;
+				const bool hasWater = a_water.SampleHeight(wx, wy, surface, flowScale, planeKey) != WaterSurfaces::Source::None;
 
 				float bed = std::numeric_limits<float>::quiet_NaN();
 				if (!a_landscape.SampleHeight(wx, wy, bed))
@@ -76,6 +80,7 @@ namespace FluidFieldSim
 
 				const auto tx = static_cast<uint32_t>(lx) & (n - 1);
 				const auto ty = static_cast<uint32_t>(ly) & (n - 1);
+				buildKeys[static_cast<std::size_t>(ty) * n + tx] = planeKey;
 				const std::size_t index = (static_cast<std::size_t>(ty) * n + tx) * MAP_CHANNELS;
 				build[index] = bed;
 				build[index + 1] = surface;
@@ -88,6 +93,7 @@ namespace FluidFieldSim
 		if (nextRow < n)
 			return false;
 		data.swap(build);
+		planeKeys.swap(buildKeys);
 		nextRow = 0;
 		builtOrigin[0] = originLattice[0];
 		builtOrigin[1] = originLattice[1];
