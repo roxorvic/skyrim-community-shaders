@@ -1,6 +1,7 @@
 #include "FluidFieldShallowWater.h"
 
 #include "../I18n/I18n.h"
+#include "Features/RemoteControl/DevFlags.h"
 #include "FluidField/Field.h"
 #include "Menu.h"
 #include "Menu/FeatureListRenderer.h"
@@ -494,6 +495,10 @@ std::array<float, FluidFieldSim::MeshCut::BLOCK * FluidFieldSim::MeshCut::BLOCK 
 void FluidFieldShallowWater::UpdateBed(ID3D11DeviceContext* a_context, const RE::NiPoint3& a_playerPos, const FluidFieldSim::LandscapeCache& a_landscape,
 	const FluidFieldSim::WaterSurfaces& a_water)
 {
+	if (const bool flag = DEV_FLAG("FluidField.MeshCutBed"); flag != meshCutBedFlag) {
+		meshCutBedFlag = flag;
+		bedFromCapture = !flag;
+	}
 	if (bedFromCapture != bedFromCaptureUsed) {
 		// The other producer's texels must not linger: start the lattice empty
 		bedFromCaptureUsed = bedFromCapture;
@@ -515,7 +520,9 @@ void FluidFieldShallowWater::UpdateBed(ID3D11DeviceContext* a_context, const RE:
 		bedFromCapture = bedFromCaptureUsed = false;  // shaders failed: MeshCut's path from the next frame
 		nearWater.solver.ClearObstacles(a_context);
 	}
+	globals::profiler->BeginPass("FluidField::Mesh Cut Bed Upload");
 	UploadObstacles(a_context, a_playerPos, a_landscape, a_water);
+	globals::profiler->EndPass();
 }
 
 void FluidFieldShallowWater::UploadObstacles(ID3D11DeviceContext* a_context, const RE::NiPoint3& a_playerPos, const FluidFieldSim::LandscapeCache& a_landscape,

@@ -191,6 +191,8 @@ private:
 	bool bedFromCapture = true;
 	/** @brief Which producer the obstacle texture holds the bed of now. */
 	bool bedFromCaptureUsed = true;
+	/** @brief Last seen value of the FluidField.MeshCutBed dev flag (devbench A/B of the bed producers), applied on change. */
+	bool meshCutBedFlag = false;
 	/** @brief Inputs of the near level's last uploaded water map. */
 	uint64_t nearMapVersion = 0;
 	uint64_t nearMapLandscapeVersion = 0;  ///< LandscapeCache version the uploaded near map was built from
