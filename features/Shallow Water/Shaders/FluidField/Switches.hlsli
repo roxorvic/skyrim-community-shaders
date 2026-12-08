@@ -10,4 +10,10 @@
 #	define SWE_BED_INSIDE 1
 #endif
 
+// WaterOutputCS writes coverage -1 on cells dry over a bed at or over vanilla's level; the water shader (SimFilm) then keeps
+// the pixel's own film there. Writer and reader both read this one define
+#ifndef SWE_OBSTACLE_FILM
+#	define SWE_OBSTACLE_FILM 1
+#endif
+
 #endif

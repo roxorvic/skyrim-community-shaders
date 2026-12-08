@@ -1,6 +1,8 @@
 #ifndef FLUIDFIELD_WATERSURFACE_HLSLI
 #define FLUIDFIELD_WATERSURFACE_HLSLI
 
+#include "FluidField/Switches.hlsli"
+
 // Fluid Field's simulated surface for any water stage: the pixel shader (WaterNormal.hlsli) and PBR Water's
 // displacement (vertex and domain shaders). Surface texel: slopes, water surface height (absolute once sampled), coverage.
 
@@ -261,6 +263,14 @@ namespace FluidField
 			return false;
 		a_height = BilinearSurface(WaterSurfaceTex, nearLevel, nearCell).z + SharedData::fluidFieldSettings.RefZ;
 		return true;
+	}
+
+	/** The share (0 to 1) of the near level's cells round a point that are dry over a bed at or over vanilla's level (WaterOutputCS: coverage -1). */
+	float ObstacleDryShare(float2 a_worldXY)
+	{
+		const Level nearLevel = NearLevel();
+		float2 nearCell;
+		return ToCell(nearLevel, a_worldXY, nearCell) ? saturate(-BilinearSurface(WaterSurfaceTex, nearLevel, nearCell).w) : 0.0;
 	}
 
 	/** How far into a level a world position lies, 0 at its edge to 1 past the band it hands over in (matches WaterOutputCS). */

@@ -1,5 +1,5 @@
 // Fluid Field water, pass 5: outputs for other shaders. Surface: (slope x, slope y, water surface height - RefZ, coverage);
-// Flow: (cell-centred velocity, foam, depth). Coverage is 0 when dry and fades out toward the edge and shores.
+// Flow: (cell-centred velocity, foam, depth). Coverage is 0 when dry (-1 when dry over a bed at or over vanilla's level, for SimFilm) and fades out toward the edge and shores.
 // The height is the sim's water surface, absolute (against RefZ, for half-float precision): PBR Water's surface sits on
 // it inside the sim's area, each draw against its own plane (DisplaceSurface), so overlapping vanilla planes cannot offset
 // it. Dry cells beside water carry the water's level, so the surface never drains into a wall.
@@ -256,6 +256,10 @@ float LowestVanillaLevel(float2 worldPos)
 		coverage = 0.0;
 	}
 	height -= RefZ;
+#if SWE_OBSTACLE_FILM
+	if (!wet && cellMap.y <= WetThreshold)
+		coverage = -1.0;
+#endif
 
 	SurfaceOut[id] = float4(slope, height, coverage);
 	// Foam blurred with its four neighbours so single cells do not sparkle
