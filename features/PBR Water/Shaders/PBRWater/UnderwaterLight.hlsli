@@ -64,8 +64,8 @@ float UnderwaterWaveFocus(float3 p, float depth, float3 toSun)
 /// The sun's and the sky's light at the camera's depth (linear, unencoded).
 void UnderwaterLights(out float3 sun, out float3 sky)
 {
-	sun = Color::DirectionalLight(SharedData::DirLightColor.xyz) * saturate(SharedData::DirLightDirection.z * 4.0);
-	sky = Color::Ambient(max(0.0, SharedData::GetAmbient(float3(0.0, 0.0, 1.0))));
+	sun = ColorManagement::SceneToLinear(Color::DirectionalLight(SharedData::DirLightColor.xyz)) * saturate(SharedData::DirLightDirection.z * 4.0);
+	sky = ColorManagement::SceneToLinear(Color::Ambient(max(0.0, SharedData::GetAmbient(float3(0.0, 0.0, 1.0)))));
 }
 
 /// The light the water scatters towards the camera over `distance` units (linear, unencoded), in closed form: the light at the camera's depth everywhere, no shafts.

@@ -7,6 +7,7 @@
 
 #include "Features/CloudShadows.h"
 #include "Features/DynamicCubemaps.h"
+#include "Features/LinearLighting.h"
 #include "Features/TerrainShadows.h"
 #include "Features/UnifiedWater.h"
 #include "Features/Upscaling.h"
@@ -69,9 +70,10 @@ void PBRWater::DrawUnderwaterVolume()
 	// The form's optics as the surface works them out (Optics.hlsli Extinction, GetWaterOptics): the shallow colour is the
 	// tint over the visibility with pure water's absorption as the floor; scattering is pure water's (Morel 1974) plus a
 	// spectrally flat particle share. The volume scatters the albedo sigma_s / sigma_t.
-	auto linear = [](uint8_t c) { return std::pow(c / 255.0f, 2.2f); };
 	const auto& shallow = form->data.shallowWaterColor;
-	float tint[3] = { linear(shallow.red), linear(shallow.green), linear(shallow.blue) };
+	// As the surface's shader receives it (LinearLighting WaterMaterialUpload): working space under LL, as is otherwise.
+	float tint[3] = { shallow.red / 255.0f, shallow.green / 255.0f, shallow.blue / 255.0f };
+	globals::features::linearLighting.SRGBToWorking(tint);
 	const float tintMax = std::max({ tint[0], tint[1], tint[2], 1e-4f });
 	const float visibility = std::max(form->data.aboveWaterFogDistFar * settings.Visibility, 1.0f);
 	constexpr float pureAbsorption[3] = { 0.2644f, 0.0565f, 0.0101f };  // 1/m, must match Optics.hlsli PureWaterAbsorption

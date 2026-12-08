@@ -10,7 +10,7 @@
 
 struct VSOutput
 {
-	float4 position : SV_Position;
+	float4 position: SV_Position;
 };
 
 #if defined(VSHADER)
@@ -31,8 +31,8 @@ Texture2D<float4> ShaftLight : register(t1);  // UnderwaterShaftsCS: rgb in-scat
 
 struct PSOutput
 {
-	float4 added : SV_Target0;
-	float4 multiplied : SV_Target1;
+	float4 added: SV_Target0;
+	float4 multiplied: SV_Target1;
 };
 
 /// The shafts' light at full-resolution pixel `pixel` of distance `distance`: the four nearest half-resolution texels,
@@ -66,8 +66,9 @@ PSOutput PS(VSOutput input)
 	float3 scattered = Shafts.x > 0.5 ? UpsampleShafts(input.position.xy, distance) : UnderwaterScatteringClosed(distance);
 
 	PSOutput o;
-	o.added = float4(scattered * SharedData::PreExposure, 0.0);
-	o.multiplied = float4(transmittance, 1.0);
+	// shortcut: gamma(a T + S) taken as gamma(a) gamma(T) + gamma(S), exact with LL (identity) or when either term is 0.
+	o.added = float4(ColorManagement::LinearToScene(scattered) * SharedData::PreExposure, 0.0);
+	o.multiplied = float4(ColorManagement::LinearToScene(transmittance), 1.0);
 	return o;
 }
 
