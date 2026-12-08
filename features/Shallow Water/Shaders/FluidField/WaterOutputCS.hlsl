@@ -76,6 +76,10 @@ static const float WET_RAMP = 3.0;
 static const float SKIN_MARGIN = 2.0;
 /** @brief World units under a rock's sampled surface the mesh is held in cells with no water near (the sampling is coarse). */
 static const float DEEP_MARGIN = 35.0;
+// The displayed height blends from the carried level to the cell's own over WET_RAMP of its depth and of vanilla's depth
+#ifndef SWE_DISPLAY_BLEND
+#	define SWE_DISPLAY_BLEND 1
+#endif
 
 float Eta(int2 logical, float fallback)
 {
@@ -210,7 +214,15 @@ float LowestVanillaLevel(float2 worldPos)
 	// vanilla level nearby or well under the rock's top, only to keep the plane hidden in it.
 	float height;
 	float carried;
-	if (cellMap.y > WetThreshold && wet) {
+#if SWE_DISPLAY_BLEND
+	// The cell's own level comes in over WET_RAMP of its depth and of vanilla's depth here, as its weight in its
+	// neighbours' carried level does (PoolLevel): never switched
+	const float own = saturate((depth - WetThreshold) / WET_RAMP) * saturate((cellMap.y - WetThreshold) / WET_RAMP);
+	const bool ownLevel = own >= 1.0;
+#else
+	const bool ownLevel = cellMap.y > WetThreshold && wet;
+#endif
+	if (ownLevel) {
 		height = eta;
 	} else {
 		float poolWeight;
@@ -223,6 +235,9 @@ float LowestVanillaLevel(float2 worldPos)
 		// Water on a rock or bank: the depth-weighted mean of the pool's wet cells round it, never perched water's level; as
 		// thin as a film it is the rock's, so the level beside it shows there instead
 		height = lerp(under, nearSum / max(nearCount, 1e-3), saturate(nearCount));
+#if SWE_DISPLAY_BLEND
+		height = lerp(height, eta, own);
+#endif
 	}
 	if (NoiseHeight > 0.0 && cellMap.y > WetThreshold && wet) {
 		const float share = lerp(NoiseStill, NoiseLively, smoothstep(NoiseStillRate, NoiseLivelyRate, Liveliness(logical)));
