@@ -245,6 +245,44 @@ float LoadDepth(Texture2D<float> tex, int2 logical)
 	return tex[LogicalToStorage(clamp(logical, 0, int(GridRes) - 1))];
 }
 
+float FluxDepth(float d)
+{
+	return min(d, MaxDepth);
+}
+
+/** @brief Share of a cell's outgoing fluxes it can pay this step without going negative (1 when it can pay all). */
+float OutflowScale(Texture2D<float> depth, Texture2D<float2> velocity, int2 c)
+{
+	const float d = LoadDepth(depth, c);
+	const float2 here = LoadClamped(velocity, c);
+	const float uE = LoadClamped(velocity, c + int2(1, 0)).x, vN = LoadClamped(velocity, c + int2(0, 1)).y;
+	const float out_ = (max(-here.x, 0.0) + max(uE, 0.0) + max(-here.y, 0.0) + max(vN, 0.0)) * FluxDepth(d);
+	return out_ > 0.0 ? min(1.0, d * CellSize / (out_ * DeltaTime)) : 1.0;
+}
+
+/** @brief Mass flux of velocity v through the face between cell behind and cell ahead: scaled by its upwind cell's outflow share (identical from both sides: conservative). */
+float MassFlux(Texture2D<float> depth, Texture2D<float2> velocity, float v, int2 behind, int2 ahead)
+{
+	const int2 up = v > 0.0 ? behind : ahead;
+	const float f = v * FluxDepth(LoadDepth(depth, up));
+#if SWE_OUTFLOW_LIMIT
+	return f * OutflowScale(depth, velocity, up);
+#else
+	return f;
+#endif
+}
+
+/** @brief The mass flux through the west face of cell c (x), and through its south face (y), from the velocity textures' own face values. */
+float MassFluxX(Texture2D<float> depth, Texture2D<float2> velocity, int2 c)
+{
+	return MassFlux(depth, velocity, LoadClamped(velocity, c).x, c - int2(1, 0), c);
+}
+
+float MassFluxY(Texture2D<float> depth, Texture2D<float2> velocity, int2 c)
+{
+	return MassFlux(depth, velocity, LoadClamped(velocity, c).y, c - int2(0, 1), c);
+}
+
 /** @brief Catmull-Rom weights for the four samples around fractional position t. */
 float4 CatmullRomWeights(float t)
 {

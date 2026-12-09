@@ -501,7 +501,8 @@ namespace FluidFieldSim
 
 	void ShallowWaterSolver::Height(ID3D11DeviceContext* context)
 	{
-		ID3D11ShaderResourceView* srvs[] = { depth[currentDepth].srv.get(), velocity[currentVelocity].srv.get() };
+		// t2: the velocity before the advection (the Forces output), which the advection's own mass fluxes used; the advected one is t1
+		ID3D11ShaderResourceView* srvs[] = { depth[currentDepth].srv.get(), velocity[currentVelocity].srv.get(), velocity[currentVelocity ^ 1].srv.get() };
 		ID3D11UnorderedAccessView* uavs[] = { depth[currentDepth ^ 1].uav.get() };
 		Dispatch(context, heightCS.get(), srvs, uavs);
 		currentDepth ^= 1;

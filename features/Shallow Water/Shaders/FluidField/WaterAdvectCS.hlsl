@@ -23,6 +23,83 @@ float2 V(int2 logical)
 	return LoadClamped(VelocityIn, logical);
 }
 
+#if SWE_MOMENTUM_FLUX
+// Floor of the predicted depth in the final division (Kurganov & Petrova 2007's epsilon), in world units. A small a-priori
+// number, not the wet threshold: that one stalls a dry front (the thin face's velocity is scaled by 2h^2/(h^2 + eps^2))
+static const float KP_EPS = 1e-3;
+
+/** @brief Share of the limited slope used to reconstruct a face's two sides: 0.5 is second order, 0 first-order upwind. */
+static const float SECOND_ORDER = 0.5;
+
+float Minmod(float a, float b)
+{
+	return a * b <= 0.0 ? 0.0 : (abs(a) < abs(b) ? a : b);
+}
+
+/** @brief The mass flux through the west (x) or south (y) face of cell c, the one the height pass moves. */
+float MassFluxComp(int2 c, uint a_component)
+{
+	return a_component == 0 ? MassFluxX(Depth, VelocityIn, c) : MassFluxY(Depth, VelocityIn, c);
+}
+
+/**
+ * @brief The component's value at the point between faces k and k + 1 along a_step (face 0 is a_east), reconstructed from
+ * the upwind side when a_positive (the carrying flux's sign), each side with a minmod-limited slope.
+ */
+float Reconstruct(int2 a_east, uint a_component, int2 a_step, int a_k, bool a_positive)
+{
+	const float v0 = V(a_east + a_k * a_step)[a_component], v1 = V(a_east + (a_k + 1) * a_step)[a_component];
+	const float vBehind = V(a_east + (a_k - 1) * a_step)[a_component], vPast = V(a_east + (a_k + 2) * a_step)[a_component];
+	const float forward = v0 + SECOND_ORDER * Minmod(v0 - vBehind, v1 - v0);
+	const float backward = v1 + SECOND_ORDER * Minmod(v1 - vPast, v0 - v1);
+	return a_positive ? forward : backward;
+}
+
+/**
+ * @brief The new velocity of one face (a_east is the cell ahead of it, a_along / a_across its own axis and the other): the
+ * momentum flux form (Stelling & Duinmeijer 2003) over the two cells' centres. The momentum h*u of the face's control volume
+ * moves with the same mass fluxes the height pass uses; the new u is that momentum over the predicted new depth h*.
+ */
+float Advect(int2 a_east, int2 a_along, int2 a_across, uint a_component)
+{
+	const int2 west = a_east - a_along;
+	const float here = V(a_east)[a_component];
+	const float dtdx = DeltaTime / CellSize;
+	const uint across = 1 - a_component;
+
+	// Mass fluxes along the face's axis at the cells west, ahead and past it; across it at the corners
+	const float qW = MassFluxComp(west, a_component), qE = MassFluxComp(a_east, a_component), qEE = MassFluxComp(a_east + a_along, a_component);
+	const float qLs = MassFluxComp(west, across), qLn = MassFluxComp(west + a_across, across);
+	const float qRs = MassFluxComp(a_east, across), qRn = MassFluxComp(a_east + a_across, across);
+
+	// Predicted depth at the face, from the depth each of its two cells has after the height pass
+	const float hLs = D(west) - dtdx * (qE - qW + qLn - qLs);
+	const float hRs = D(a_east) - dtdx * (qEE - qE + qRn - qRs);
+	const float hstar = 0.5 * (hLs + hRs);
+
+	const float qbL = 0.5 * (qW + qE), qbR = 0.5 * (qE + qEE);
+	const float qN = 0.5 * (qLn + qRn), qS = 0.5 * (qLs + qRs);
+	const float usL = Reconstruct(a_east, a_component, a_along, -1, qbL >= 0.0);
+	const float usR = Reconstruct(a_east, a_component, a_along, 0, qbR >= 0.0);
+	const float usN = Reconstruct(a_east, a_component, a_across, 0, qN >= 0.0);
+	const float usS = Reconstruct(a_east, a_component, a_across, -1, qS >= 0.0);
+
+	const float hbar = 0.5 * (D(west) + D(a_east));
+	const float hu = hbar * here - dtdx * ((qbR * usR - qbL * usL) + (qN * usN - qS * usS));
+	const float next = 2.0 * hstar * hu / (hstar * hstar + max(hstar * hstar, KP_EPS * KP_EPS));
+
+	// Only between wet cells: a face onto a dry one is the velocity pass's (closed or filling)
+	if (D(west) <= WetThreshold || D(a_east) <= WetThreshold)
+		return here;
+#	if SWE_ADV_CLAMP
+	const float lo = min(here, min(V(west)[a_component], V(a_east + a_along)[a_component]));
+	const float hi = max(here, max(V(west)[a_component], V(a_east + a_along)[a_component]));
+	return clamp(next, min(lo, V(a_east - a_across)[a_component]), max(hi, V(a_east + a_across)[a_component]));
+#	else
+	return next;
+#	endif
+}
+#else
 /** @brief Upwind depth on the face between cell a (behind) and cell b (ahead) for a velocity along it. */
 float FaceDepth(float velocity, float depthA, float depthB)
 {
@@ -98,6 +175,7 @@ float Advect(int2 a_east, int2 a_along, int2 a_across, uint a_component)
 	const float hi = max(here, max(V(west)[a_component], V(a_east + a_along)[a_component]));
 	return clamp(next, min(lo, V(a_east - a_across)[a_component]), max(hi, V(a_east + a_across)[a_component]));
 }
+#endif
 
 [numthreads(FLUIDFIELD_GROUP_SIZE, FLUIDFIELD_GROUP_SIZE, 1)] void main(uint2 id : SV_DispatchThreadID) {
 	if (any(id >= GridRes))

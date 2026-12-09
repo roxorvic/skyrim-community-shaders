@@ -16,4 +16,21 @@
 #	define SWE_OBSTACLE_FILM 1
 #endif
 
+// Each cell's outgoing mass fluxes are limited to its content (0: unlimited upwind fluxes, A/B). Read by WaterCommon's
+// MassFlux, which the height and velocity-advection passes share
+#ifndef SWE_OUTFLOW_LIMIT
+#	define SWE_OUTFLOW_LIMIT 1
+#endif
+
+// B7.1: the velocity's advection in flux form (Stelling & Duinmeijer 2003) over the same mass fluxes the height pass uses,
+// which reads the velocity from before the advection (0: the earlier upwind-difference form, with its neighbour clamp)
+#ifndef SWE_MOMENTUM_FLUX
+#	define SWE_MOMENTUM_FLUX 1
+#endif
+
+// With SWE_MOMENTUM_FLUX: hold the advected velocity between its neighbours, as the earlier form always does
+#ifndef SWE_ADV_CLAMP
+#	define SWE_ADV_CLAMP 0
+#endif
+
 #endif
