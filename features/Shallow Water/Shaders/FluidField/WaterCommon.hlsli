@@ -295,6 +295,49 @@ float OutflowScale(Texture2D<float> depth, Texture2D<float2> velocity, int2 c)
 	return out_ > 0.0 ? min(1.0, d * CellSize / (out_ * DeltaTime)) : 1.0;
 }
 
+#if SWE_EDDY_VISCOSITY
+// B8: Lilly's Smagorinsky constant, and the von Karman constant of Elder's bed-generated part
+static const float SMAGORINSKY_CS = 0.17;
+static const float KARMAN = 0.41;
+
+/** @brief A cell's turbulence estimate. strain 1/s, nu world units^2/s (Advect's), uStar / eps / vPrime in SI (m/s, m^2/s^3, m/s). */
+struct Turbulence
+{
+	float strain;  // |S| = sqrt(2 S_ij S_ij) from the staggered faces
+	float nu;      // Smagorinsky (C_s dx)^2 |S| + Elder (kappa / 6) u* h
+	float uStar;   // Manning's u* = sqrt(g) n |u| / h^(1/6) from the cell's own speed
+	float eps;     // nu_s |S|^2 + g n^2 |u|^3 / h^(4/3): shear and bed production
+	float vPrime;  // max(0.85 u*, sqrt(nu_s |S|)): the turbulent velocity
+};
+
+/** @brief The cell-centred velocity (mean of its two faces). A wall or dry neighbour reads the velocity texture as is. */
+float2 CellVelocity(Texture2D<float2> a_velocity, int2 c)
+{
+	return 0.5 * (LoadClamped(a_velocity, c) + float2(LoadClamped(a_velocity, c + int2(1, 0)).x, LoadClamped(a_velocity, c + int2(0, 1)).y));
+}
+
+Turbulence CellTurbulence(Texture2D<float2> a_velocity, Texture2D<float> a_depth, int2 c)
+{
+	const float2 uc = CellVelocity(a_velocity, c);
+	const float dudx = LoadClamped(a_velocity, c + int2(1, 0)).x - LoadClamped(a_velocity, c).x;
+	const float dvdy = LoadClamped(a_velocity, c + int2(0, 1)).y - LoadClamped(a_velocity, c).y;
+	const float dudy = 0.5 * (CellVelocity(a_velocity, c + int2(0, 1)).x - CellVelocity(a_velocity, c - int2(0, 1)).x);
+	const float dvdx = 0.5 * (CellVelocity(a_velocity, c + int2(1, 0)).y - CellVelocity(a_velocity, c - int2(1, 0)).y);
+	Turbulence t;
+	t.strain = sqrt(2.0 * (dudx * dudx + dvdy * dvdy) + (dudy + dvdx) * (dudy + dvdx)) / CellSize;
+
+	const float h = max(LoadDepth(a_depth, c), WetThreshold);
+	const float hMetres = h * METRES_PER_UNIT, speed = length(uc) * METRES_PER_UNIT;
+	t.uStar = sqrt(GRAVITY_SI) * MANNING_N * speed / pow(abs(hMetres), 1.0 / 6.0);
+	const float nuSmag = SMAGORINSKY_CS * SMAGORINSKY_CS * CellSize * CellSize * t.strain;
+	t.nu = nuSmag + KARMAN / 6.0 * t.uStar / METRES_PER_UNIT * h;
+	const float nuSmagSI = nuSmag * METRES_PER_UNIT * METRES_PER_UNIT;
+	t.eps = nuSmagSI * t.strain * t.strain + GRAVITY_SI * MANNING_N * MANNING_N * speed * speed * speed / pow(abs(hMetres), 4.0 / 3.0);
+	t.vPrime = max(0.85 * t.uStar, sqrt(nuSmagSI * t.strain));
+	return t;
+}
+#endif
+
 /** @brief Mass flux of velocity v through the face between cell behind and cell ahead: scaled by its upwind cell's outflow share (identical from both sides: conservative). */
 float MassFlux(Texture2D<float> depth, Texture2D<float2> velocity, float v, int2 behind, int2 ahead)
 {

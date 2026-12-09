@@ -55,6 +55,44 @@ float Reconstruct(int2 a_east, uint a_component, int2 a_step, int a_k, bool a_po
 	return a_positive ? forward : backward;
 }
 
+#	if SWE_EDDY_VISCOSITY
+/** @brief Cell's eddy viscosity (WaterCommon's CellTurbulence), by logical cell. */
+float Nu(int2 c)
+{
+	return CellTurbulence(VelocityIn, Depth, c).nu;
+}
+
+/**
+ * @brief B8: the conservative depth-weighted mixing of one face's momentum, sum over neighbour faces of nu_e h_e (u_nb - u) /
+ * dx^2. Along its axis the link sits at a cell (its depth and viscosity); across, between the two faces (their mean). Only
+ * links between wet cells count: a dry cell or a wall (depth 0) closes it.
+ */
+float EddyMixing(int2 a_east, int2 a_along, int2 a_across, uint a_component)
+{
+	const int2 west = a_east - a_along;
+	const float here = V(a_east)[a_component];
+	const float hW = D(west), hE = D(a_east);
+	const float wet = WetThreshold;
+	float sum = 0.0;
+	// Along: the cell ahead of the face (link to the face past it), the cell behind (link to the face before it)
+	const float hEE = D(a_east + a_along), hWW = D(west - a_along);
+	if (hE > wet && hEE > wet)
+		sum += Nu(a_east) * hE * (V(a_east + a_along)[a_component] - here);
+	if (hW > wet && hWW > wet)
+		sum += Nu(west) * hW * (V(a_east - a_along)[a_component] - here);
+	// Across: the faces beside it, each over its own two cells
+	const float nuOwn = 0.5 * (Nu(west) + Nu(a_east)), hOwn = 0.5 * (hW + hE);
+	[unroll] for (int s = -1; s <= 1; s += 2)
+	{
+		const int2 off = s * a_across;
+		const float hA = D(west + off), hB = D(a_east + off);
+		if (hW > wet && hE > wet && hA > wet && hB > wet)
+			sum += 0.5 * (nuOwn + 0.5 * (Nu(west + off) + Nu(a_east + off))) * 0.5 * (hOwn + 0.5 * (hA + hB)) * (V(a_east + off)[a_component] - here);
+	}
+	return sum / (CellSize * CellSize);
+}
+#	endif
+
 /**
  * @brief The new velocity of one face (a_east is the cell ahead of it, a_along / a_across its own axis and the other): the
  * momentum flux form (Stelling & Duinmeijer 2003) over the two cells' centres. The momentum h*u of the face's control volume
@@ -85,7 +123,10 @@ float Advect(int2 a_east, int2 a_along, int2 a_across, uint a_component)
 	const float usS = Reconstruct(a_east, a_component, a_across, -1, qS >= 0.0);
 
 	const float hbar = 0.5 * (D(west) + D(a_east));
-	const float hu = hbar * here - dtdx * ((qbR * usR - qbL * usL) + (qN * usN - qS * usS));
+	float hu = hbar * here - dtdx * ((qbR * usR - qbL * usL) + (qN * usN - qS * usS));
+#	if SWE_EDDY_VISCOSITY
+	hu += DeltaTime * EddyMixing(a_east, a_along, a_across, a_component);
+#	endif
 	const float next = 2.0 * hstar * hu / (hstar * hstar + max(hstar * hstar, KP_EPS * KP_EPS));
 
 	// Only where water goes: a face onto a dry cell is the velocity pass's (closed or filling)

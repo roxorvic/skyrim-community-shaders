@@ -46,4 +46,10 @@
 #	define SWE_OVERSHOOT_EASE 0
 #endif
 
+// B8: eddy viscosity (Smagorinsky + Elder) in the velocity's advection, and the cell turbulence estimate (WaterCommon's
+// CellTurbulence) that the forces and foam passes read. 0: no mixing term
+#ifndef SWE_EDDY_VISCOSITY
+#	define SWE_EDDY_VISCOSITY 1
+#endif
+
 #endif
