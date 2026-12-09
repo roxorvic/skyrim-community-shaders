@@ -334,6 +334,16 @@ void FluidFieldShallowWater::Prepass()
 	// Ease the simulated water in once it has outputs, rather than switching from vanilla at once
 	waterFade = waterShaderData.Enabled ? std::min(1.0f, waterFade + deltaTime / FADE_IN_SECONDS) : 0.0f;
 	if (settings.FarWater) {
+		// R6 two-way nesting: the far level takes the near level's water where the near level covers it, clear of its sponge
+		// (false: one-way, the far level runs its own copy of the river under the near level)
+		constexpr bool NEST_RESTRICT = true;
+		// shortcut: whole Far Water Scales only (the default 8); a fractional one would need area-weighted overlaps
+		if (NEST_RESTRICT && waterShaderData.Enabled && waterShaderData.FarEnabled && settings.FarWaterScale == std::round(settings.FarWaterScale)) {
+			const float nearCell = settings.WaterSize / static_cast<float>(settings.WaterResolution);
+			globals::profiler->BeginPass("FluidFieldShallowWater::Water Restrict");
+			farWater.solver.Restrict(context, nearWater.solver, static_cast<uint32_t>(settings.FarWaterScale), static_cast<uint32_t>(std::ceil(NEAR_SPONGE_WIDTH / nearCell)));
+			globals::profiler->EndPass();
+		}
 		StepWater(context, farWater, false, settings.WaterResolution, settings.WaterSize * settings.FarWaterScale, playerPos, deltaTime);
 	} else if (farWater.solver.HasResources()) {
 		farWater.solver.ReleaseResources();

@@ -169,6 +169,12 @@ namespace FluidFieldSim
 		 */
 		void Reach(ID3D11DeviceContext* context);
 
+		/**
+		 * @brief R6 two-way nesting (WaterRestrictCS): this coarser level's water on the cells a_fine covers, clear of
+		 * a_fineMargin fine cells from its edge, becomes a_fine's (volume-exact). Both must have stepped; the lattices share
+		 * the world origin and a_ratio fine cells make one of this level's. Does nothing if the shader failed to compile.
+		 */
+		void Restrict(ID3D11DeviceContext* context, const ShallowWaterSolver& a_fine, std::uint32_t a_ratio, std::uint32_t a_fineMargin);
 		/** @brief Writes the surface and flow outputs from the latest state. */
 		bool WriteOutputs(ID3D11DeviceContext* context);
 
@@ -255,6 +261,17 @@ namespace FluidFieldSim
 			float spongeRelax;
 		};
 		static_assert(sizeof(WaterConstants) == 160);
+		// Matches RestrictCB in WaterRestrictCS.hlsl
+		struct alignas(16) RestrictConstants
+		{
+			std::int32_t fineGridMin[2];
+			std::uint32_t fineRes;
+			std::uint32_t ratio;
+			std::int32_t coarseGridMin[2];
+			std::uint32_t coarseRes;
+			std::uint32_t fineMargin;
+		};
+		static_assert(sizeof(RestrictConstants) == 32);
 
 		static Layer CreateNoise(ID3D11Device* device, std::uint32_t a_seed, const NameFn& name, const char* label);
 		static Layer CreateLayer(ID3D11Device* device, std::uint32_t resolution, DXGI_FORMAT format, const NameFn& name, const char* label, bool unordered = true);
@@ -301,6 +318,7 @@ namespace FluidFieldSim
 
 		winrt::com_ptr<ID3D11Buffer> gridConstants;
 		winrt::com_ptr<ID3D11Buffer> waterConstants;
+		winrt::com_ptr<ID3D11Buffer> restrictConstants;
 		winrt::com_ptr<ID3D11Buffer> emitterBuffer;
 		winrt::com_ptr<ID3D11ShaderResourceView> emitterSRV;
 		winrt::com_ptr<ID3D11Buffer> fallCurrentBuffer;
@@ -333,6 +351,7 @@ namespace FluidFieldSim
 		winrt::com_ptr<ID3D11ComputeShader> reachSumCS;  ///< Optional: Reach() is skipped without the three
 		winrt::com_ptr<ID3D11ComputeShader> reachSolveCS;
 		winrt::com_ptr<ID3D11ComputeShader> reachSmoothCS;
+		winrt::com_ptr<ID3D11ComputeShader> restrictCS;  ///< Optional: Restrict() is skipped without it
 
 		std::int32_t prevGridMin[2]{};
 		float simTime = 0.0f;  ///< Seconds simulated since the last reset

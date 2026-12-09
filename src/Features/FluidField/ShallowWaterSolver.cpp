@@ -152,6 +152,9 @@ namespace FluidFieldSim
 		cbDesc.ByteWidth = sizeof(WaterConstants);
 		winrt::check_hresult(device->CreateBuffer(&cbDesc, nullptr, waterConstants.put()));
 		name(waterConstants.get(), "FluidField::WaterConstants");
+		cbDesc.ByteWidth = sizeof(RestrictConstants);
+		winrt::check_hresult(device->CreateBuffer(&cbDesc, nullptr, restrictConstants.put()));
+		name(restrictConstants.get(), "FluidField::WaterRestrictConstants");
 
 		D3D11_BUFFER_DESC emitterDesc{
 			.ByteWidth = sizeof(WaterEmitter) * MAX_EMITTERS,
@@ -259,6 +262,7 @@ namespace FluidFieldSim
 			{ &reachSumCS, L"WaterReachSumCS.hlsl" },
 			{ &reachSolveCS, L"WaterReachSolveCS.hlsl" },
 			{ &reachSmoothCS, L"WaterReachSmoothCS.hlsl" },
+			{ &restrictCS, L"WaterRestrictCS.hlsl" },
 		};
 		for (auto& [program, fileName] : shaders) {
 			if (auto shader = compile(fileName))
@@ -284,6 +288,7 @@ namespace FluidFieldSim
 		reachSumCS = nullptr;
 		reachSolveCS = nullptr;
 		reachSmoothCS = nullptr;
+		restrictCS = nullptr;
 	}
 
 	void ShallowWaterSolver::ReleaseResources()
@@ -301,6 +306,7 @@ namespace FluidFieldSim
 		obstacles = {};
 		gridConstants = nullptr;
 		waterConstants = nullptr;
+		restrictConstants = nullptr;
 		emitterBuffer = nullptr;
 		emitterSRV = nullptr;
 		fallCurrentBuffer = nullptr;
@@ -618,6 +624,30 @@ namespace FluidFieldSim
 
 		ID3D11UnorderedAccessView* nullUAVs[3] = {};
 		context->CSSetUnorderedAccessViews(MAX_UAVS, 3, nullUAVs, nullptr);
+		EndStep(context);
+	}
+
+	void ShallowWaterSolver::Restrict(ID3D11DeviceContext* context, const ShallowWaterSolver& a_fine, std::uint32_t a_ratio, std::uint32_t a_fineMargin)
+	{
+		if (!restrictCS || !stepped || !a_fine.stepped || a_fine.resolution <= 2 * a_fineMargin)
+			return;
+		const RestrictConstants data{
+			.fineGridMin = { a_fine.prevGridMin[0], a_fine.prevGridMin[1] },
+			.fineRes = a_fine.resolution,
+			.ratio = a_ratio,
+			.coarseGridMin = { prevGridMin[0], prevGridMin[1] },
+			.coarseRes = resolution,
+			.fineMargin = a_fineMargin
+		};
+		UpdateBuffer(context, restrictConstants.get(), &data, sizeof(data));
+		ID3D11Buffer* cb = restrictConstants.get();
+		context->CSSetConstantBuffers(0, 1, &cb);
+		ID3D11ShaderResourceView* srvs[] = { a_fine.depth[a_fine.currentDepth].srv.get(), a_fine.velocity[a_fine.currentVelocity].srv.get(),
+			depth[currentDepth].srv.get(), velocity[currentVelocity].srv.get() };
+		ID3D11UnorderedAccessView* uavs[] = { depth[currentDepth ^ 1].uav.get(), velocity[currentVelocity ^ 1].uav.get() };
+		Dispatch(context, restrictCS.get(), srvs, uavs);
+		currentDepth ^= 1;
+		currentVelocity ^= 1;
 		EndStep(context);
 	}
 

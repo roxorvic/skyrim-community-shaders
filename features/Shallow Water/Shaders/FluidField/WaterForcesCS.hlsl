@@ -84,6 +84,23 @@ float4 SampleNest(Texture2D<float4> a_texture, float2 a_worldPos)
 	const float4 v01 = a_texture[uint2((c + int2(0, 1)) & mask)], v11 = a_texture[uint2((c + int2(1, 1)) & mask)];
 	return lerp(lerp(v00, v10, t.x), lerp(v01, v11, t.x), t.y);
 }
+
+// R6: cells entering the near level start as the far level's water (NestState), not vanilla's, so a scrolled-in strip
+// carries no step against the level beside it (0: vanilla water)
+#	ifndef SWE_NEST_SEED
+#		define SWE_NEST_SEED 1
+#	endif
+
+/** @brief The far level's water on this cell's bed, as the sponge's target below (mirrors it). False where it has none. */
+bool NestState(float2 a_worldPos, float a_mapBed, float a_bed, out float a_depth, out float2 a_velocity)
+{
+	const float4 far = SampleNest(NestSurface, a_worldPos);
+	const float eta = RefZ + far.z;
+	const float farDepth = max(eta - a_mapBed, 0.0);  // The far level's bed is the map's
+	a_depth = max(eta - a_bed, 0.0);
+	a_velocity = SampleNest(NestFlow, a_worldPos).xy * min(1.0, pow(abs(a_depth / max(farDepth, WetThreshold)), 2.0 / 3.0));
+	return far.w > 0.0;
+}
 #endif
 static const float PI = 3.14159265;
 // Share of a landing's Gaussian foot kept ahead of its sheet: 1 - erfc(FOOT_AHEAD) / 2
@@ -262,6 +279,16 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 	bool kept = HistoryValid != 0 && all(cell >= PrevGridMin) && all(cell < PrevGridMin + int(GridRes));
 	float depth = kept ? DepthIn[id] : vanillaDepth;
 	float2 velocity = kept ? VelocityIn[id] : restVelocity;
+#if SWE_RUNTIME_Q && SWE_NEST_SEED
+	if (!kept && NestEnabled > 0.5) {
+		float nestDepth;
+		float2 nestVelocity;
+		if (NestState(worldPos, map.x, bed, nestDepth, nestVelocity)) {
+			depth = nestDepth;
+			velocity = nestVelocity;
+		}
+	}
+#endif
 
 	if (kept) {
 		float oldBed = CellMapIn[id].x;
