@@ -1000,8 +1000,16 @@ void FluidFieldShallowWater::StepWater(ID3D11DeviceContext* a_context, WaterLeve
 
 	// B4: the river's discharge per link (ReachDischarge), rebuilt when the feeding map's inputs change. Each level takes the
 	// station of its own map's texels, and its reach passes measure the conveyance on its own bed
-	if (a_near != settings.FarWater)
-		reaches.Update(map.GetData(), map.GetPlaneKeys(), levelSolver.GetMapResolution(), map.GetOrigin(), {}, map.GetBuiltVersion(), a_deltaTime);
+	if (a_near != settings.FarWater) {
+		fallEnds.clear();
+		fallSources.AppendFallEnds(fallEnds);
+		// A rescan that moves the falls rebuilds too, so the fall discharges stay aligned with them
+		uint64_t reachVersion = map.GetBuiltVersion();
+		for (const auto& ends : fallEnds)
+			for (const float value : { ends.brink[0], ends.brink[1], ends.landing[0], ends.landing[1], ends.halfWidth, ends.hasBrink ? 1.0f : 0.0f, ends.hasLanding ? 1.0f : 0.0f })
+				reachVersion = (reachVersion ^ static_cast<uint64_t>(static_cast<int64_t>(std::round(value)))) * 1099511628211ull;
+		reaches.Update(map.GetData(), map.GetPlaneKeys(), levelSolver.GetMapResolution(), map.GetOrigin(), fallEnds, reachVersion, a_deltaTime);
+	}
 	{
 		const bool reindex = !levelSolver.HasReaches() || mapCompleted || a_level.reachRebuild != reaches.GetRebuildCount();
 		if (reindex) {
@@ -1044,6 +1052,10 @@ void FluidFieldShallowWater::StepWater(ID3D11DeviceContext* a_context, WaterLeve
 	fallCurrents.clear();
 	fallSources.AppendCurrents(fallCurrents, settings.FallPush);
 	params.fallCurrents = fallCurrents;
+	// B4.5: what each carries. Falls Push scales their foam and unrest only (the currents' strength), never their water
+	fallDischarges.clear();
+	fallSources.AppendDischarges(fallDischarges, settings.FallPush, reaches.GetFallDischarges());
+	params.fallDischarges = fallDischarges;
 	// Snapped, so it changes rarely: last frame's copies are read against the RefZ they were written with
 	const float refZ = 256.0f * std::round(a_playerPos.z / 256.0f);
 	params.refZ = refZ;

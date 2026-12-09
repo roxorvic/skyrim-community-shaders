@@ -60,6 +60,18 @@ static const float FOOT_AHEAD = 0.5;
 // falls its current; a straight plunge has none to give
 static const float FALL_CARRY = 0.5;
 static const float FALL_CARRY_RATE = 4.0;
+
+// B4.5: the falls move the river's own discharge. A landing pours its fall's Q (FallDischarges, m³/s from ReachDischarge's
+// reconciliation, else the width rule) over its foot, its momentum mixed in exactly; a brink drains through a weir whose
+// crest sits 1.5 h_c under its level (Henderson 1966 §6; Rouse 1936), so at vanilla's level it takes exactly Q. FALL_POUR,
+// FALL_CARRY and the brink's FALL_DRAIN go; the impact noise stays (B9), scaled by Strength (Falls Push: foam and unrest only)
+#ifndef SWE_FALL_Q
+#	define SWE_FALL_Q 0
+#endif
+StructuredBuffer<float> FallDischarges : register(t17);  // m³/s per FallCurrents entry
+static const float PI = 3.14159265;
+// Share of a landing's Gaussian foot kept ahead of its sheet: 1 - erfc(FOOT_AHEAD) / 2
+static const float FOOT_KEPT = 0.76025;
 // Nothing else holds the level: the water keeps what the falls, the brinks and the grid's edge give and take. Only what
 // stands more than LEVEL_CAP (world units) over vanilla's level, or LEVEL_FLOOR under it, is eased back, LEVEL_EASE of it
 // a second (LEVEL_CAP_EASE over the cap: at 2 the current held walls 25-56 cm over it at rocks and a wading actor). The
@@ -135,11 +147,31 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 			const float force = 1.0 + 0.6 * ValueNoise(float3(a_worldPos / 300.0 - 11.3, SimTime * 0.5));
 			const float push = FALL_IMPACT * force * clamp(hit, -1.0, 1.0);
 			const float w = c.Strength * exp(-foot);
+#if SWE_FALL_Q
+			// Q in units³/s over the foot's Gaussian (its integral π · HalfWidth · FALL_FOOT, the part ahead of the sheet)
+			const float rate = FallDischarges[i] / (METRES_PER_UNIT * METRES_PER_UNIT * METRES_PER_UNIT) * exp(-foot) /
+			                   (PI * max(c.HalfWidth, 1.0) * FALL_FOOT * (ahead ? FOOT_KEPT : 1.0));
+			pour += rate + w * (push < 0.0 ? push * saturate(a_depth / IMPACT_DEEP) : push);
+			a_carry += c.Direction * (c.Kind * 100.0) * rate;
+			a_carryWeight += rate;
+#else
 			pour += w * (FALL_POUR + (push < 0.0 ? push * saturate(a_depth / IMPACT_DEEP) : push));
 			a_carry += c.Direction * (c.Kind * 100.0 * FALL_CARRY) * w;
 			a_carryWeight += w;
-		} else
+#endif
+		} else {
+#if SWE_FALL_Q
+			// Weir over its width 2 · HalfWidth, spread over the brink's disc (integral π HalfWidth²), all in metres
+			const float width = 2.0 * max(c.HalfWidth, 1.0) * METRES_PER_UNIT;
+			const float q = FallDischarges[i] / width;
+			const float criticalDepth = pow(q * q / GRAVITY_SI, 1.0 / 3.0);
+			const float head = max(a_eta - (c.Level - 1.5 * criticalDepth / METRES_PER_UNIT), 0.0) * METRES_PER_UNIT;
+			const float drain = 0.5443311 * sqrt(GRAVITY_SI) * pow(head, 1.5) * width;  // (2/3)^{3/2} √g H^{3/2} · width, m³/s
+			pour -= drain / (METRES_PER_UNIT * METRES_PER_UNIT * METRES_PER_UNIT) * exp(-foot) / (PI * max(c.HalfWidth * c.HalfWidth, 1.0));
+#else
 			pour -= FALL_DRAIN * exp(-foot) * max(a_eta - (a_level - BRINK_DROP), 0.0);
+#endif
+		}
 	}
 	return pour;
 }
@@ -230,9 +262,17 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 	if (vanillaWet) {
 		float2 fallCarry;
 		float fallCarryWeight;
+		const float before = depth;
 		depth = max(depth + FallPour(worldPos, map.y, bed + depth, depth, fallCarry, fallCarryWeight) * DeltaTime, 0.0);
+#if SWE_FALL_Q
+		// The poured water's momentum, mixed exactly: v += dm / (m + dm) · (V_in − v)
+		const float added = fallCarryWeight * DeltaTime;
+		if (added > 0.0)
+			velocity += added / max(before + added, 1e-6) * (fallCarry / fallCarryWeight - velocity);
+#else
 		if (fallCarryWeight > 1e-3)
 			velocity = lerp(velocity, fallCarry / fallCarryWeight, saturate(FALL_CARRY_RATE * min(fallCarryWeight, 1.0) * DeltaTime));
+#endif
 	}
 
 	if (kept)

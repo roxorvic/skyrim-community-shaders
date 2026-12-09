@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ReachDischarge.h"
 #include "ShallowWaterSolver.h"
 
 #include <cstdint>
@@ -42,6 +43,14 @@ namespace FluidFieldSim
 		/** @brief The landings and brinks as the solver's sources and sinks of water (WaterParams::fallCurrents). */
 		void AppendCurrents(std::vector<WaterFallCurrent>& a_currents, float a_strength) const;
 
+		/** @brief Each landing with the brink it falls from (if any), then each brink that feeds no landing, for ReachDischarge. */
+		void AppendFallEnds(std::vector<ReachDischarge::FallEnds>& a_ends) const;
+		/**
+		 * @brief The discharge (m³/s) of each AppendCurrents entry, in its order: a landing's from a_fallQ (aligned with
+		 * AppendFallEnds), a brink's the sum of what leaves over it; the width rule where a_fallQ gives none.
+		 */
+		void AppendDischarges(std::vector<float>& a_discharges, float a_strength, std::span<const float> a_fallQ) const;
+
 		void Clear();
 
 		const std::vector<Fall>& GetFalls() const { return falls; }
@@ -73,6 +82,7 @@ namespace FluidFieldSim
 		std::vector<Fall> falls;
 		std::vector<Fall> landings;  ///< Every landing kept for the currents (falls holds the nearest few)
 		std::vector<Fall> brinks;
+		std::vector<int> landingBrink;  ///< Per landing, the brink it falls from (index into brinks), or -1
 		uint32_t updatesUntilScan = 0;
 	};
 }

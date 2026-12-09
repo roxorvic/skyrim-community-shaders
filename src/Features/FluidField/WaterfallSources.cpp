@@ -27,6 +27,8 @@ namespace FluidFieldSim
 		constexpr std::size_t MAX_POINTS = 512;
 		/** @brief Bodies landing closer than this are one fall. */
 		constexpr float MERGE_DISTANCE = 400.0f;
+		/// shortcut: a landing's brink is the nearest brink over it within MERGE_DISTANCE or the fall's height horizontally;
+		/// pair them by body instead if falls side by side ever mix up
 		/** @brief Narrowest a fall's plunge counts as, world units. */
 		constexpr float MIN_WIDTH = 96.0f;
 
@@ -72,6 +74,7 @@ namespace FluidFieldSim
 		falls.clear();
 		landings.clear();
 		brinks.clear();
+		landingBrink.clear();
 		updatesUntilScan = 0;
 	}
 
@@ -336,6 +339,18 @@ namespace FluidFieldSim
 		}
 		falls.assign(landings.begin(), landings.begin() + std::min(landings.size(), MAX_FALLS));
 
+		landingBrink.assign(landings.size(), -1);
+		for (std::size_t l = 0; l < landings.size(); l++) {
+			float best = std::max(MERGE_DISTANCE, landings[l].height);
+			for (std::size_t b = 0; b < brinks.size(); b++) {
+				const float distance = std::hypot(brinks[b].plunge[0] - landings[l].plunge[0], brinks[b].plunge[1] - landings[l].plunge[1]);
+				if (brinks[b].plunge[2] > landings[l].plunge[2] + MIN_DROP && distance <= best) {
+					best = distance;
+					landingBrink[l] = static_cast<int>(b);
+				}
+			}
+		}
+
 		// Forget bodies that unloaded
 		for (auto it = bodies.begin(); it != bodies.end();) {
 			auto* form = RE::TESForm::LookupByID(it->first);
@@ -358,6 +373,53 @@ namespace FluidFieldSim
 					.strength = a_strength * (kind == 0 ? LandingSize(f.width, f.height) : 1.0f),
 					.level = f.plunge[2],
 					.kind = kind == 0 ? 1.0f : -1.0f });
+		}
+	}
+
+	void WaterfallSources::AppendFallEnds(std::vector<ReachDischarge::FallEnds>& a_ends) const
+	{
+		std::vector<bool> paired(brinks.size(), false);
+		for (std::size_t l = 0; l < landings.size(); l++) {
+			const auto& landing = landings[l];
+			ReachDischarge::FallEnds ends{ .landing = { landing.plunge[0], landing.plunge[1] }, .landingLevel = landing.plunge[2], .halfWidth = 0.5f * landing.width, .hasLanding = true };
+			if (const int b = l < landingBrink.size() ? landingBrink[l] : -1; b >= 0) {
+				ends.brink[0] = brinks[b].plunge[0];
+				ends.brink[1] = brinks[b].plunge[1];
+				ends.brinkLevel = brinks[b].plunge[2];
+				ends.hasBrink = true;
+				paired[b] = true;
+			}
+			a_ends.push_back(ends);
+		}
+		for (std::size_t b = 0; b < brinks.size(); b++)
+			if (!paired[b])
+				a_ends.push_back({ .brink = { brinks[b].plunge[0], brinks[b].plunge[1] }, .brinkLevel = brinks[b].plunge[2], .halfWidth = 0.5f * brinks[b].width, .hasBrink = true });
+	}
+
+	void WaterfallSources::AppendDischarges(std::vector<float>& a_discharges, float a_strength, std::span<const float> a_fallQ) const
+	{
+		// Lacey's width rule (ReachDischarge) where the reconciliation gave a fall none
+		const auto widthRule = [](float a_width) {
+			const float w = a_width * 0.01428f / 4.75f;
+			return w * w;
+		};
+		const auto fallQ = [&](std::size_t a_end) { return a_end < a_fallQ.size() ? a_fallQ[a_end] : 0.0f; };
+		if (a_strength > 0.0f) {
+			for (std::size_t l = 0; l < landings.size(); l++)
+				a_discharges.push_back(fallQ(l) > 0.0f ? fallQ(l) : widthRule(landings[l].width));
+		}
+		std::size_t lone = landings.size();
+		for (std::size_t b = 0; b < brinks.size(); b++) {
+			float q = 0.0f;
+			bool paired = false;
+			for (std::size_t l = 0; l < landings.size(); l++)
+				if (l < landingBrink.size() && landingBrink[l] == static_cast<int>(b)) {
+					q += fallQ(l);
+					paired = true;
+				}
+			if (!paired)
+				q = fallQ(lone++);
+			a_discharges.push_back(q > 0.0f ? q : widthRule(brinks[b].width));
 		}
 	}
 

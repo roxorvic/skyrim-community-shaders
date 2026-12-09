@@ -243,8 +243,10 @@ private:
 	/// B4: the river's discharge per link, shared by both levels; fed by the far level's map when there is one
 	FluidFieldSim::ReachDischarge reaches;
 	FluidFieldSim::VanillaFoam vanillaFoam;
-	std::vector<FluidFieldSim::WaterFallCurrent> fallCurrents;  ///< This step's landings and brinks
-	std::vector<FluidFieldSim::WaterEmitter> levelEmitters;     ///< This level's emitters: wakes and waterfalls
+	std::vector<FluidFieldSim::WaterFallCurrent> fallCurrents;      ///< This step's landings and brinks
+	std::vector<float> fallDischarges;                              ///< Their discharges, m³/s (B4.5)
+	std::vector<FluidFieldSim::ReachDischarge::FallEnds> fallEnds;  ///< The falls' ends, for the reaches
+	std::vector<FluidFieldSim::WaterEmitter> levelEmitters;         ///< This level's emitters: wakes and waterfalls
 
 	/** @brief Creates a level's GPU resources and shaders as needed; false if it cannot run. */
 	bool EnsureWater(WaterLevel& a_level, uint32_t a_resolution, float a_size, bool a_obstacles);

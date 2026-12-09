@@ -16,13 +16,14 @@ namespace FluidFieldSim
 		constexpr std::uint32_t GROUP_SIZE = 8;  // FLUIDFIELD_GROUP_SIZE in Common.hlsli
 		constexpr std::uint32_t MAX_SRVS = 4;    // t0..t3; the map sits at t4, fine detail at t5, the flowmap at t6
 		constexpr std::uint32_t MAP_SLOT = 4;
-		constexpr std::uint32_t BOUND_SRVS = 17;         // Slots t0..t16, up to the reach stations
+		constexpr std::uint32_t BOUND_SRVS = 18;         // Slots t0..t17, up to the falls' discharges
 		constexpr std::uint32_t NOISE_SLOT = 9;          // The slow-water noise's two tiles (t9, t10), read by the output pass
 		constexpr std::uint32_t FALL_CURRENT_SLOT = 11;  // The falls' landings and brinks, read by the forces and output passes
 		constexpr std::uint32_t FOAM_SLOT = 7;           // The foam pass reads last step's foam here
 		constexpr std::uint32_t MAX_UAVS = 3;
 		constexpr std::uint32_t REACH_SLOT = 12;    // PlaneMap, Reaches, ReachState (t12..t14), FluidField/Reach.hlsli
 		constexpr std::uint32_t STATION_SLOT = 16;  // Stations
+		constexpr std::uint32_t FALL_DISCHARGE_SLOT = 17;
 
 		ID3D11ShaderResourceView* const NULL_SRVS[BOUND_SRVS] = {};
 		ID3D11UnorderedAccessView* const NULL_UAVS[MAX_UAVS] = {};
@@ -173,6 +174,12 @@ namespace FluidFieldSim
 		emitterSRVDesc.Buffer.NumElements = MAX_FALL_CURRENTS;
 		winrt::check_hresult(device->CreateShaderResourceView(fallCurrentBuffer.get(), &emitterSRVDesc, fallCurrentSRV.put()));
 		name(fallCurrentSRV.get(), "FluidField::WaterFallCurrents SRV");
+		emitterDesc.ByteWidth = sizeof(float) * MAX_FALL_CURRENTS;
+		emitterDesc.StructureByteStride = sizeof(float);
+		winrt::check_hresult(device->CreateBuffer(&emitterDesc, nullptr, fallDischargeBuffer.put()));
+		name(fallDischargeBuffer.get(), "FluidField::WaterFallDischarges");
+		winrt::check_hresult(device->CreateShaderResourceView(fallDischargeBuffer.get(), &emitterSRVDesc, fallDischargeSRV.put()));
+		name(fallDischargeSRV.get(), "FluidField::WaterFallDischarges SRV");
 
 		// The river network (ReachDischarge) and the reach passes' sums and state, all starting at zero
 		emitterDesc.ByteWidth = sizeof(WaterReach) * ReachDischarge::MAX_REACHES;
@@ -278,6 +285,8 @@ namespace FluidFieldSim
 		emitterSRV = nullptr;
 		fallCurrentBuffer = nullptr;
 		fallCurrentSRV = nullptr;
+		fallDischargeBuffer = nullptr;
+		fallDischargeSRV = nullptr;
 		planeMap = {};
 		reachBuffer = nullptr;
 		reachSRV = nullptr;
@@ -435,6 +444,8 @@ namespace FluidFieldSim
 			UpdateBuffer(context, emitterBuffer.get(), emitters.data(), sizeof(WaterEmitter) * emitterCount);
 		if (fallCurrentCount > 0)
 			UpdateBuffer(context, fallCurrentBuffer.get(), params.fallCurrents.data(), sizeof(WaterFallCurrent) * fallCurrentCount);
+		if (const auto count = std::min<std::size_t>(params.fallDischarges.size(), fallCurrentCount); count > 0)
+			UpdateBuffer(context, fallDischargeBuffer.get(), params.fallDischarges.data(), sizeof(float) * count);
 
 		prevGridMin[0] = grid.gridMin[0];
 		prevGridMin[1] = grid.gridMin[1];
@@ -452,8 +463,8 @@ namespace FluidFieldSim
 		context->CSSetShaderResources(FALL_CURRENT_SLOT, 1, &fallCurrents);
 		ID3D11ShaderResourceView* reachSRVs[] = { planeMap.srv.get(), reachSRV.get(), reachStateSRV.get() };
 		context->CSSetShaderResources(REACH_SLOT, 3, reachSRVs);
-		ID3D11ShaderResourceView* stations = stationSRV.get();
-		context->CSSetShaderResources(STATION_SLOT, 1, &stations);
+		ID3D11ShaderResourceView* stations[] = { stationSRV.get(), fallDischargeSRV.get() };
+		context->CSSetShaderResources(STATION_SLOT, 2, stations);
 	}
 
 	void ShallowWaterSolver::EndStep(ID3D11DeviceContext* context)

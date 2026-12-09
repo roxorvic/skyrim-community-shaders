@@ -69,6 +69,8 @@ namespace FluidFieldSim
 		float seedCellSize = 0.0f;
 		/// The falls' landings and brinks: where water comes into the sim and leaves it
 		std::span<const WaterFallCurrent> fallCurrents;
+		/// Each fall current's discharge, m³/s (WaterForcesCS FallDischarges, under SWE_FALL_Q)
+		std::span<const float> fallDischarges;
 		float refZ = 0.0f;  ///< World height the surface output's height is stored against (FluidFieldSettings::RefZ)
 		/// The still-water noise on the surface handed over (WaterOutputCS): world units at full strength (0: none), the shares
 		/// of it on a still and on a lively surface, and the rates (world units per second its depth changes by) between them
@@ -287,6 +289,8 @@ namespace FluidFieldSim
 		winrt::com_ptr<ID3D11ShaderResourceView> emitterSRV;
 		winrt::com_ptr<ID3D11Buffer> fallCurrentBuffer;
 		winrt::com_ptr<ID3D11ShaderResourceView> fallCurrentSRV;
+		winrt::com_ptr<ID3D11Buffer> fallDischargeBuffer;  ///< float × MAX_FALL_CURRENTS
+		winrt::com_ptr<ID3D11ShaderResourceView> fallDischargeSRV;
 		winrt::com_ptr<ID3D11Buffer> reachBuffer;  ///< WaterReach × MAX_REACHES
 		winrt::com_ptr<ID3D11ShaderResourceView> reachSRV;
 		winrt::com_ptr<ID3D11Buffer> stationBuffer;  ///< WaterStation × MAX_STATIONS
