@@ -216,6 +216,7 @@ namespace FluidFieldSim
 			Rebuild(a_map, a_keys, a_res, a_origin, a_falls);
 			built = true;
 			builtVersion = a_inputVersion;
+			rebuildCount++;
 			changed = true;
 		}
 		for (std::size_t r = 0; r < reaches.size(); r++) {
@@ -229,6 +230,7 @@ namespace FluidFieldSim
 				discharge = targets[r];
 			changed = changed || blend > 0.0f;
 		}
+		changeCount += changed;
 		return changed;
 	}
 

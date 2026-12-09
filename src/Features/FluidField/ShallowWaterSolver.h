@@ -111,11 +111,13 @@ namespace FluidFieldSim
 		/** @brief Uploads mapResolution^2 (bed, surface) pairs, toroidal: lattice point (x, y) at texel (x mod res, y mod res). */
 		void UploadMap(ID3D11DeviceContext* context, std::span<const float> bedAndSurface, float mapSpacing);
 		bool HasMap() const { return mapUploaded; }
+		/** @brief A station map was uploaded since the last reset. */
+		bool HasReaches() const { return reachesUploaded; }
 
 		/**
 		 * @brief Uploads the river network (ReachDischarge): the station of every map texel (mapResolution², as
 		 * ReachDischarge::Index gives it), the reaches and the stations. Read by the reach passes and, under SWE_RUNTIME_Q,
-		 * by the forces pass.
+		 * by the forces pass. An empty stationIndex keeps the uploaded one (only the discharges changed).
 		 */
 		void UploadReaches(ID3D11DeviceContext* context, std::span<const std::uint16_t> stationIndex, std::span<const WaterReach> reaches, std::span<const WaterStation> stations);
 

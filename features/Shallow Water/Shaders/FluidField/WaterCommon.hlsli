@@ -63,8 +63,9 @@ StructuredBuffer<FallCurrent> FallCurrents : register(t11);
 static const float FALL_LEVEL_MATCH = 64.0;
 
 // A/B switches (swe-physical-v2 §3): the old path stays under 0
+// The river driven by its discharge (B4: ReachDischarge, the reach passes, Forces' body force and boundary flow)
 #ifndef SWE_RUNTIME_Q
-#	define SWE_RUNTIME_Q 0
+#	define SWE_RUNTIME_Q 1
 #endif
 // Bed friction per face on the full velocity (WaterVelocityCS); the slope-driven river needs it, so it follows SWE_RUNTIME_Q
 #ifndef SWE_FACE_FRICTION
@@ -109,6 +110,19 @@ float2 SampleRiverFlow(float2 worldPos)
 	float2 flow = lerp(lerp(LoadRiverFlow(t0), LoadRiverFlow(t0 + int2(1, 0)), f.x),
 		lerp(LoadRiverFlow(t0 + int2(0, 1)), LoadRiverFlow(t0 + int2(1, 1)), f.x), f.y);
 	return flow * RiverSpeed;
+}
+
+/** @brief Downstream direction (B4.4): the flowmap's where it has one, else the reach's axis (ReachDischarge). */
+float2 RiverDirection(float2 worldPos, float2 a_axis)
+{
+	const float2 flow = FlowmapEnabled != 0 ? SampleRiverFlow(worldPos) : 0.0;
+	return dot(flow, flow) > 1e-6 * RiverSpeed * RiverSpeed ? normalize(flow) : a_axis;
+}
+
+/** @brief Manning's uniform flow U = h^{2/3} √S / n (Chow 1959 §5) at a depth in world units, in world units per second. */
+float NormalSpeed(float a_depth, float a_slope)
+{
+	return pow(abs(a_depth * METRES_PER_UNIT), 2.0 / 3.0) * sqrt(max(a_slope, 0.0)) / MANNING_N / METRES_PER_UNIT;
 }
 
 /** @brief One point of the bed lattice; false where it holds none (or another place's, wrapped). */

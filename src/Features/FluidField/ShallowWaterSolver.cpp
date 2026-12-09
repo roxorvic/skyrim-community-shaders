@@ -348,9 +348,11 @@ namespace FluidFieldSim
 
 	void ShallowWaterSolver::UploadReaches(ID3D11DeviceContext* context, std::span<const std::uint16_t> stationIndex, std::span<const WaterReach> a_reaches, std::span<const WaterStation> a_stations)
 	{
-		if (!planeMap.texture || stationIndex.size() < static_cast<std::size_t>(mapResolution) * mapResolution)
+		if (!planeMap.texture)
 			return;
-		context->UpdateSubresource(planeMap.texture.get(), 0, nullptr, stationIndex.data(), mapResolution * sizeof(std::uint16_t), 0);
+		const bool indexed = stationIndex.size() >= static_cast<std::size_t>(mapResolution) * mapResolution;
+		if (indexed)
+			context->UpdateSubresource(planeMap.texture.get(), 0, nullptr, stationIndex.data(), mapResolution * sizeof(std::uint16_t), 0);
 		// Whole buffers, zero past the last entry: the passes run over every slot and skip the empty ones
 		const auto upload = [&](ID3D11Buffer* a_buffer, const void* a_data, std::size_t a_bytes, std::size_t a_capacity) {
 			D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -363,7 +365,7 @@ namespace FluidFieldSim
 		};
 		upload(reachBuffer.get(), a_reaches.data(), a_reaches.size_bytes(), sizeof(WaterReach) * ReachDischarge::MAX_REACHES);
 		upload(stationBuffer.get(), a_stations.data(), a_stations.size_bytes(), sizeof(WaterStation) * ReachDischarge::MAX_STATIONS);
-		reachesUploaded = true;
+		reachesUploaded = reachesUploaded || indexed;
 	}
 
 	void ShallowWaterSolver::UpdateBuffer(ID3D11DeviceContext* context, ID3D11Buffer* buffer, const void* data, std::size_t size)

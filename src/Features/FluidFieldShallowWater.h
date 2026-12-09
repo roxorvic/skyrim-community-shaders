@@ -3,6 +3,7 @@
 #include "Feature.h"
 #include "FluidField/BedCapture.h"
 #include "FluidField/MeshCut.h"
+#include "FluidField/ReachDischarge.h"
 #include "FluidField/ShallowWaterSolver.h"
 #include "FluidField/VanillaFoam.h"
 #include "FluidField/WakeSources.h"
@@ -204,11 +205,14 @@ private:
 	{
 		FluidFieldSim::ShallowWaterSolver solver;
 		FluidFieldSim::WaterMapBuilder map;
-		bool awaitingMap = true;      ///< After a reset, wait for a map built from settled inputs
-		uint32_t warmupSubsteps = 0;  ///< Substeps still to run at once, so the water starts already flowing
-		float lastCellSize = 0.0f;    ///< A change invalidates the level's contents
-		float stepTime = 0.0f;        ///< Frame time not yet run as whole fixed steps (StepWater)
-		int32_t gridMin[2]{};         ///< World cell of logical texel (0, 0) this step
+		bool awaitingMap = true;             ///< After a reset, wait for a map built from settled inputs
+		uint32_t warmupSubsteps = 0;         ///< Substeps still to run at once, so the water starts already flowing
+		float lastCellSize = 0.0f;           ///< A change invalidates the level's contents
+		float stepTime = 0.0f;               ///< Frame time not yet run as whole fixed steps (StepWater)
+		int32_t gridMin[2]{};                ///< World cell of logical texel (0, 0) this step
+		std::vector<uint16_t> stationIndex;  ///< The map's texel→station (ReachDischarge::Index), as last uploaded
+		uint64_t reachRebuild = 0;           ///< ReachDischarge rebuild the uploaded station index is from
+		uint64_t reachChange = 0;            ///< ReachDischarge change the uploaded reaches are from
 		bool resourceFailed = false;
 	};
 	/** @brief Simulated seconds run at once when a level starts, so it begins already flowing around obstacles. */
@@ -236,6 +240,8 @@ private:
 	void UpdateParticles(ID3D11DeviceContext* a_context, float a_deltaTime);
 	FluidFieldSim::WakeSources wakeSources;
 	FluidFieldSim::WaterfallSources fallSources;  ///< D22: every loaded falls landing in the water pushes it, cached site or not
+	/// B4: the river's discharge per link, shared by both levels; fed by the far level's map when there is one
+	FluidFieldSim::ReachDischarge reaches;
 	FluidFieldSim::VanillaFoam vanillaFoam;
 	std::vector<FluidFieldSim::WaterFallCurrent> fallCurrents;  ///< This step's landings and brinks
 	std::vector<FluidFieldSim::WaterEmitter> levelEmitters;     ///< This level's emitters: wakes and waterfalls

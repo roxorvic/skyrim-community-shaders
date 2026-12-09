@@ -227,6 +227,7 @@ void FluidFieldShallowWater::Release()
 	cameraSurfaceFrame = UINT32_MAX;
 	wakeSources.Clear();
 	fallSources.Clear();
+	reaches.Clear();
 	vanillaFoam.RestoreAll();
 	waterShaderData = {};
 	if (meshCut.GetFineSpacing() > 0.0f)
@@ -308,6 +309,7 @@ void FluidFieldShallowWater::Prepass()
 			level->awaitingMap = true;
 		}
 		wakeSources.Clear();
+		reaches.Clear();  // A load can change the worldspace; the cache's tiles are per worldspace
 		particles.Reset();
 		waterFade = 0.0f;
 		waterShaderData.Enabled = 0;
@@ -707,6 +709,7 @@ void FluidFieldShallowWater::LogProbe(ID3D11DeviceContext* a_context)
 		logger::info("[Fluid Field] Probe bed: {} lattice points composed with a mesh on them since the last probe, {} of them ({:.0f}%) where there is no water", bedMeshPoints, bedDryMeshPoints,
 			bedMeshPoints ? 100.0 * static_cast<double>(bedDryMeshPoints) / static_cast<double>(bedMeshPoints) : 0.0);
 		bedMeshPoints = bedDryMeshPoints = 0;
+		logger::info("[Fluid Field] Probe reaches: {}", reaches.DescribeReaches());
 	}
 	std::vector<float> depth, cellMap, velocity;
 	std::vector<std::uint16_t> surface;
@@ -973,11 +976,13 @@ void FluidFieldShallowWater::StepWater(ID3D11DeviceContext* a_context, WaterLeve
 	a_level.gridMin[1] = static_cast<int32_t>(std::floor(a_playerPos.y / a_cellSize)) - halfRes;
 	const int32_t* a_gridMin = a_level.gridMin;
 
+	bool mapCompleted = false;
 	{
 		ZoneScopedN("FluidField - Water Map");
 		globals::profiler->BeginPass(a_near ? "FluidFieldShallowWater::Water Map" : "FluidFieldShallowWater::Far Water Map");
 		const uint64_t inputVersion = water.GetSignature() ^ (landscape.GetVersion() << 40);
-		if (map.Update(landscape, water, a_playerPos.x, a_playerPos.y, levelSolver.GetMapResolution(), inputVersion)) {
+		mapCompleted = map.Update(landscape, water, a_playerPos.x, a_playerPos.y, levelSolver.GetMapResolution(), inputVersion);
+		if (mapCompleted) {
 			levelSolver.UploadMap(a_context, map.GetData(), FluidFieldSim::WaterMapBuilder::MAP_SPACING);
 			if (a_near) {
 				nearMapVersion = inputVersion;
@@ -992,6 +997,22 @@ void FluidFieldShallowWater::StepWater(ID3D11DeviceContext* a_context, WaterLeve
 	}
 	if (!levelSolver.HasMap())
 		return;
+
+	// B4: the river's discharge per link (ReachDischarge), rebuilt when the feeding map's inputs change. Each level takes the
+	// station of its own map's texels, and its reach passes measure the conveyance on its own bed
+	if (a_near != settings.FarWater)
+		reaches.Update(map.GetData(), map.GetPlaneKeys(), levelSolver.GetMapResolution(), map.GetOrigin(), {}, map.GetBuiltVersion(), a_deltaTime);
+	{
+		const bool reindex = !levelSolver.HasReaches() || mapCompleted || a_level.reachRebuild != reaches.GetRebuildCount();
+		if (reindex) {
+			reaches.Index(levelSolver.GetMapResolution(), map.GetOrigin(), a_level.stationIndex);
+			a_level.reachRebuild = reaches.GetRebuildCount();
+		}
+		if (reindex || a_level.reachChange != reaches.GetChangeCount()) {
+			levelSolver.UploadReaches(a_context, reindex ? std::span<const uint16_t>(a_level.stationIndex) : std::span<const uint16_t>(), reaches.GetReaches(), reaches.GetStations());
+			a_level.reachChange = reaches.GetChangeCount();
+		}
+	}
 
 	// Fine bed detail, and wakes and splashes from the actors around the player (D17), near level only
 	levelEmitters.clear();
@@ -1089,6 +1110,8 @@ void FluidFieldShallowWater::StepWater(ID3D11DeviceContext* a_context, WaterLeve
 		globals::profiler->EndPass();
 		a_level.warmupSubsteps = 0;
 	}
+	if (substeps > 0)
+		wrap("Water Reach", [&] { levelSolver.Reach(a_context); });  // Once a frame, before the sub-steps
 	for (uint i = 0; i < substeps; i++)
 		levelSolver.Step(a_context, grid, params, emitters, wrap);
 

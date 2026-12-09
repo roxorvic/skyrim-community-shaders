@@ -37,6 +37,8 @@ namespace FluidFieldSim
 
 		/** @brief LandscapeCache version the last completed map was built from. */
 		uint64_t GetBuiltLandscapeVersion() const { return builtLandscapeVersion; }
+		/** @brief Input version the last completed map was built from. */
+		uint64_t GetBuiltVersion() const { return builtVersion; }
 
 		/** @brief MAP_CHANNELS floats per texel in storage order; surface is ShallowWaterSolver::NO_WATER where there is none. */
 		std::span<const float> GetData() const { return data; }

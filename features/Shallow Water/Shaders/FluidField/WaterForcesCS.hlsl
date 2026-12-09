@@ -4,6 +4,7 @@
 // waves; a cell that changes between wet and dry restarts as calm vanilla water.
 
 #include "FluidField/Noise.hlsli"
+#include "FluidField/Reach.hlsli"
 #include "FluidField/WaterCommon.hlsli"
 
 struct Emitter
@@ -160,12 +161,25 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 	CellMapOut[id] = float2(bed, vanillaDepth);
 
 	bool vanillaWet = vanillaDepth > WetThreshold;
+#if SWE_RUNTIME_Q
+	// The river's energy slope (Chow 1959 §6): its station carries the link's Q (ReachDischarge, from vanilla data only)
+	// through a conveyance K measured on this level's bed under vanilla's level, so S = (Q/K)² (WaterReachSolveCS).
+	// Gravity pushes the water down it; at vanilla depth each cell then runs Manning's uniform flow, the boundary's and new
+	// cells' rest velocity, and every section carries Q. Lakes and still water have none
+	const uint station = vanillaWet ? LoadStation(worldPos) : 0;
+	const Reach reach = Reaches[Stations[station].ReachIndex];
+	const float4 reachState = station > 0 ? ReachState[station] : 0.0;
+	const float slope = reach.Kind == 0 ? reachState.x : 0.0;
+	const float2 down = RiverDirection(worldPos, reach.Axis);
+	float2 restVelocity = down * NormalSpeed(vanillaDepth, slope);
+#else
 	// Rivers follow the flowmap; lakes and the sea (water types without the flowmap) stay still
 	float2 restVelocity = vanillaWet ? (FlowmapEnabled != 0 ? SampleRiverFlow(worldPos) * SampleRiverFlowScale(worldPos) : Current) : 0.0;
 	restVelocity *= clamp(REFERENCE_DEPTH / max(vanillaDepth, 1.0), DEPTH_SPEED_LIMITS.x, DEPTH_SPEED_LIMITS.y);
 	const float3 wander = float3(worldPos / FLOW_WANDER_SCALE, SimTime * FLOW_WANDER_RATE);
 	const float turn = FLOW_TURN * FLOW_WANDER * ValueNoise(wander + 57.3);
 	restVelocity = (1.0 + FLOW_GUST * FLOW_WANDER * ValueNoise(wander)) * float2(restVelocity.x * cos(turn) - restVelocity.y * sin(turn), restVelocity.x * sin(turn) + restVelocity.y * cos(turn));
+#endif
 
 	// Cells that scrolled in, and every cell after a reset, start as calm vanilla water
 	bool kept = HistoryValid != 0 && all(cell >= PrevGridMin) && all(cell < PrevGridMin + int(GridRes));
@@ -203,6 +217,14 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 			depth += e.DepthRate * w * DeltaTime;
 		}
 	}
+
+#if SWE_RUNTIME_Q
+	if (depth > WetThreshold && vanillaWet)
+		velocity += Gravity * slope * down * DeltaTime;  // On the cell's west and south faces; the 64-unit flowmap makes the half-cell offset moot
+	// A lake loses what its outlets beyond the window carry, uniformly: mass-exact against the estimate
+	if (reach.Kind == 1)
+		depth = max(depth + reachState.w * DeltaTime, 0.0);
+#endif
 
 	// The falls pour water onto their landings and take it at their brinks
 	if (vanillaWet) {

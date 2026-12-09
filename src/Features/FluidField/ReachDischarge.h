@@ -113,6 +113,9 @@ namespace FluidFieldSim
 		std::span<const float> GetFallDischarges() const { return fallDischarge; }
 		const std::vector<LinkInfo>& GetLinks() const { return links; }
 		const Stats& GetStats() const { return stats; }
+		/** @brief Counts rebuilds (the station map changed: re-index) and Update calls that changed the reaches (re-upload). */
+		uint64_t GetRebuildCount() const { return rebuildCount; }
+		uint64_t GetChangeCount() const { return changeCount; }
 
 		/** @brief One line per link: Q, Q̂, σ, sections, W, S_bed and Q_M/Q, for LogProbe. */
 		std::string DescribeReaches() const;
@@ -147,6 +150,7 @@ namespace FluidFieldSim
 		int32_t mapOrigin[2]{};
 		uint64_t builtVersion = 0;
 		bool built = false;
+		uint64_t rebuildCount = 0, changeCount = 0;
 
 		std::unordered_map<uint64_t, Cached> cache;        ///< Keyed by plane key ^ world tile
 		std::unordered_map<uint64_t, uint32_t> tileReach;  ///< Last rebuild's reach per tile, to carry its eased discharge over
