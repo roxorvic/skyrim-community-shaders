@@ -62,8 +62,6 @@ void FluidFieldShallowWater::DrawSettings()
 	ImGui::SeparatorText(T(TKEY("water_flow"), "Flow"));
 	ImGui::SliderFloat(T(TKEY("river_speed"), "River Speed"), &settings.RiverSpeed, 0.0f, 400.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
 	tooltip(T(TKEY("river_speed_tooltip"), "How fast rivers flow, from Unified Water's flowmap, in game units per second."));
-	ImGui::SliderFloat(T(TKEY("wave_damping"), "Wave Damping"), &settings.WaveDamping, 0.0f, 5.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-	tooltip(T(TKEY("wave_damping_tooltip"), "How quickly waves and wakes die down. Higher values keep them close to whatever made them."));
 
 	ImGui::SeparatorText(T(TKEY("water_look"), "Look"));
 	ImGui::SliderFloat(T(TKEY("noise_height"), "Still Water Noise Height"), &settings.NoiseHeight, 0.0f, 40.0f, "%.1f cm", ImGuiSliderFlags_AlwaysClamp);

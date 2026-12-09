@@ -70,6 +70,13 @@ static const float FALL_CARRY_RATE = 4.0;
 #endif
 StructuredBuffer<float> FallDischarges : register(t17);  // m³/s per FallCurrents entry
 
+// B5: the water loses energy to bed friction and the open boundary (the sponge) and to nothing else: no pull of the interior
+// toward the rest current (VelocityDecay) and no wall-projected rest current. Needs SWE_RUNTIME_Q (0: the earlier damping)
+#ifndef SWE_SPONGE_ONLY
+#	define SWE_SPONGE_ONLY 1
+#endif
+#define SPONGE_ONLY (SWE_SPONGE_ONLY && SWE_RUNTIME_Q)
+
 #if SWE_RUNTIME_Q
 // B4.6: the far level's flow (xy) and surface (z: height − RefZ, w: coverage), one frame behind (the near level steps
 // first), on its grid (SeedGridMin, SeedRes, SeedCellSize): the near level's sponge target when NestEnabled
@@ -109,6 +116,7 @@ static const float BED_CHANGE_THRESHOLD = 2.0;  // World units
 static const float OVERSHOOT_EDGE = 2.0;
 static const float OVERSHOOT_EASE = 0.25;
 
+#if !SPONGE_ONLY
 /**
  * @brief The rest current with its part into nearby walls removed: it knows nothing of obstacles, and the water held
  * against it (friction, damping) was pushed into every rock's face, piling far higher than its momentum could.
@@ -130,6 +138,7 @@ float2 AlongWalls(int2 logical, float2 a_rest)
 	const float2 n = toWall / len;
 	return a_rest - n * max(dot(a_rest, n), 0.0);
 }
+#endif
 
 RWTexture2D<float> DepthOut : register(u0);
 RWTexture2D<float2> VelocityOut : register(u1);
@@ -304,8 +313,10 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 #endif
 	}
 
+#if !SPONGE_ONLY
 	if (kept)
 		restVelocity = AlongWalls(logical, restVelocity);
+#endif
 	// The level is the water's own. Water the flow carried onto a bed above vanilla's water (a rock, a bank) leaves by
 	// flowing off, or eases off where it stands over DRY_LEVEL_CAP above the vanilla level beside it (it stood as walls
 	// and shelves at rocks)
@@ -377,7 +388,11 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 	}
 #endif
 	DepthOut[id] = max(depth, 0.0);
+#if SPONGE_ONLY
+	VelocityOut[id] = velocity;
+#else
 	// The rest current stands for the river's slope, which vanilla's flat planes lack: the water is not pulled to it, but
 	// only its deviation from it decays (and feels the bed, above), so damping calms waves, not the river
 	VelocityOut[id] = restVelocity + (velocity - restVelocity) * VelocityDecay;
+#endif
 }
