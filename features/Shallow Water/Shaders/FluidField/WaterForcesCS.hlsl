@@ -69,6 +69,25 @@ static const float FALL_CARRY_RATE = 4.0;
 #	define SWE_FALL_Q 0
 #endif
 StructuredBuffer<float> FallDischarges : register(t17);  // m³/s per FallCurrents entry
+
+#if SWE_RUNTIME_Q
+// B4.6: the far level's flow (xy) and surface (z: height − RefZ, w: coverage), one frame behind (the near level steps
+// first), on its grid (SeedGridMin, SeedRes, SeedCellSize): the near level's sponge target when NestEnabled
+Texture2D<float4> NestFlow : register(t8);
+Texture2D<float4> NestSurface : register(t15);
+
+float4 SampleNest(Texture2D<float4> a_texture, float2 a_worldPos)
+{
+	const float2 f = a_worldPos / SeedCellSize - float2(SeedGridMin) - 0.5;
+	const int2 i = int2(floor(f));
+	const float2 t = f - float2(i);
+	const int mask = int(SeedRes - 1);
+	const int2 c = SeedGridMin + clamp(i, 0, int(SeedRes) - 2);
+	const float4 v00 = a_texture[uint2(c & mask)], v10 = a_texture[uint2((c + int2(1, 0)) & mask)];
+	const float4 v01 = a_texture[uint2((c + int2(0, 1)) & mask)], v11 = a_texture[uint2((c + int2(1, 1)) & mask)];
+	return lerp(lerp(v00, v10, t.x), lerp(v01, v11, t.x), t.y);
+}
+#endif
 static const float PI = 3.14159265;
 // Share of a landing's Gaussian foot kept ahead of its sheet: 1 - erfc(FOOT_AHEAD) / 2
 static const float FOOT_KEPT = 0.76025;
@@ -184,6 +203,16 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 	int2 cell = GridMin + logical;
 
 	float2 worldPos = CellWorldPos(logical);
+#if SWE_RUNTIME_Q
+	// Beyond the landscape data there is no bed and no water (map texels there are another place's, wrapped): a wall, so
+	// its faces close. Mass enters and leaves through the sponge inside it
+	if (any(worldPos < DataMin) || any(worldPos > DataMax)) {
+		CellMapOut[id] = float2(1.0e6, 0.0);
+		DepthOut[id] = 0.0;
+		VelocityOut[id] = 0.0;
+		return;
+	}
+#endif
 	float2 map = SampleWaterMap(worldPos);
 	float bed = map.x;
 	float detailBed;
@@ -290,9 +319,29 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 
 	// Absorbing border: a per-second pull to vanilla growing quadratically toward the edge, so waves fade instead of bouncing
 	float edgeWeight = EdgeWeight(logical);
+#if SWE_RUNTIME_Q
+	// Relaxation zone (Israeli & Orszag 1981), σ_max and width from H1 T7. Its target is the edge's discharge: vanilla depth
+	// in uniform flow, or in the near level the far level's state, its speed scaled by Manning's (h / h_far)^{2/3} at equal
+	// slope so a fine rock cell never takes a coarse cell's speed
+	float edge = saturate(edgeWeight * edgeWeight * SpongeRelax * DeltaTime);
+	float targetDepth = vanillaDepth;
+	float2 targetVelocity = restVelocity;
+	if (NestEnabled > 0.5 && edge > 0.0) {
+		const float4 far = SampleNest(NestSurface, worldPos);
+		if (far.w > 0.0) {
+			const float eta = RefZ + far.z;
+			const float farDepth = max(eta - map.x, 0.0);  // The far level's bed is the map's
+			targetDepth = max(eta - bed, 0.0);
+			targetVelocity = SampleNest(NestFlow, worldPos).xy * min(1.0, pow(abs(targetDepth / max(farDepth, WetThreshold)), 2.0 / 3.0));
+		}
+	}
+	velocity = lerp(velocity, targetVelocity, edge);
+	depth = lerp(depth, targetDepth, edge);
+#else
 	float edge = saturate(edgeWeight * edgeWeight * EdgeRelax * DeltaTime);
 	velocity = lerp(velocity, restVelocity, edge);
 	depth = lerp(depth, vanillaDepth, edge);
+#endif
 
 #if SWE_OVERSHOOT_EASE
 	// Overshoot reduction (Chentanez & Müller 2010, 2.2): a single cell standing more than OVERSHOOT_EDGE over a neighbour

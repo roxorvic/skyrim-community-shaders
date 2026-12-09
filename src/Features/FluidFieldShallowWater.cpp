@@ -1064,8 +1064,31 @@ void FluidFieldShallowWater::StepWater(ID3D11DeviceContext* a_context, WaterLeve
 		params.foamStrength *= FAR_FOAM_SCALE;
 		params.foamMax = FAR_FOAM_MAX;
 	}
-	// Cells entering the near level take the far level's foam, so it doesn't reset as the player approaches
+	// B4.6: the landscape data's box (beyond it a wall), and the sponge measured in H1 T7
+	if (float box[4]; landscape.GetBounds(box)) {
+		params.dataMin[0] = box[0];
+		params.dataMin[1] = box[1];
+		params.dataMax[0] = box[2];
+		params.dataMax[1] = box[3];
+	}
+	float spongeWidth = a_near ? NEAR_SPONGE_WIDTH : FAR_SPONGE_WIDTH;
+	if (!a_near) {
+		const float margin = std::min({ a_playerPos.x - params.dataMin[0], params.dataMax[0] - a_playerPos.x, a_playerPos.y - params.dataMin[1], params.dataMax[1] - a_playerPos.y }) -
+		                     0.5f * settings.WaterSize - a_cellSize;
+		if (margin < spongeWidth) {
+			spongeWidth = std::max(margin, a_cellSize);
+			if (std::abs(spongeWidth - loggedFarSponge) > a_cellSize) {
+				logger::info("[Fluid Field] Far sponge {:.0f} units, short of the measured {:.0f}: the landscape data's margin", spongeWidth, FAR_SPONGE_WIDTH);
+				loggedFarSponge = spongeWidth;
+			}
+		}
+	}
+	params.spongeWidth = spongeWidth / a_cellSize;
+	params.spongeRelax = a_near ? NEAR_SPONGE_RELAX : FAR_SPONGE_RELAX;
+	// Cells entering the near level take the far level's foam, so it doesn't reset as the player approaches; its sponge
+	// targets the far level's state (nesting)
 	if (a_near && settings.FarWater && farWater.solver.HasMap() && waterShaderData.FarEnabled) {
+		params.nestSurface = farWater.solver.GetSurfaceSRV();
 		params.seedFoam = farWater.solver.GetFlowSRV();
 		params.seedGridMin[0] = farWater.gridMin[0];
 		params.seedGridMin[1] = farWater.gridMin[1];

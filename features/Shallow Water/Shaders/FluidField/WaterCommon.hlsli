@@ -13,6 +13,16 @@
 #include "FluidField/Common.hlsli"
 #include "FluidField/Switches.hlsli"
 
+// A/B switches (swe-physical-v2 §3): the old path stays under 0
+// The river driven by its discharge (B4: ReachDischarge, the reach passes, Forces' body force and boundary flow)
+#ifndef SWE_RUNTIME_Q
+#	define SWE_RUNTIME_Q 1
+#endif
+// Bed friction per face on the full velocity (WaterVelocityCS); the slope-driven river needs it, so it follows SWE_RUNTIME_Q
+#ifndef SWE_FACE_FRICTION
+#	define SWE_FACE_FRICTION SWE_RUNTIME_Q
+#endif
+
 cbuffer WaterCB : register(b1)
 {
 	float Gravity;          // World units per second squared
@@ -43,7 +53,16 @@ cbuffer WaterCB : register(b1)
 	float NoiseLively;      // Share of it where the surface is lively (NoiseLivelyRate or more)
 	float NoiseStillRate;   // World units per second the water's depth changes by
 	float NoiseLivelyRate;
+#if SWE_RUNTIME_Q
+	float2 DataMin;  // World box of the landscape data (B4.6): outside it a wall, near its edge the sponge
+	float2 DataMax;
+	uint ReachCount;    // Reaches uploaded (ReachDischarge)
+	float NestEnabled;  // 1: the near level's sponge targets the far level's state (WaterForcesCS)
+	float SpongeWidth;  // Texels of the absorbing layer, from the grid's or the data's edge (H1 T7)
+	float SpongeRelax;  // Its per-second pull at the very edge (quadratic ramp inward)
+#else
 	float4 NoisePad;
+#endif
 };
 
 static const float NO_WATER = -1.0e8;
@@ -61,16 +80,6 @@ struct FallCurrent
 StructuredBuffer<FallCurrent> FallCurrents : register(t11);
 // Water whose surface is further than this from a falls' water level is another pool or river: left alone
 static const float FALL_LEVEL_MATCH = 64.0;
-
-// A/B switches (swe-physical-v2 §3): the old path stays under 0
-// The river driven by its discharge (B4: ReachDischarge, the reach passes, Forces' body force and boundary flow)
-#ifndef SWE_RUNTIME_Q
-#	define SWE_RUNTIME_Q 1
-#endif
-// Bed friction per face on the full velocity (WaterVelocityCS); the slope-driven river needs it, so it follows SWE_RUNTIME_Q
-#ifndef SWE_FACE_FRICTION
-#	define SWE_FACE_FRICTION SWE_RUNTIME_Q
-#endif
 
 // Bed friction (Manning, Chow 1959 §5): a rate g n² |u| / h^(4/3) in 1/s. g n² / h_m^(1/3) is dimensionless and |u| / h
 // unit-free, so only the depth's cube root needs metres. n: a rocky mountain stream (s/m^1/3)
@@ -247,12 +256,24 @@ float2 CellWorldPos(int2 logical)
 	return (float2(GridMin + logical) + 0.5) * CellSize;
 }
 
+#if SWE_RUNTIME_Q
+/** @brief Sponge weight: 1 at the grid's or the landscape data's edge, whichever is nearer, 0 from SpongeWidth texels in. */
+float EdgeWeight(int2 logical)
+{
+	const int2 fromEdge = min(logical, int(GridRes) - 1 - logical);
+	const float grid = saturate(1.0 - float(min(fromEdge.x, fromEdge.y)) / max(SpongeWidth, 1.0));
+	const float2 worldPos = CellWorldPos(logical);
+	const float2 inside = min(worldPos - DataMin, DataMax - worldPos);
+	return max(grid, saturate(1.0 - min(inside.x, inside.y) / (max(SpongeWidth, 1.0) * CellSize)));
+}
+#else
 /** @brief Grid edge weight: 1 at the edge, 0 from EdgeWidth texels in. */
 float EdgeWeight(int2 logical)
 {
 	int2 fromEdge = min(logical, int(GridRes) - 1 - logical);
 	return saturate(1.0 - float(min(fromEdge.x, fromEdge.y)) / max(EdgeWidth, 1.0));
 }
+#endif
 
 float LoadDepth(Texture2D<float> tex, int2 logical)
 {

@@ -21,9 +21,10 @@ namespace FluidFieldSim
 		constexpr std::uint32_t FALL_CURRENT_SLOT = 11;  // The falls' landings and brinks, read by the forces and output passes
 		constexpr std::uint32_t FOAM_SLOT = 7;           // The foam pass reads last step's foam here
 		constexpr std::uint32_t MAX_UAVS = 3;
-		constexpr std::uint32_t REACH_SLOT = 12;    // PlaneMap, Reaches, ReachState (t12..t14), FluidField/Reach.hlsli
-		constexpr std::uint32_t STATION_SLOT = 16;  // Stations
-		constexpr std::uint32_t FALL_DISCHARGE_SLOT = 17;
+		constexpr std::uint32_t REACH_SLOT = 12;     // PlaneMap, Reaches, ReachState (t12..t14), FluidField/Reach.hlsli
+		constexpr std::uint32_t STATION_SLOT = 16;   // Stations
+		constexpr std::uint32_t NEST_FLOW_SLOT = 8;  // The far level's flow and surface, the near sponge's target (Forces)
+		constexpr std::uint32_t NEST_SURFACE_SLOT = 15;
 
 		ID3D11ShaderResourceView* const NULL_SRVS[BOUND_SRVS] = {};
 		ID3D11UnorderedAccessView* const NULL_UAVS[MAX_UAVS] = {};
@@ -373,6 +374,7 @@ namespace FluidFieldSim
 			context->Unmap(a_buffer, 0);
 		};
 		upload(reachBuffer.get(), a_reaches.data(), a_reaches.size_bytes(), sizeof(WaterReach) * ReachDischarge::MAX_REACHES);
+		reachCount = static_cast<std::uint32_t>(std::min<std::size_t>(a_reaches.size(), ReachDischarge::MAX_REACHES));
 		upload(stationBuffer.get(), a_stations.data(), a_stations.size_bytes(), sizeof(WaterStation) * ReachDischarge::MAX_STATIONS);
 		reachesUploaded = reachesUploaded || indexed;
 	}
@@ -435,7 +437,12 @@ namespace FluidFieldSim
 			.noiseLively = params.noiseLively,
 			.noiseStillRate = params.noiseStillRate,
 			.noiseLivelyRate = params.noiseLivelyRate,
-			.noisePad = {}
+			.dataMin = { params.dataMin[0], params.dataMin[1] },
+			.dataMax = { params.dataMax[0], params.dataMax[1] },
+			.reachCount = reachCount,
+			.nestEnabled = params.seedFoam && params.nestSurface ? 1.0f : 0.0f,
+			.spongeWidth = params.spongeWidth,
+			.spongeRelax = params.spongeRelax
 		};
 		seedFoamSRV = params.seedFoam;
 		UpdateBuffer(context, waterConstants.get(), &waterData, sizeof(waterData));
@@ -465,6 +472,9 @@ namespace FluidFieldSim
 		context->CSSetShaderResources(REACH_SLOT, 3, reachSRVs);
 		ID3D11ShaderResourceView* stations[] = { stationSRV.get(), fallDischargeSRV.get() };
 		context->CSSetShaderResources(STATION_SLOT, 2, stations);
+		ID3D11ShaderResourceView* nest[] = { params.seedFoam, params.nestSurface };
+		context->CSSetShaderResources(NEST_FLOW_SLOT, 1, &nest[0]);
+		context->CSSetShaderResources(NEST_SURFACE_SLOT, 1, &nest[1]);
 	}
 
 	void ShallowWaterSolver::EndStep(ID3D11DeviceContext* context)

@@ -60,6 +60,8 @@ namespace FluidFieldSim
 		uint64_t GetVersion() const { return version; }
 
 		std::size_t GetCellCount() const { return cells.size(); }
+		/** @brief B4.6: the world box (min x, min y, max x, max y) of the cached cells; false when none is cached. */
+		bool GetBounds(float a_box[4]) const;
 		/** @brief D172: a copy of the cells over a world area, for a worker (the cache changes each frame). */
 		LandscapeCache Subset(float a_minX, float a_minY, float a_maxX, float a_maxY) const;
 

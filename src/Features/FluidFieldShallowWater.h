@@ -222,6 +222,16 @@ private:
 	static constexpr float FAR_FOAM_MAX = 0.5f;
 	/** @brief Substep length of the warm-up, as the regular step's shortest substep. */
 	static constexpr float WARMUP_SUBSTEP = 0.0055f;  // Within the stable step at the finest cell size (StepWater)
+	/**
+	 * @brief B4.6 absorbing layer per level (SWE_RUNTIME_Q), measured in H1 T7 (worst reflection over depths and wave
+	 * trains): near 465 units at 16/s (R 0.030), far 3720 units at 1/s (R 0.015). The far width shrinks to the margin
+	 * between the near level and the landscape data's edge when that is narrower (logged).
+	 */
+	static constexpr float NEAR_SPONGE_WIDTH = 465.0f;
+	static constexpr float NEAR_SPONGE_RELAX = 16.0f;
+	static constexpr float FAR_SPONGE_WIDTH = 3720.0f;
+	static constexpr float FAR_SPONGE_RELAX = 1.0f;
+	float loggedFarSponge = 0.0f;  ///< Last far sponge width logged as shrunk
 	/** @brief Seconds over which the simulated water fades in after a (re)start. */
 	static constexpr float FADE_IN_SECONDS = 1.5f;
 	float waterFade = 0.0f;  ///< Current fade-in, 0 to 1

@@ -79,6 +79,14 @@ namespace FluidFieldSim
 		float noiseLively = 0.1f;
 		float noiseStillRate = 1.4f;
 		float noiseLivelyRate = 10.5f;
+		/// B4.6, read under SWE_RUNTIME_Q: the landscape data's world box (outside it a wall, near its edge the sponge), the
+		/// sponge's width (texels) and its per-second pull at the very edge (measured: H1 T7)
+		float dataMin[2]{ -1.0e9f, -1.0e9f };
+		float dataMax[2]{ 1.0e9f, 1.0e9f };
+		float spongeWidth = 16.0f;
+		float spongeRelax = 4.0f;
+		/// The far level's surface output, which with seedFoam (its flow) is the near level's sponge target (nesting)
+		ID3D11ShaderResourceView* nestSurface = nullptr;
 	};
 
 	/**
@@ -238,9 +246,14 @@ namespace FluidFieldSim
 			float noiseLively;
 			float noiseStillRate;
 			float noiseLivelyRate;
-			float noisePad[4];
+			float dataMin[2];
+			float dataMax[2];
+			std::uint32_t reachCount;
+			float nestEnabled;
+			float spongeWidth;
+			float spongeRelax;
 		};
-		static_assert(sizeof(WaterConstants) == 144);
+		static_assert(sizeof(WaterConstants) == 160);
 
 		static Layer CreateNoise(ID3D11Device* device, std::uint32_t a_seed, const NameFn& name, const char* label);
 		static Layer CreateLayer(ID3D11Device* device, std::uint32_t resolution, DXGI_FORMAT format, const NameFn& name, const char* label, bool unordered = true);
@@ -278,6 +291,7 @@ namespace FluidFieldSim
 		Layer obstacles;
 		Layer planeMap;  ///< Station per map texel (FluidField/Reach.hlsli PlaneMap)
 		bool reachesUploaded = false;
+		std::uint32_t reachCount = 0;
 		std::uint32_t currentDepth = 0;
 		std::uint32_t currentVelocity = 0;
 		std::uint32_t currentCellMap = 0;

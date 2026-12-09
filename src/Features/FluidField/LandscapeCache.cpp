@@ -160,6 +160,25 @@ namespace FluidFieldSim
 		return it != cells.end() ? &it->second : nullptr;
 	}
 
+	bool LandscapeCache::GetBounds(float a_box[4]) const
+	{
+		if (cells.empty())
+			return false;
+		int32_t lo[2] = { INT32_MAX, INT32_MAX }, hi[2] = { INT32_MIN, INT32_MIN };
+		for (const auto& [key, cell] : cells) {
+			const int32_t x = static_cast<int32_t>(key >> 32), y = static_cast<int32_t>(key & 0xFFFFFFFFull);  // MakeCellKey
+			lo[0] = std::min(lo[0], x);
+			lo[1] = std::min(lo[1], y);
+			hi[0] = std::max(hi[0], x);
+			hi[1] = std::max(hi[1], y);
+		}
+		a_box[0] = static_cast<float>(lo[0]) * CELL_UNITS;
+		a_box[1] = static_cast<float>(lo[1]) * CELL_UNITS;
+		a_box[2] = static_cast<float>(hi[0] + 1) * CELL_UNITS;
+		a_box[3] = static_cast<float>(hi[1] + 1) * CELL_UNITS;
+		return true;
+	}
+
 	LandscapeCache LandscapeCache::Subset(float a_minX, float a_minY, float a_maxX, float a_maxY) const
 	{
 		LandscapeCache out;
