@@ -39,8 +39,10 @@ static const float NO_SLOPE = -100.0;  // ln S of a station without a slope (no 
 #else
 	if (p >= MAX_STATIONS)
 		return;
-	const uint2 sums = ReachSums.Load2(p * 8);
-	ReachSums.Store2(p * 8, uint2(0, 0));
+	// Read and clear in one atomic each: fxc moved a plain Store2 clear above the Load2 of the same address
+	uint2 sums;
+	ReachSums.InterlockedExchange(p * 8, 0, sums.x);
+	ReachSums.InterlockedExchange(p * 8 + 4, 0, sums.y);
 	const Station station = Stations[p];
 	if (p == 0 || station.Length <= 0.0) {
 		StationLogSlope.Store(p * 4, asuint(NO_SLOPE));
