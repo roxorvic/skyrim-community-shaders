@@ -232,6 +232,7 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 	velocity = lerp(velocity, restVelocity, edge);
 	depth = lerp(depth, vanillaDepth, edge);
 
+#if SWE_OVERSHOOT_EASE
 	// Overshoot reduction (Chentanez & Müller 2010, 2.2): a single cell standing more than OVERSHOOT_EDGE over a neighbour
 	// on one side and above the other is a front the explicit step overshot; it is eased toward the mean depth with that
 	// neighbour (replaces the swirl dip bound and the climb caps)
@@ -252,6 +253,7 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 				depth -= OVERSHOOT_EASE * max(0.0, eta - 0.5 * (eta + etaPrev));
 		}
 	}
+#endif
 #if !SWE_FACE_FRICTION
 	// Bed friction, implicit so a film never reverses. In the river the rest current already stands for its balance of
 	// gravity and friction: only the deviation from it feels the bed. Water on a bed above vanilla's (a rock, a bank) feels

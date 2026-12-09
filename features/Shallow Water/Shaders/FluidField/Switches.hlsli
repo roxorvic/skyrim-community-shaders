@@ -40,4 +40,10 @@
 #	define SWE_HR_WETTING 1
 #endif
 
+// B7.3: Forces eases a one-cell overshoot toward its neighbour's mean level (Chentanez & Muller 2010, 2.2). The flux-form
+// advection does not overshoot, and with it on the ease decides no harness result (0: off)
+#ifndef SWE_OVERSHOOT_EASE
+#	define SWE_OVERSHOOT_EASE 0
+#endif
+
 #endif
