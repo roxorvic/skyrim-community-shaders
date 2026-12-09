@@ -69,6 +69,18 @@ static const float FALL_CARRY_RATE = 4.0;
 #ifndef SWE_FALL_Q
 #	define SWE_FALL_Q 1
 #endif
+
+// R3 (with SWE_FALL_Q): the brink's drain is normalised by the area of the vanilla-wet, level-matched cells it acts on (its
+// weir takes exactly Q at vanilla's level whatever share of the disc is wet), not the whole disc; the impact noise has zero
+// mean over those cells, so a landing adds only its Q (0: the earlier whole-disc drain and one-sided noise). Each then
+// only reaches FOOT_COVER of its foot's radii squared
+#ifndef SWE_BRINK_COVERAGE
+#	define SWE_BRINK_COVERAGE 1
+#endif
+#ifndef SWE_IMPACT_NEUTRAL
+#	define SWE_IMPACT_NEUTRAL 1
+#endif
+static const float FOOT_COVER = 4.0;
 StructuredBuffer<float> FallDischarges : register(t17);  // m³/s per FallCurrents entry
 
 // B5: the water loses energy to bed friction and the open boundary (the sponge) and to nothing else: no pull of the interior
@@ -150,6 +162,61 @@ RWTexture2D<float> DepthOut : register(u0);
 RWTexture2D<float2> VelocityOut : register(u1);
 RWTexture2D<float2> CellMapOut : register(u2);
 
+/** @brief A landing's impact noise (depth per second) at a position, before its Strength; one-sided in shallow water. */
+float ImpactNoise(float2 a_worldPos, float a_depth)
+{
+	const float hit = ValueNoise(float3(a_worldPos / IMPACT_SCALES.x, SimTime * IMPACT_RATES.x)) + ValueNoise(float3(a_worldPos / IMPACT_SCALES.y + 31.7, SimTime * IMPACT_RATES.y));
+	const float force = 1.0 + 0.6 * ValueNoise(float3(a_worldPos / 300.0 - 11.3, SimTime * 0.5));
+	const float push = FALL_IMPACT * force * clamp(hit, -1.0, 1.0);
+	return push < 0.0 ? push * saturate(a_depth / IMPACT_DEEP) : push;
+}
+
+#if SWE_FALL_Q && (SWE_BRINK_COVERAGE || SWE_IMPACT_NEUTRAL)
+/**
+ * @brief Over the cells round this one that a falls' foot covers (up to FOOT_COVER) and that are vanilla-wet at the falls'
+ * level, the sum of the foot's Gaussian and, for a landing, of that weight times its impact noise (on vanilla's depth),
+ * a_noiseSum. The cells are the grid's, so every cell of the foot sums the same set.
+ */
+float FootCoverage(float2 a_worldPos, FallCurrent c, bool a_ahead, out float a_noiseSum)
+{
+	const float reach = c.Kind > 0.0 ? FALL_FOOT : c.HalfWidth;
+	const int span = int(ceil(2.0 * max(max(c.HalfWidth, reach), 1.0) / CellSize));
+	float weight = 0.0;
+	a_noiseSum = 0.0;
+	for (int y = -span; y <= span; y++) {
+		for (int x = -span; x <= span; x++) {
+			const float2 p = a_worldPos + float2(x, y) * CellSize;
+			const float2 d = p - c.Position;
+			const float along = dot(d, c.Direction);
+			if (a_ahead && along < 0.0)
+				continue;
+			const float2 across = d - along * c.Direction;
+			const float out_ = a_ahead ? along - FOOT_AHEAD * FALL_FOOT : along;
+			const float foot = dot(across, across) / max(c.HalfWidth * c.HalfWidth, 1.0) + out_ * out_ / (reach * reach);
+			if (foot > FOOT_COVER)
+				continue;
+#	if SWE_RUNTIME_Q
+			if (any(p < DataMin) || any(p > DataMax))
+				continue;
+#	endif
+			const float2 map = SampleWaterMap(p);
+			float bed = map.x;
+			float detailBed;
+			if (ObstacleRes > 0 && LoadObstacle(p, detailBed))
+				bed = detailBed;
+			const float depth = HasWater(map.y) ? max(map.y - bed, 0.0) : 0.0;
+			if (depth <= WetThreshold || abs(map.y - c.Level) > FALL_LEVEL_MATCH)
+				continue;
+			const float w = exp(-foot);
+			weight += w;
+			if (c.Kind > 0.0)
+				a_noiseSum += w * ImpactNoise(p, depth);
+		}
+	}
+	return weight;
+}
+#endif
+
 /**
  * @brief The depth the falls add to (landings) or take from (brinks) a cell per second; a_eta its surface, a_level
  * vanilla's, a_depth its depth. a_carry: the velocity the landings' falling water brings, summed by a_carryWeight.
@@ -176,6 +243,10 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 		const float foot = dot(across, across) / max(c.HalfWidth * c.HalfWidth, 1.0) + out_ * out_ / (reach * reach);
 		if (foot > 9.0)
 			continue;
+#if SWE_FALL_Q && (SWE_BRINK_COVERAGE || SWE_IMPACT_NEUTRAL)
+		if (foot > FOOT_COVER && (c.Kind > 0.0 ? SWE_IMPACT_NEUTRAL : SWE_BRINK_COVERAGE))
+			continue;
+#endif
 		if (c.Kind > 0.0) {
 			const float hit = ValueNoise(float3(a_worldPos / IMPACT_SCALES.x, SimTime * IMPACT_RATES.x)) + ValueNoise(float3(a_worldPos / IMPACT_SCALES.y + 31.7, SimTime * IMPACT_RATES.y));
 			const float force = 1.0 + 0.6 * ValueNoise(float3(a_worldPos / 300.0 - 11.3, SimTime * 0.5));
@@ -185,7 +256,13 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 			// Q in units³/s over the foot's Gaussian (its integral π · HalfWidth · FALL_FOOT, the part ahead of the sheet)
 			const float rate = FallDischarges[i] / (METRES_PER_UNIT * METRES_PER_UNIT * METRES_PER_UNIT) * exp(-foot) /
 			                   (PI * max(c.HalfWidth, 1.0) * FALL_FOOT * (ahead ? FOOT_KEPT : 1.0));
+#	if SWE_IMPACT_NEUTRAL
+			float noiseSum;
+			const float covered = FootCoverage(a_worldPos, c, ahead, noiseSum);
+			pour += rate + w * (ImpactNoise(a_worldPos, a_depth) - noiseSum / max(covered, 1e-6));
+#	else
 			pour += rate + w * (push < 0.0 ? push * saturate(a_depth / IMPACT_DEEP) : push);
+#	endif
 			a_carry += c.Direction * (c.Kind * 100.0) * rate;
 			a_carryWeight += rate;
 #else
@@ -201,7 +278,13 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 			const float criticalDepth = pow(q * q / GRAVITY_SI, 1.0 / 3.0);
 			const float head = max(a_eta - (c.Level - 1.5 * criticalDepth / METRES_PER_UNIT), 0.0) * METRES_PER_UNIT;
 			const float drain = 0.5443311 * sqrt(GRAVITY_SI) * pow(head, 1.5) * width;  // (2/3)^{3/2} √g H^{3/2} · width, m³/s
+#	if SWE_BRINK_COVERAGE
+			float unused;
+			const float covered = FootCoverage(a_worldPos, c, false, unused);
+			pour -= drain / (METRES_PER_UNIT * METRES_PER_UNIT * METRES_PER_UNIT) * exp(-foot) / max(covered * CellSize * CellSize, 1.0);
+#	else
 			pour -= drain / (METRES_PER_UNIT * METRES_PER_UNIT * METRES_PER_UNIT) * exp(-foot) / (PI * max(c.HalfWidth * c.HalfWidth, 1.0));
+#	endif
 #else
 			pour -= FALL_DRAIN * exp(-foot) * max(a_eta - (a_level - BRINK_DROP), 0.0);
 #endif
