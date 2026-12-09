@@ -159,9 +159,10 @@ bool LoadObstacle(float2 worldPos, out float bed)
 	bool wall;
 	if (!LoadObstaclePoint(int2(round(centre)), nearest, wall))
 		return false;
-	// Inside a solid (kind 3): the cell is a wall; such points never raise a water cell's bed toward the clip
+	// Inside a solid (kind 3): the cell is a wall; such points never raise a water cell's bed toward the clip. Its top is
+	// unknown (the clip is the capture's, not the solid's), so with SWE_INSIDE_WALL no level tops it, like the data box's wall
 	if (wall) {
-		bed = nearest;
+		bed = SWE_INSIDE_WALL ? 1.0e6 : nearest;
 		return true;
 	}
 	const int2 first = int2(floor(centre)) - 1;

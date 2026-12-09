@@ -10,6 +10,12 @@
 #	define SWE_BED_INSIDE 1
 #endif
 
+// R4: a kind 3 cell (SWE_BED_INSIDE) is a wall at any level: its bed reads 1e6, as outside the data box, so the water never
+// stands on it and its faces stay closed (0: its bed is the clip, and a level over the clip floods it). Read by WaterCommon
+#ifndef SWE_INSIDE_WALL
+#	define SWE_INSIDE_WALL 1
+#endif
+
 // WaterOutputCS writes coverage -1 on cells dry over a bed at or over the water's level (vanilla's; with SWE_ONE_SHORE the
 // level the cell carries); the water shader (SimFilm) then keeps the pixel's own film there. Writer and reader both read
 // this one define

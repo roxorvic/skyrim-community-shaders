@@ -26,7 +26,7 @@ namespace FluidFieldSim
 		static constexpr double TIME_BUDGET_MS = 0.4;         ///< CPU a frame's captures may start in; at least one tile is always taken
 		static constexpr float LEAD_SECONDS = 0.5f;           ///< Tiles are taken nearest first to where the player will be this far ahead
 		static constexpr float MAX_LEAD_TILES = 1.5f;
-		static constexpr float CLIP_MARGIN = 32.0f;           ///< Over vanilla: above DRY_LEVEL_CAP (24), so the sim never tops a clip wall
+		static constexpr float CLIP_MARGIN = 32.0f;           ///< Over vanilla: a solid reaching the clip is a wall (kind 3) at any level
 		static constexpr float REFS_TIMEOUT_SECONDS = 2.0f;   ///< Longest a cell's queued references hold its tiles back
 		static constexpr uint32_t ROUND_ROBIN_INTERVAL = 15;  ///< Frames between walks of one more cell's references, for any the first walk missed
 		static constexpr uint32_t FEEDBACK_RING = 16;         ///< Tiles whose counts are in flight to the CPU
