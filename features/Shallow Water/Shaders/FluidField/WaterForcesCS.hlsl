@@ -66,7 +66,7 @@ static const float FALL_CARRY_RATE = 4.0;
 // crest sits 1.5 h_c under its level (Henderson 1966 §6; Rouse 1936), so at vanilla's level it takes exactly Q. FALL_POUR,
 // FALL_CARRY and the brink's FALL_DRAIN go; the impact noise stays (B9), scaled by Strength (Falls Push: foam and unrest only)
 #ifndef SWE_FALL_Q
-#	define SWE_FALL_Q 0
+#	define SWE_FALL_Q 1
 #endif
 StructuredBuffer<float> FallDischarges : register(t17);  // m³/s per FallCurrents entry
 
