@@ -75,8 +75,8 @@ namespace FluidField
 	 * A level's surface height (z) at a cell position with a uniform cubic B-spline over 4 x 4 cells, and its gradient per
 	 * cell. Bilinear reading put a crease at every cell edge and turned a single high cell into a pyramid; the B-spline is
 	 * smooth and averages over about two cells, the finest the sim resolves.
-	 * Cells far from a_reference (the drawn plane, stored units) are another pool's water across a vanilla level step: read
-	 * as the reference, or a plane straddling a falls was pulled up or down the step into a sheet.
+	 * Without SWE_ONE_SHORE cells far from a_reference (the drawn plane, stored units) are another pool's water across a
+	 * vanilla level step: read as the reference, or a plane straddling a falls was pulled up or down the step into a sheet.
 	 */
 	float3 SplineHeight(Texture2D<float4> a_tex, Level a_level, float2 a_cellPosition, float a_reference)
 	{
@@ -94,8 +94,13 @@ namespace FluidField
 		{
 			[unroll] for (int i = 0; i < 4; i++)
 			{
+#if SWE_ONE_SHORE
+				// Every cell as the sim has it: where a plane ends is PlaneHasWater's
+				const float h = a_tex.Load(int3((c + int2(i - 1, j - 1)) & mask, 0)).z;
+#else
 				float h = a_tex.Load(int3((c + int2(i - 1, j - 1)) & mask, 0)).z;
 				h = lerp(h, a_reference, smoothstep(LEVEL_MATCH.x, LEVEL_MATCH.y, abs(h - a_reference)));
+#endif
 				r += h * float3(wx[i] * wy[j], dx[i] * wy[j], wx[i] * dy[j]);
 			}
 		}
@@ -125,10 +130,31 @@ namespace FluidField
 		return share;
 	}
 
+#if SWE_ONE_SHORE
+	/** The share (0 to 1) of a level's cells round a cell position not past a falls' crest (WaterOutputCS: coverage PAST_CREST). */
+	float BeforeCrest(Texture2D<float4> a_tex, Level a_level, float2 a_cellPosition)
+	{
+		const int mask = a_level.GridRes - 1;
+		const int2 c = int2(floor(a_cellPosition - 0.5));
+		const float2 t = a_cellPosition - 0.5 - float2(c);
+		float share = 0.0;
+		[unroll] for (int j = 0; j < 2; j++)
+		{
+			[unroll] for (int i = 0; i < 2; i++)
+			{
+				const float w = (i ? t.x : 1.0 - t.x) * (j ? t.y : 1.0 - t.y);
+				share += a_tex.Load(int3((c + int2(i, j)) & mask, 0)).w > 0.5 * (PAST_CREST - 1.0) ? w : 0.0;
+			}
+		}
+		return share;
+	}
+#endif
+
 	/**
 	 * Whether a vanilla plane at a_planeZ (absolute) has the sim's water at its own level here: false where the plane runs
-	 * on past its pool, over a falls' brink or a step into the next pool's water, which it would lie over as a flat sheet.
-	 * True outside the sim.
+	 * on past its pool, over a falls' brink or a step into the next pool's water, which it would lie over as a flat sheet
+	 * (with SWE_ONE_SHORE: past a falls' crest only, as WaterOutputCS marks it from the crest and the sim's water; the
+	 * plane's level is not compared). True outside the sim.
 	 */
 	bool PlaneHasWater(float3 a_worldPosition, float a_planeZ)
 	{
@@ -136,7 +162,11 @@ namespace FluidField
 		float2 nearCell;
 		if (SharedData::fluidFieldSettings.Enabled == 0 || !ToCell(nearLevel, a_worldPosition.xy, nearCell))
 			return true;
+#if SWE_ONE_SHORE
+		return BeforeCrest(WaterSurfaceTex, nearLevel, nearCell) > 0.5;
+#else
 		return LevelMatch(WaterSurfaceTex, nearLevel, nearCell, a_planeZ - SharedData::fluidFieldSettings.RefZ) > 0.5;
+#endif
 	}
 
 	/**

@@ -1,5 +1,6 @@
 // Fluid Field water, pass 5: outputs for other shaders. Surface: (slope x, slope y, water surface height - RefZ, coverage);
-// Flow: (cell-centred velocity, foam, depth). Coverage is 0 when dry (-1 when dry over a bed at or over vanilla's level, for SimFilm) and fades out toward the edge and shores.
+// Flow: (cell-centred velocity, foam, depth). Coverage is 0 when dry (-1 when dry over a bed at or over the water's level, for
+// SimFilm; PAST_CREST past a falls' crest with SWE_ONE_SHORE) and fades out toward the edge and shores.
 // The height is the sim's water surface, absolute (against RefZ, for half-float precision): PBR Water's surface sits on
 // it inside the sim's area, each draw against its own plane (DisplaceSurface), so overlapping vanilla planes cannot offset
 // it. Dry cells beside water carry the water's level, so the surface never drains into a wall.
@@ -45,6 +46,7 @@ float Liveliness(int2 c)
  * @brief Past a brink's crest line (the falls' top, across its direction) its pool's plane runs on over the drop: there
  * the surface is written CREST_DROP (world units) under the pool's level, where the water shader ends the plane
  * (WaterSurface.hlsli DRAINED) and the falls' sheet is the water. CREST_REACH: how far past the line, world units.
+ * With SWE_ONE_SHORE the dry cells there are marked instead (coverage PAST_CREST), whatever their level.
  */
 static const float CREST_DROP = 100.0;
 static const float CREST_REACH = 1024.0;
@@ -53,7 +55,12 @@ bool PastCrest(float2 a_worldPos, float a_level)
 {
 	for (uint i = 0; i < FallCurrentCount; i++) {
 		const FallCurrent c = FallCurrents[i];
+#if SWE_ONE_SHORE
+		// Any brink's footprint: the caller asks only for dry cells, where water has left its pool (see main)
+		if (c.Kind > 0.0 || dot(c.Direction, c.Direction) < 0.5)
+#else
 		if (c.Kind > 0.0 || abs(a_level - c.Level) > FALL_LEVEL_MATCH || dot(c.Direction, c.Direction) < 0.5)
+#endif
 			continue;
 		const float2 d = a_worldPos - c.Position;
 		const float along = dot(d, c.Direction);
@@ -107,11 +114,16 @@ float2 SlopeAt(int2 logical)
  * @brief The level of the pool water round a cell: a Gaussian-weighted mean of the vanilla-wet cells within CARRY_REACH,
  * each weighted up gradually with its depth so a neighbour turning wet or dry moves the level a little instead of
  * switching it (the nearest-cell pick flickered along every wall). a_weight: the summed weight, 0 with no water near.
+ * With SWE_ONE_SHORE every wet cell counts, and the level is the nearest ones' (a Gaussian one cell wide): the water's
+ * own level extended flat into the bank, not a mean that lags a sloping surface; a_weight still sums CARRY_REACH's.
  */
 float PoolLevel(int2 logical, out float a_weight)
 {
 	float sum = 0.0;
 	a_weight = 0.0;
+#if SWE_ONE_SHORE
+	float levelWeight = 0.0;
+#endif
 	[loop] for (int y = -CARRY_REACH; y <= CARRY_REACH; y++)
 	{
 		[loop] for (int x = -CARRY_REACH; x <= CARRY_REACH; x++)
@@ -119,14 +131,28 @@ float PoolLevel(int2 logical, out float a_weight)
 			const uint2 storage = LogicalToStorage(clamp(logical + int2(x, y), 0, int(GridRes) - 1));
 			const float nDepth = Depth[storage];
 			const float2 nMap = CellMap[storage];
+#if !SWE_ONE_SHORE
 			if (nMap.y <= WetThreshold)
 				continue;
+#endif
+#if SWE_ONE_SHORE
+			const float ramp = saturate((nDepth - WetThreshold) / WET_RAMP);
+			const float w = ramp * exp(-float(x * x + y * y) / (CARRY_REACH * CARRY_REACH * 0.5));
+			const float nearWeight = ramp * exp(-float(x * x + y * y));
+			sum += (nMap.x + nDepth) * nearWeight;
+			levelWeight += nearWeight;
+#else
 			const float w = saturate((nDepth - WetThreshold) / WET_RAMP) * exp(-float(x * x + y * y) / (CARRY_REACH * CARRY_REACH * 0.5));
 			sum += (nMap.x + nDepth) * w;
+#endif
 			a_weight += w;
 		}
 	}
+#if SWE_ONE_SHORE
+	return levelWeight > 0.0 ? sum / levelWeight : 0.0;
+#else
 	return a_weight > 0.0 ? sum / a_weight : 0.0;
+#endif
 }
 
 /** @brief The lowest of the water map's vanilla levels around a world position, or 1e30 where none has water. */
@@ -207,21 +233,41 @@ float LowestVanillaLevel(float2 worldPos)
 	float vN = LoadClamped(Velocity, logical + int2(0, 1)).y;
 	float2 flow = wet ? 0.5 * float2(here.x + uE, here.y + vN) : 0.0;
 
+	float height;
+	float carried;
+#if SWE_ONE_SHORE
+	// The solver's water as it is: a wet cell shows its own surface, whatever vanilla has here; thin water is shown thin by
+	// its depth (FlowOut.w and the water shader's per-pixel film), never by moving the surface. A dry cell carries its wet
+	// neighbours' level flat into the bank, where the ground hides the mesh and the film draws the waterline; only as the
+	// water within CARRY_REACH fades out does it ease to deep (the lowest vanilla level nearby or well under the bed), never
+	// over the carried level (under an overhang deep stood 30-100 units over it). Where the solver leaves a cell dry under
+	// that level (a hollow, the drop past a brink) it is held SKIN_MARGIN under the bed: no water where the solver has none
+	bool overWater = false;  // Dry over a bed at or over the level it carries
+	if (wet) {
+		height = eta;
+	} else {
+		float poolWeight;
+		carried = PoolLevel(logical, poolWeight);
+		const float deep = min(LowestVanillaLevel(CellWorldPos(logical)), cellMap.x - DEEP_MARGIN);
+		const float level = poolWeight > 0.0 ? min(lerp(deep, carried, saturate(poolWeight * 2.0)), carried) : deep;
+		overWater = cellMap.x >= level;
+		// (continuous: a bed just under the level takes the mesh as far under it, up to SKIN_MARGIN; banks keep the level)
+		height = min(level, cellMap.x - min(SKIN_MARGIN, level - cellMap.x));
+	}
+#else
 	// The water's surface: a wet cell's own (water climbed onto a rock or bank: the mean of the wet cells round it, so it
 	// ramps up the rock instead of jumping cell by cell). A dry cell, or a film, carries the level of the nearest water
 	// beside it, rising and falling with it (held to a fixed level at walls it left a band along them), and is held just
 	// under the obstacle's skin so it never shows through. Deep under a rock (no water within CARRY_REACH): the lowest
 	// vanilla level nearby or well under the rock's top, only to keep the plane hidden in it.
-	float height;
-	float carried;
-#if SWE_DISPLAY_BLEND
+#	if SWE_DISPLAY_BLEND
 	// The cell's own level comes in over WET_RAMP of its depth and of vanilla's depth here, as its weight in its
 	// neighbours' carried level does (PoolLevel): never switched
 	const float own = saturate((depth - WetThreshold) / WET_RAMP) * saturate((cellMap.y - WetThreshold) / WET_RAMP);
 	const bool ownLevel = own >= 1.0;
-#else
+#	else
 	const bool ownLevel = cellMap.y > WetThreshold && wet;
-#endif
+#	endif
 	if (ownLevel) {
 		height = eta;
 	} else {
@@ -235,11 +281,16 @@ float LowestVanillaLevel(float2 worldPos)
 		// Water on a rock or bank: the depth-weighted mean of the pool's wet cells round it, never perched water's level; as
 		// thin as a film it is the rock's, so the level beside it shows there instead
 		height = lerp(under, nearSum / max(nearCount, 1e-3), saturate(nearCount));
-#if SWE_DISPLAY_BLEND
+#	if SWE_DISPLAY_BLEND
 		height = lerp(height, eta, own);
-#endif
+#	endif
 	}
+#endif
+#if SWE_ONE_SHORE
+	if (NoiseHeight > 0.0 && wet) {
+#else
 	if (NoiseHeight > 0.0 && cellMap.y > WetThreshold && wet) {
+#endif
 		const float share = lerp(NoiseStill, NoiseLively, smoothstep(NoiseStillRate, NoiseLivelyRate, Liveliness(logical)));
 		// Never more than half the water's depth, so it does not bare the bed; eased out toward the level's edge. Its slope
 		// too: PBR Water's near shading takes the stored slope only
@@ -251,13 +302,25 @@ float LowestVanillaLevel(float2 worldPos)
 	float slopeLength = length(slope);
 	if (slopeLength > MAX_SLOPE)
 		slope *= MAX_SLOPE / slopeLength;
+#if SWE_ONE_SHORE
+	// Past a brink's crest line, where the pool's water has left (the solver's wet front ended at the drop), the falls'
+	// sheet is the water: marked PAST_CREST, where the water shader ends every plane. Wet cells there are drawn as the
+	// solver has them, the next pool down and the water running over the drop alike
+	if (!wet && PastCrest(CellWorldPos(logical), eta))
+		coverage = PAST_CREST;
+#else
 	if (cellMap.y > WetThreshold && PastCrest(CellWorldPos(logical), cellMap.x + cellMap.y)) {
 		height = cellMap.x + cellMap.y - CREST_DROP;
 		coverage = 0.0;
 	}
+#endif
 	height -= RefZ;
 #if SWE_OBSTACLE_FILM
+#	if SWE_ONE_SHORE
+	if (overWater)
+#	else
 	if (!wet && cellMap.y <= WetThreshold)
+#	endif
 		coverage = -1.0;
 #endif
 

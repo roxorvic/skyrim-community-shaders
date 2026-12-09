@@ -10,10 +10,24 @@
 #	define SWE_BED_INSIDE 1
 #endif
 
-// WaterOutputCS writes coverage -1 on cells dry over a bed at or over vanilla's level; the water shader (SimFilm) then keeps
-// the pixel's own film there. Writer and reader both read this one define
+// WaterOutputCS writes coverage -1 on cells dry over a bed at or over the water's level (vanilla's; with SWE_ONE_SHORE the
+// level the cell carries); the water shader (SimFilm) then keeps the pixel's own film there. Writer and reader both read
+// this one define
 #ifndef SWE_OBSTACLE_FILM
 #	define SWE_OBSTACLE_FILM 1
+#endif
+
+// R5: one shoreline. The display draws the solver's water as it is: every sim-wet cell shows its own surface, dry cells
+// carry their wet neighbours' level flat into the bank, and a vanilla plane ends only past a falls' crest (WaterOutputCS
+// marks the cells, coverage PAST_CREST) or beyond its displacement's reach, never by its level against the sim's (0: the
+// display follows vanilla's wet mask and cuts planes the sim stands 50-80 units off). Read by WaterOutputCS, WaterSurface
+// and PBRWaterSimShading
+#ifndef SWE_ONE_SHORE
+#	define SWE_ONE_SHORE 1
+#endif
+#if SWE_ONE_SHORE
+// Surface coverage of a cell whose water has left its pool over a falls' crest (the falls' sheet is the water there)
+static const float PAST_CREST = -2.0;
 #endif
 
 // Each cell's outgoing mass fluxes are limited to its content (0: unlimited upwind fluxes, A/B). Read by WaterCommon's
