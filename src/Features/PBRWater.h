@@ -131,13 +131,13 @@ struct PBRWater : Feature
 
 		// Ripples
 		bool EnableRipples = true;
-		bool EnableWakes = true;         ///< Kelvin wakes behind the actors moving through the water (PBRWater/KelvinWake.h)
-		bool UnderwaterVolume = true;    ///< the water around the camera under the surface absorbs and scatters as the surface's does, in place of the game's fog
-		int LightShaftSamples = 12;      ///< steps of the underwater light shafts' march (0: no shafts)
-		float LightShaftFocus = 1.0f;    ///< how strongly the waves focus the shafts (caustic streaks)
-		float WakeStrength = 1.0f;       ///< scales their height
-		float RippleExtent = 64.0f;      ///< m covered around the camera
-		float RippleHeight = 0.12f;      ///< m
+		bool EnableWakes = true;       ///< Kelvin wakes behind the actors moving through the water (PBRWater/KelvinWake.h)
+		bool UnderwaterVolume = true;  ///< the water around the camera under the surface absorbs and scatters as the surface's does, in place of the game's fog
+		int LightShaftSamples = 12;    ///< steps of the underwater light shafts' march (0: no shafts)
+		float LightShaftFocus = 1.0f;  ///< how strongly the waves focus the shafts (caustic streaks)
+		float WakeStrength = 1.0f;     ///< scales their height
+		float RippleExtent = 64.0f;    ///< m covered around the camera
+		float RippleHeight = 0.12f;    ///< m
 		float RippleNormalStrength = 1.0f;
 		float RippleHalfLife = 1.5f;       ///< s
 		float RippleHorizDisplace = 3.0f;  ///< horizontal displacement strength (Crest 3)
@@ -542,8 +542,6 @@ private:
 	static constexpr float GridMaxDistance = 1000000.0f;    ///< the farthest a grid is cast (units)
 	/** @brief The slot of the projected grid that draws `geometry` this frame (a water mesh at its level, not a river's), or -1. */
 	int GridSlotOf(RE::BSGeometry& geometry) const;
-	/// A river's mesh at the sea's level: the sea's grid draws it (its flowmap is dropped), so the sea meets it without a seam.
-	bool IsRiverMouth(RE::BSGeometry& geometry) const;
 	/** @brief Projected grid `slot` in the current draw's state: its cells, then its breakers' patches (Water.hlsl). */
 	void DrawGrid(uint32_t slot);
 	/** @brief Render thread (Prepass): lays out and evaluates this frame's projected grids, for every pass to draw. */
@@ -588,7 +586,7 @@ private:
 	void DrawUnderwaterVolume();
 	/** @brief Compiles the underwater volume's shaders (at setup, and again when the shader cache is cleared). */
 	void CompileUnderwater();
-	std::unordered_map<RE::FormID, RE::NiPoint3> wakeVelocities;  ///< main thread: each wading or swimming actor's smoothed horizontal velocity (units/s)
+	std::unordered_map<RE::FormID, RE::NiPoint3> wakeVelocities;       ///< main thread: each wading or swimming actor's smoothed horizontal velocity (units/s)
 	std::unordered_map<const void*, RE::NiPoint3> lastWaveVelocities;  ///< main thread: wave velocity added per body
 	uint32_t uploadedTerrainGeneration = UINT32_MAX;
 	std::shared_ptr<const PBRWaterModel::Bathymetry> uploadedTerrain;
@@ -674,7 +672,7 @@ private:
 	std::atomic<float> weatherTurbidity{ 0.0f };
 	float smoothedWeatherTurbidity = 0.0f;
 	std::atomic<float> rainIntensity{ 0.0f };
-	std::atomic<float> cameraSurface{ 0.0f };  ///< displaced water height above the camera (absolute z)
+	std::atomic<float> cameraSurface{ 0.0f };     ///< displaced water height above the camera (absolute z)
 	std::atomic<bool> cameraUnderwater{ false };  ///< the camera against cameraSurface, decided once (UpdateCameraWater) for every consumer
 	std::atomic<bool> cameraSurfaceValid{ false };
 	std::atomic<uint32_t> cameraSurfaceFrame{ 0 };  ///< frame the main thread worked it out in

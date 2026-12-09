@@ -80,11 +80,10 @@ void PBRWater::SetupDraw(RE::BSShader* waterShader, RE::BSRenderPass* pass)
 	// first draw at the level in each pass draws the grid in its state instead (RestoreDraw, DrawGrid).
 
 	// The levels the grids take: a lake gets one once its meshes are drawn; a river keeps its meshes and its cells leave the
-	// grid at its level, but at the sea's level (its mouth) the sea's grid draws it.
-	const bool riverMouth = IsRiverMouth(*pass->geometry);
+	// grid at its level, the sea's too: a river at the sea's level is still shallow water, drawn as a river.
 	if (settings.EnableTessellation && mainView && IsTessellatedTechnique(technique)) {
 		const auto& bound = pass->geometry->worldBound;
-		if (WaterMeshes::IsRiver(*pass->geometry) && !riverMouth)
+		if (WaterMeshes::IsRiver(*pass->geometry))
 			projectedGrid.ExcludeRiver(bound.center.x, bound.center.y, bound.radius, bound.center.z);
 		else
 			projectedGrid.Want(bound.center.z, state->frameCount);
@@ -92,11 +91,11 @@ void PBRWater::SetupDraw(RE::BSShader* waterShader, RE::BSRenderPass* pass)
 	const int gridSlot = mainView && IsTessellatedTechnique(technique) && customShadersLive() ? GridSlotOf(*pass->geometry) : -1;
 	const bool gridSea = gridSlot >= 0;
 	bool gridFirst = false;
-	// A river's mouth never draws the grid itself: the grid would take its flowmap permutation (the technique is the same)
-	// and its water form's colours, for the whole sea, whenever the engine happened to draw it first. Read from the pass's
-	// permutation too: a mesh can be drawn with the flowmap without its shader property's kEnableFlowmap (IsRiver).
+	// A flowmap pass never draws the grid itself: the grid would take its flowmap permutation (the technique is the same)
+	// and its water form's colours, for the whole sea, whenever the engine happened to draw it first. A mesh can be drawn
+	// with the flowmap without its shader property's kEnableFlowmap (IsRiver): it stays the grid's.
 	const bool flowmapPass = (state->modifiedPixelDescriptor & static_cast<uint32_t>(SC::WaterShaderFlags::Flowmap)) != 0;
-	if (gridSea && !riverMouth && !flowmapPass) {
+	if (gridSea && !flowmapPass) {
 		gridFirst = std::exchange(gridPassFrame[technique * 8 + static_cast<uint32_t>(gridSlot)], state->frameCount) != state->frameCount;
 		if (!projectedGrid.HasTexCoords(pass->geometry->worldBound.center.z)) {
 			// The level's meshes' texture coordinates as a plane over absolute world xy, from the first one seen in the
@@ -180,10 +179,9 @@ void PBRWater::SetupDraw(RE::BSShader* waterShader, RE::BSRenderPass* pass)
 	// pending updates for this draw. RestoreDraw() marks them again so the next draw gets the game's.
 	shadow.PSSamplerModifiedBits &= ~(3u << WaterSamplerBase);
 
-	// A river's mesh says so to the vertex program (Water.hlsl PBRWRiver). Its mouth is the sea's, also where the engine
-	// draws it (the other views).
+	// A river's mesh says so to the vertex program (Water.hlsl PBRWRiver).
 	const bool riverMesh = !gridSea && WaterMeshes::IsRiver(*pass->geometry);
-	const bool river = hasWaves && riverMesh && !riverMouth;
+	const bool river = hasWaves && riverMesh;
 	// Near the camera a river's mesh is drawn as its lattice (RestoreDraw), the engine's draw culled.
 	bool lattice = false;
 	if (hasWaves && riverMesh && settings.EnableTessellation && mainView && IsTessellatedTechnique(technique) && customShadersLive())
@@ -350,14 +348,9 @@ void PBRWater::RestoreDraw()
 int PBRWater::GridSlotOf(RE::BSGeometry& geometry) const
 {
 	// A water mesh is flat: its bound's centre is at its level.
-	if (!settings.EnableTessellation || geometry.worldBound.radius <= 0.0f || (WaterMeshes::IsRiver(geometry) && !IsRiverMouth(geometry)))
+	if (!settings.EnableTessellation || geometry.worldBound.radius <= 0.0f || WaterMeshes::IsRiver(geometry))
 		return -1;
 	return projectedGrid.SlotOf(geometry.worldBound.center.z, globals::state->frameCount);
-}
-
-bool PBRWater::IsRiverMouth(RE::BSGeometry& geometry) const
-{
-	return projectedGrid.HasCells() && WaterMeshes::IsRiver(geometry) && std::abs(geometry.worldBound.center.z - projectedGrid.SeaLevel()) < 4.0f;
 }
 
 void PBRWater::DrawGrid(uint32_t slot)
@@ -402,7 +395,7 @@ RE::BSShaderProperty* PBRWater::GridMaterialFor(const RE::BSRenderPass* pass)
 	if (!IsMainView(state) || !IsTessellatedTechnique(technique))
 		return nullptr;
 	const int slot = GridSlotOf(*pass->geometry);
-	if (slot < 0 || slot >= static_cast<int>(gridMaterials.size()) || IsRiverMouth(*pass->geometry))
+	if (slot < 0 || slot >= static_cast<int>(gridMaterials.size()))
 		return nullptr;
 	// The water shader flags (the descriptor's low bits): a flowmap mesh is a river's, never the sea's material.
 	constexpr uint32_t FlagBits = 0x7FF;

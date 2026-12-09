@@ -22,7 +22,7 @@ struct CellLevels;
  * one so the waves they carry do not swim as the grid slides over the water; a cell no water can show in (none of the
  * level's cells under it, or the ground above it) is drawn collapsed. Water.hlsl draws them (Tess0.x 6). The water is
  * where Unified Water's coverage has cells at the grid's level (PBRWater::SeaCovers); rivers keep their meshes, and the
- * cells under them are taken out of the grids, except at the sea's level, where the sea's grid draws the river's mouth.
+ * cells under them are taken out of the grids, the sea's included.
  */
 class ProjectedGrid
 {

@@ -247,8 +247,8 @@ StructuredBuffer<float4> PBRWStencilInstances : register(t103);
 #		endif
 
 #		if defined(PBR_WATER) && defined(VSHADER)
-// The engine's meshes' draws (PBRWater::SetupDraw, RiverLattice): x 1 on a river's mesh (rivers keep their meshes; a river's
-// mouth at the sea's level is the sea's), y 0 the mesh's own vertices, < 0 culled, > 0 its lattice's cuts a side, z then the
+// The engine's meshes' draws (PBRWater::SetupDraw, RiverLattice): x 1 on a river's mesh (rivers keep their meshes, at the
+// sea's level too), y 0 the mesh's own vertices, < 0 culled, > 0 its lattice's cuts a side, z then the
 // draw's first triangle in RiverTriangles.
 cbuffer PBRWaterRiverDraw : register(b8)
 {
