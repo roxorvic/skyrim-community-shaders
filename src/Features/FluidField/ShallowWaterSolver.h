@@ -152,6 +152,7 @@ namespace FluidFieldSim
 		void Step(ID3D11DeviceContext* context, const StepParams& grid, const WaterParams& params, std::span<const WaterEmitter> emitters, Wrap&& wrap)
 		{
 			BeginStep(context, grid, params, emitters);
+			wrap("Water Fall Sums", [&] { FallSums(context); });
 			wrap("Water Forces", [&] { Forces(context); });
 			wrap("Water Advect", [&] { Advect(context); });
 			wrap("Water Height", [&] { Height(context); });
@@ -261,6 +262,7 @@ namespace FluidFieldSim
 
 		void BeginStep(ID3D11DeviceContext* context, const StepParams& grid, const WaterParams& params, std::span<const WaterEmitter> emitters);
 		void EndStep(ID3D11DeviceContext* context);
+		void FallSums(ID3D11DeviceContext* context);
 		void Forces(ID3D11DeviceContext* context);
 		void Advect(ID3D11DeviceContext* context);
 		void Height(ID3D11DeviceContext* context);
@@ -305,6 +307,10 @@ namespace FluidFieldSim
 		winrt::com_ptr<ID3D11ShaderResourceView> fallCurrentSRV;
 		winrt::com_ptr<ID3D11Buffer> fallDischargeBuffer;  ///< float × MAX_FALL_CURRENTS
 		winrt::com_ptr<ID3D11ShaderResourceView> fallDischargeSRV;
+		std::uint32_t stepFallCurrents = 0;          ///< Falls entries of the step in progress
+		winrt::com_ptr<ID3D11Buffer> fallSumBuffer;  ///< float2 × MAX_FALL_CURRENTS (WaterFallSumsCS)
+		winrt::com_ptr<ID3D11ShaderResourceView> fallSumSRV;
+		winrt::com_ptr<ID3D11UnorderedAccessView> fallSumUAV;
 		winrt::com_ptr<ID3D11Buffer> reachBuffer;  ///< WaterReach × MAX_REACHES
 		winrt::com_ptr<ID3D11ShaderResourceView> reachSRV;
 		winrt::com_ptr<ID3D11Buffer> stationBuffer;  ///< WaterStation × MAX_STATIONS
@@ -317,6 +323,7 @@ namespace FluidFieldSim
 		winrt::com_ptr<ID3D11Buffer> stationLogSlopeBuffer;  ///< ln S per station, between the solve and smooth passes
 		winrt::com_ptr<ID3D11UnorderedAccessView> stationLogSlopeUAV;
 
+		winrt::com_ptr<ID3D11ComputeShader> fallSumsCS;
 		winrt::com_ptr<ID3D11ComputeShader> forcesCS;
 		winrt::com_ptr<ID3D11ComputeShader> advectCS;
 		winrt::com_ptr<ID3D11ComputeShader> heightCS;

@@ -16,7 +16,7 @@ namespace FluidFieldSim
 		constexpr std::uint32_t GROUP_SIZE = 8;  // FLUIDFIELD_GROUP_SIZE in Common.hlsli
 		constexpr std::uint32_t MAX_SRVS = 4;    // t0..t3; the map sits at t4, fine detail at t5, the flowmap at t6
 		constexpr std::uint32_t MAP_SLOT = 4;
-		constexpr std::uint32_t BOUND_SRVS = 18;         // Slots t0..t17, up to the falls' discharges
+		constexpr std::uint32_t BOUND_SRVS = 19;         // Slots t0..t18, up to the falls' foot sums
 		constexpr std::uint32_t NOISE_SLOT = 9;          // The slow-water noise's two tiles (t9, t10), read by the output pass
 		constexpr std::uint32_t FALL_CURRENT_SLOT = 11;  // The falls' landings and brinks, read by the forces and output passes
 		constexpr std::uint32_t FOAM_SLOT = 7;           // The foam pass reads last step's foam here
@@ -25,6 +25,8 @@ namespace FluidFieldSim
 		constexpr std::uint32_t STATION_SLOT = 16;   // Stations
 		constexpr std::uint32_t NEST_FLOW_SLOT = 8;  // The far level's flow and surface, the near sponge's target (Forces)
 		constexpr std::uint32_t NEST_SURFACE_SLOT = 15;
+		constexpr std::uint32_t FALL_SUM_SLOT = 18;  // The falls' foot sums, WaterFallSumsCS's output
+		constexpr std::uint32_t FALL_SUM_UAV = 3;
 
 		ID3D11ShaderResourceView* const NULL_SRVS[BOUND_SRVS] = {};
 		ID3D11UnorderedAccessView* const NULL_UAVS[MAX_UAVS] = {};
@@ -181,6 +183,21 @@ namespace FluidFieldSim
 		name(fallDischargeBuffer.get(), "FluidField::WaterFallDischarges");
 		winrt::check_hresult(device->CreateShaderResourceView(fallDischargeBuffer.get(), &emitterSRVDesc, fallDischargeSRV.put()));
 		name(fallDischargeSRV.get(), "FluidField::WaterFallDischarges SRV");
+		emitterDesc.ByteWidth = sizeof(float) * 2 * MAX_FALL_CURRENTS;
+		emitterDesc.StructureByteStride = sizeof(float) * 2;
+		emitterDesc.Usage = D3D11_USAGE_DEFAULT;
+		emitterDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+		emitterDesc.CPUAccessFlags = 0;
+		winrt::check_hresult(device->CreateBuffer(&emitterDesc, nullptr, fallSumBuffer.put()));
+		name(fallSumBuffer.get(), "FluidField::WaterFallSums");
+		winrt::check_hresult(device->CreateShaderResourceView(fallSumBuffer.get(), &emitterSRVDesc, fallSumSRV.put()));
+		name(fallSumSRV.get(), "FluidField::WaterFallSums SRV");
+		const D3D11_UNORDERED_ACCESS_VIEW_DESC fallSumUAVDesc{ .Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER, .Buffer = { .FirstElement = 0, .NumElements = MAX_FALL_CURRENTS, .Flags = 0 } };
+		winrt::check_hresult(device->CreateUnorderedAccessView(fallSumBuffer.get(), &fallSumUAVDesc, fallSumUAV.put()));
+		name(fallSumUAV.get(), "FluidField::WaterFallSums UAV");
+		emitterDesc.Usage = D3D11_USAGE_DYNAMIC;
+		emitterDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+		emitterDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
 
 		// The river network (ReachDischarge) and the reach passes' sums and state, all starting at zero
 		emitterDesc.ByteWidth = sizeof(WaterReach) * ReachDischarge::MAX_REACHES;
@@ -232,6 +249,7 @@ namespace FluidFieldSim
 	{
 		ReleaseShaders();
 		const std::pair<winrt::com_ptr<ID3D11ComputeShader>*, const wchar_t*> shaders[] = {
+			{ &fallSumsCS, L"WaterFallSumsCS.hlsl" },
 			{ &forcesCS, L"WaterForcesCS.hlsl" },
 			{ &advectCS, L"WaterAdvectCS.hlsl" },
 			{ &heightCS, L"WaterHeightCS.hlsl" },
@@ -251,11 +269,12 @@ namespace FluidFieldSim
 
 	bool ShallowWaterSolver::HasShaders() const
 	{
-		return forcesCS && advectCS && heightCS && velocityCS && outputCS && foamCS;
+		return fallSumsCS && forcesCS && advectCS && heightCS && velocityCS && outputCS && foamCS;
 	}
 
 	void ShallowWaterSolver::ReleaseShaders()
 	{
+		fallSumsCS = nullptr;
 		forcesCS = nullptr;
 		advectCS = nullptr;
 		heightCS = nullptr;
@@ -288,6 +307,9 @@ namespace FluidFieldSim
 		fallCurrentSRV = nullptr;
 		fallDischargeBuffer = nullptr;
 		fallDischargeSRV = nullptr;
+		fallSumBuffer = nullptr;
+		fallSumSRV = nullptr;
+		fallSumUAV = nullptr;
 		planeMap = {};
 		reachBuffer = nullptr;
 		reachSRV = nullptr;
@@ -392,6 +414,7 @@ namespace FluidFieldSim
 	{
 		const auto emitterCount = static_cast<std::uint32_t>(std::min<std::size_t>(emitters.size(), MAX_EMITTERS));
 		const auto fallCurrentCount = static_cast<std::uint32_t>(std::min<std::size_t>(params.fallCurrents.size(), MAX_FALL_CURRENTS));
+		stepFallCurrents = fallCurrentCount;
 		const float dt = grid.deltaTime;
 
 		const GridConstants gridData{
@@ -470,8 +493,8 @@ namespace FluidFieldSim
 		context->CSSetShaderResources(FALL_CURRENT_SLOT, 1, &fallCurrents);
 		ID3D11ShaderResourceView* reachSRVs[] = { planeMap.srv.get(), reachSRV.get(), reachStateSRV.get() };
 		context->CSSetShaderResources(REACH_SLOT, 3, reachSRVs);
-		ID3D11ShaderResourceView* stations[] = { stationSRV.get(), fallDischargeSRV.get() };
-		context->CSSetShaderResources(STATION_SLOT, 2, stations);
+		ID3D11ShaderResourceView* stations[] = { stationSRV.get(), fallDischargeSRV.get(), fallSumSRV.get() };
+		context->CSSetShaderResources(STATION_SLOT, 3, stations);
 		ID3D11ShaderResourceView* nest[] = { params.seedFoam, params.nestSurface };
 		context->CSSetShaderResources(NEST_FLOW_SLOT, 1, &nest[0]);
 		context->CSSetShaderResources(NEST_SURFACE_SLOT, 1, &nest[1]);
@@ -502,6 +525,23 @@ namespace FluidFieldSim
 
 		const std::uint32_t groups = (resolution + GROUP_SIZE - 1) / GROUP_SIZE;
 		context->Dispatch(groups, groups, 1);
+	}
+
+	void ShallowWaterSolver::FallSums(ID3D11DeviceContext* context)
+	{
+		if (stepFallCurrents == 0)
+			return;
+		// Unbound for Forces, which reads them (D3D11 nulls an SRV that is still a UAV)
+		ID3D11ShaderResourceView* noSum = nullptr;
+		context->CSSetShaderResources(FALL_SUM_SLOT, 1, &noSum);
+		ID3D11UnorderedAccessView* uav = fallSumUAV.get();
+		context->CSSetUnorderedAccessViews(FALL_SUM_UAV, 1, &uav, nullptr);
+		context->CSSetShader(fallSumsCS.get(), nullptr, 0);
+		context->Dispatch(stepFallCurrents, 1, 1);
+		ID3D11UnorderedAccessView* noUAV = nullptr;
+		context->CSSetUnorderedAccessViews(FALL_SUM_UAV, 1, &noUAV, nullptr);
+		ID3D11ShaderResourceView* sum = fallSumSRV.get();
+		context->CSSetShaderResources(FALL_SUM_SLOT, 1, &sum);
 	}
 
 	void ShallowWaterSolver::Forces(ID3D11DeviceContext* context)
