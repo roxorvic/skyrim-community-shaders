@@ -40,12 +40,19 @@ float FaceVelocity(float velocity, float across, float depthA, float2 mapA, floa
 	float etaA = bedA + depthA;
 	float etaB = bedB + depthB;
 
+#if SWE_HR_WETTING
+	const float bedStep = max(bedA, bedB);
+	const float hA = max(0.0, etaA - bedStep), hB = max(0.0, etaB - bedStep);
+	if (!(hA > 0.0 || hB > 0.0))
+		return 0.0;
+#else
 	if (!wetA && !wetB)
 		return 0.0;
 	if (!wetA && etaB < bedA)
 		return 0.0;
 	if (!wetB && etaA < bedB)
 		return 0.0;
+#endif
 
 	// A waterfall face (Chentanez & Müller 2010, 2.4.3): the bed drops more than FALL_SLOPE cells' worth across it and the
 	// upper bed stands above the water below. Gravity on the whole drop would fling the water; it leaves the upper cell
@@ -61,6 +68,10 @@ float FaceVelocity(float velocity, float across, float depthA, float2 mapA, floa
 	float rise = etaB - etaA;
 	if (mapA.y > WetThreshold && mapB.y > WetThreshold)
 		rise -= (bedB + mapB.y) - (bedA + mapA.y);
+#if SWE_HR_WETTING
+	if (!wetA || !wetB)
+		rise = (bedStep + hB) - (bedStep + hA);
+#endif
 	// Rise over run is the pull on a gentle bed only. A film running down a bed at angle a is pulled g sin a cos a, and
 	// rise over run gives g tan a: twice too much at 45 degrees, which flung thin water off a rock's flank. Deep water
 	// keeps the full pull (its surface drives it, not the bed under it)

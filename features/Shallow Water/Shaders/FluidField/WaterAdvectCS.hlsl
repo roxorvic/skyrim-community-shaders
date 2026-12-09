@@ -88,8 +88,12 @@ float Advect(int2 a_east, int2 a_along, int2 a_across, uint a_component)
 	const float hu = hbar * here - dtdx * ((qbR * usR - qbL * usL) + (qN * usN - qS * usS));
 	const float next = 2.0 * hstar * hu / (hstar * hstar + max(hstar * hstar, KP_EPS * KP_EPS));
 
-	// Only between wet cells: a face onto a dry one is the velocity pass's (closed or filling)
+	// Only where water goes: a face onto a dry cell is the velocity pass's (closed or filling)
+#	if SWE_HR_WETTING
+	if (hstar <= 0.0)
+#	else
 	if (D(west) <= WetThreshold || D(a_east) <= WetThreshold)
+#	endif
 		return here;
 #	if SWE_ADV_CLAMP
 	const float lo = min(here, min(V(west)[a_component], V(a_east + a_along)[a_component]));

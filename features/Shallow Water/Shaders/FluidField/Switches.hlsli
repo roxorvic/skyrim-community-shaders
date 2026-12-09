@@ -33,4 +33,11 @@
 #	define SWE_ADV_CLAMP 0
 #endif
 
+// B7.2: hydrostatic reconstruction wetting (Audusse et al. 2004) on the velocity's faces: a face opens where either cell's
+// depth over the higher of the two beds is positive, and a face onto a dry cell takes its pull from the reconstructed
+// depths. Also the advection's wet test (flux form only), on its predicted depth (0: the wet-threshold rules)
+#ifndef SWE_HR_WETTING
+#	define SWE_HR_WETTING 1
+#endif
+
 #endif
