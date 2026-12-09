@@ -332,7 +332,8 @@ void FluidFieldShallowWater::Prepass()
 	TracyD3D11Zone(globals::state->tracyCtx, "FluidField - Water Step");
 	StepWater(context, nearWater, true, settings.WaterResolution, settings.WaterSize, playerPos, deltaTime);
 	// Ease the simulated water in once it has outputs, rather than switching from vanilla at once
-	waterFade = waterShaderData.Enabled ? std::min(1.0f, waterFade + deltaTime / FADE_IN_SECONDS) : 0.0f;
+	const bool spinningUp = nearWater.spinUp || (settings.FarWater && farWater.spinUp);  // R8: vanilla shows until both settled
+	waterFade = waterShaderData.Enabled && !spinningUp ? std::min(1.0f, waterFade + deltaTime / FADE_IN_SECONDS) : 0.0f;
 	if (settings.FarWater) {
 		// R6 two-way nesting: the far level takes the near level's water where the near level covers it, clear of its sponge
 		// (false: one-way, the far level runs its own copy of the river under the near level)
@@ -1102,6 +1103,10 @@ void FluidFieldShallowWater::StepWater(ID3D11DeviceContext* a_context, WaterLeve
 		if (a_near)
 			wakeSources.Clear();
 	}
+	if (SPIN_UP && a_level.awaitingMap) {
+		a_level.spinUp = true;
+		a_level.spinUpLeft = 0;
+	}
 	const int32_t halfRes = static_cast<int32_t>(a_resolution / 2);
 	a_level.gridMin[0] = static_cast<int32_t>(std::floor(a_playerPos.x / a_cellSize)) - halfRes;
 	a_level.gridMin[1] = static_cast<int32_t>(std::floor(a_playerPos.y / a_cellSize)) - halfRes;
@@ -1120,7 +1125,7 @@ void FluidFieldShallowWater::StepWater(ID3D11DeviceContext* a_context, WaterLeve
 				nearMapLandscapeVersion = map.GetBuiltLandscapeVersion();
 			}
 			// Warm up a couple of seconds at once so the river already flows when it first shows
-			if (a_level.awaitingMap)
+			if (!SPIN_UP && a_level.awaitingMap)
 				a_level.warmupSubsteps = static_cast<uint32_t>(WARMUP_SECONDS / WARMUP_SUBSTEP);
 			a_level.awaitingMap = false;
 		}
@@ -1278,6 +1283,31 @@ void FluidFieldShallowWater::StepWater(ID3D11DeviceContext* a_context, WaterLeve
 			levelSolver.Step(a_context, warmup, params, {}, noTiming);
 		globals::profiler->EndPass();
 		a_level.warmupSubsteps = 0;
+	}
+	if (a_level.spinUp) {
+		// R8: the burst waits for the reach model on this level's map (ReachState feeds the seed's flow and the slope) and, in
+		// the near level, for the far level's settled water, which it seeds from (SWE_NEST_SEED)
+		if (!reaches.IsBuilt() || a_level.reachRebuild != reaches.GetRebuildCount() || (a_near && settings.FarWater && farWater.spinUp))
+			return;
+		ZoneScopedN("FluidField - Water Spin-up");
+		const auto noTiming = [](const char*, auto&& runPass) { runPass(); };
+		globals::profiler->BeginPass(a_near ? "FluidFieldShallowWater::Water Spin-up" : "FluidFieldShallowWater::Far Water Spin-up");
+		if (a_level.spinUpLeft == 0) {
+			// The reach passes read the cell map, which only a step writes: one step for it, then the seed proper
+			levelSolver.Step(a_context, grid, params, {}, noTiming);
+			levelSolver.Reach(a_context);
+			levelSolver.Reseed();
+			a_level.spinUpLeft = static_cast<uint32_t>(std::ceil((a_near && settings.FarWater ? SPIN_UP_NEAR_SECONDS : SPIN_UP_SECONDS) / step));
+		}
+		levelSolver.Reach(a_context);
+		const uint32_t batch = std::min(a_level.spinUpLeft, SPIN_UP_BATCH);
+		for (uint32_t i = 0; i < batch; i++)
+			levelSolver.Step(a_context, grid, params, {}, noTiming);
+		a_level.spinUpLeft -= batch;
+		globals::profiler->EndPass();
+		if (a_level.spinUpLeft > 0)
+			return;
+		a_level.spinUp = false;
 	}
 	if (substeps > 0)
 		wrap("Water Reach", [&] { levelSolver.Reach(a_context); });  // Once a frame, before the sub-steps

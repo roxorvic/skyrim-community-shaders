@@ -168,6 +168,8 @@ namespace FluidFieldSim
 		 * the first step or UploadReaches, or if the reach shaders failed to compile.
 		 */
 		void Reach(ID3D11DeviceContext* context);
+		/** @brief The next Step starts every cell afresh (vanilla level, the reach model's uniform flow), as after Reset, but keeps the map, reaches and cell map. */
+		void Reseed() { historyValid = false; }
 
 		/**
 		 * @brief R6 two-way nesting (WaterRestrictCS): this coarser level's water on the cells a_fine covers, clear of

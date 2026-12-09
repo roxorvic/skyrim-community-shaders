@@ -133,6 +133,8 @@ namespace FluidFieldSim
 		/** @brief Counts rebuilds (the station map changed: re-index) and Update calls that changed the reaches (re-upload). */
 		uint64_t GetRebuildCount() const { return rebuildCount; }
 		uint64_t GetChangeCount() const { return changeCount; }
+		/** @brief A rebuild ran since the last Clear. */
+		bool IsBuilt() const { return built; }
 
 		/** @brief One line per link: Q, Q̂, σ, sections, W, S_bed and Q_M/Q, for LogProbe. */
 		std::string DescribeReaches() const;

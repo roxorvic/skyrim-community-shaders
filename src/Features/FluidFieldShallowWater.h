@@ -207,6 +207,8 @@ private:
 		FluidFieldSim::WaterMapBuilder map;
 		bool awaitingMap = true;             ///< After a reset, wait for a map built from settled inputs
 		uint32_t warmupSubsteps = 0;         ///< Substeps still to run at once, so the water starts already flowing
+		bool spinUp = false;                 ///< R8: not yet spun up since its last (re)start; the water shows vanilla meanwhile
+		uint32_t spinUpLeft = 0;             ///< Its burst sub-steps still to run (0 before the seed)
 		float lastCellSize = 0.0f;           ///< A change invalidates the level's contents
 		float stepTime = 0.0f;               ///< Frame time not yet run as whole fixed steps (StepWater)
 		int32_t gridMin[2]{};                ///< World cell of logical texel (0, 0) this step
@@ -215,6 +217,17 @@ private:
 		uint64_t reachChange = 0;            ///< ReachDischarge change the uploaded reaches are from
 		bool resourceFailed = false;
 	};
+	/**
+	 * @brief R8 spin-up (false: the WARMUP_SECONDS warm-up). After a (re)start each level, far first, waits for the reach
+	 * model on its map, seeds its cells with the vanilla level and the reach model's uniform flow (valid ReachState), and runs
+	 * SPIN_UP_SECONDS of its own sub-steps (the near level under a far one SPIN_UP_NEAR_SECONDS), SPIN_UP_BATCH a frame;
+	 * vanilla water shows until both are done. Seconds from the r8 harness (water-1208-swe/r8.py, river + falls + pool): volume
+	 * and mean speed within 2 % of steady after 41 s on 200 far cells, 101 s on 600, 12 s on 200 near cells from vanilla
+	 */
+	static constexpr bool SPIN_UP = true;
+	static constexpr float SPIN_UP_SECONDS = 120.0f;
+	static constexpr float SPIN_UP_NEAR_SECONDS = 15.0f;
+	static constexpr uint32_t SPIN_UP_BATCH = 32;  // shortcut: a fixed count, not GPU-timed; tune from the Spin-up passes' profiler ms
 	/** @brief Simulated seconds run at once when a level starts, so it begins already flowing around obstacles. */
 	static constexpr float WARMUP_SECONDS = 2.0f;
 	/** @brief The far water level's foam: a fraction of the near level's, and its most per cell. */
