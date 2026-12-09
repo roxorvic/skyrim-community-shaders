@@ -1,5 +1,6 @@
 // Fluid Field water, pass 1: refresh the cell map, carry state over (new and reset cells start as vanilla water), apply
-// emitters, the falls' pour and drain, the level cap and the edge blend to vanilla.
+// emitters, the falls' pour and drain, bed friction and the sponge (the relaxation toward vanilla or the far level at the
+// grid's and the landscape data's edge). The level is the water's own: nothing caps it.
 // When a cell's bed changes under live water (late map data), the surface is kept and depth recomputed so it makes no
 // waves; a cell that changes between wet and dry restarts as calm vanilla water.
 
@@ -98,16 +99,21 @@ float4 SampleNest(Texture2D<float4> a_texture, float2 a_worldPos)
 static const float PI = 3.14159265;
 // Share of a landing's Gaussian foot kept ahead of its sheet: 1 - erfc(FOOT_AHEAD) / 2
 static const float FOOT_KEPT = 0.76025;
-// Nothing else holds the level: the water keeps what the falls, the brinks and the grid's edge give and take. Only what
-// stands more than LEVEL_CAP (world units) over vanilla's level, or LEVEL_FLOOR under it, is eased back, LEVEL_EASE of it
-// a second (LEVEL_CAP_EASE over the cap: at 2 the current held walls 25-56 cm over it at rocks and a wading actor). The
-// floor is close: a river drained 20 cm under vanilla's showed its banks and every rock near its surface. Water on a bank
-// or rock (vanilla dry) is held to DRY_LEVEL_CAP over the vanilla level beside it
+// B6: nothing holds the level; the water keeps what the falls, the brinks and the sponge give and take, and the sim's
+// level over vanilla's (the probe's per-link mean) shows where Q or K disagree with the bed (0: no caps; 1: the earlier caps)
+#ifndef SWE_LEVEL_EASE
+#	define SWE_LEVEL_EASE 0
+#endif
+#if SWE_LEVEL_EASE
+// What stands more than LEVEL_CAP (world units) over vanilla's level, or LEVEL_FLOOR under it, is eased back, LEVEL_EASE of
+// it a second (LEVEL_CAP_EASE over the cap). Water on a bank or rock (vanilla dry) is held to DRY_LEVEL_CAP over the vanilla
+// level beside it
 static const float LEVEL_CAP = 14.0;
 static const float LEVEL_FLOOR = 3.0;
 static const float LEVEL_EASE = 2.0;
 static const float LEVEL_CAP_EASE = 8.0;
 static const float DRY_LEVEL_CAP = 24.0;
+#endif
 // Per second the water inside an actor's body takes its velocity: solid, so the flow parts around it
 static const float BODY_PULL = 30.0;
 
@@ -317,9 +323,9 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 	if (kept)
 		restVelocity = AlongWalls(logical, restVelocity);
 #endif
-	// The level is the water's own. Water the flow carried onto a bed above vanilla's water (a rock, a bank) leaves by
-	// flowing off, or eases off where it stands over DRY_LEVEL_CAP above the vanilla level beside it (it stood as walls
-	// and shelves at rocks)
+#if SWE_LEVEL_EASE
+	// Water the flow carried onto a bed above vanilla's water (a rock, a bank) leaves by flowing off, or eases off where it
+	// stands over DRY_LEVEL_CAP above the vanilla level beside it
 	if (vanillaWet) {
 		const float over = depth - vanillaDepth;
 		const float excess = over - clamp(over, -LEVEL_FLOOR, LEVEL_CAP);
@@ -327,6 +333,7 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 	} else if (HasWater(map.y)) {
 		depth -= min(max(bed + depth - map.y - DRY_LEVEL_CAP, 0.0), depth) * saturate(LEVEL_CAP_EASE * DeltaTime);
 	}
+#endif
 
 	// Absorbing border: a per-second pull to vanilla growing quadratically toward the edge, so waves fade instead of bouncing
 	float edgeWeight = EdgeWeight(logical);

@@ -722,6 +722,62 @@ void FluidFieldShallowWater::LogProbe(ID3D11DeviceContext* a_context)
 	const auto half = [](std::uint16_t h) { return DirectX::PackedVector::XMConvertHalfToFloat(h); };
 	constexpr float WET = 0.5f;  // world units, about WetThreshold
 
+	// B6, diagnosis only (nothing feeds back into Q): with no level caps the water's mass and level are its own. Over the
+	// interior (outside the sponge and the landscape data's edge): volume, mean level over vanilla's water, and per link
+	// the mean level (the 5 worst)
+	{
+		float box[4]{};
+		const bool hasBox = FluidFieldSim::Field::Get().GetLandscape().GetBounds(box);
+		const float sponge = NEAR_SPONGE_WIDTH;
+		const auto stations = reaches.GetStations();
+		const auto reachCount = reaches.GetReaches().size();
+		const auto mapRes = static_cast<int>(nearWater.solver.GetMapResolution());
+		struct Sum
+		{
+			double zeta = 0;
+			int count = 0;
+		};
+		std::vector<Sum> perReach(reachCount);
+		double volume = 0, zeta = 0;
+		int interior = 0, wet = 0;
+		for (int ly = 0; ly < res; ++ly) {
+			for (int lx = 0; lx < res; ++lx) {
+				const float wx = (static_cast<float>(lx + nearWater.gridMin[0]) + 0.5f) * cell, wy = (static_cast<float>(ly + nearWater.gridMin[1]) + 0.5f) * cell;
+				if (std::min({ lx, ly, res - 1 - lx, res - 1 - ly }) * cell < sponge || (hasBox && std::min({ wx - box[0], box[2] - wx, wy - box[1], box[3] - wy }) < sponge))
+					continue;
+				const std::size_t k = at(lx, ly);
+				++interior;
+				volume += static_cast<double>(depth[k]) * cell * cell;
+				if (cellMap[2 * k + 1] <= WET || cellMap[2 * k] >= 1.0e5f)
+					continue;
+				const double z = depth[k] - cellMap[2 * k + 1];
+				++wet;
+				zeta += z;
+				if (mapRes > 0 && !nearWater.stationIndex.empty()) {
+					const int mx = static_cast<int>(std::lround(wx / FluidFieldSim::WaterMapBuilder::MAP_SPACING)) & (mapRes - 1);
+					const int my = static_cast<int>(std::lround(wy / FluidFieldSim::WaterMapBuilder::MAP_SPACING)) & (mapRes - 1);
+					const auto station = nearWater.stationIndex[static_cast<std::size_t>(my) * mapRes + mx];
+					if (station > 0 && station < stations.size() && stations[station].reach < reachCount) {
+						auto& r = perReach[stations[station].reach];
+						r.zeta += z;
+						++r.count;
+					}
+				}
+			}
+		}
+		logger::info("[Fluid Field] Probe mass: interior {} cells, volume {:.4e} units3 ({:.4e} m3)", interior, volume, volume * 1.428e-2 * 1.428e-2 * 1.428e-2);
+		logger::info("[Fluid Field] Probe level: mean zeta {:.3f} units over {} vanilla-wet interior cells", wet ? zeta / wet : 0.0, wet);
+		std::vector<std::pair<double, std::size_t>> worst;
+		for (std::size_t i = 0; i < perReach.size(); ++i)
+			if (perReach[i].count > 0)
+				worst.emplace_back(perReach[i].zeta / perReach[i].count, i);
+		std::ranges::sort(worst, [](const auto& a, const auto& b) { return std::abs(a.first) > std::abs(b.first); });
+		std::string line;
+		for (std::size_t i = 0; i < std::min<std::size_t>(5, worst.size()); ++i)
+			line += std::format(" | link {}: {:+.2f} units ({} cells)", worst[i].second, worst[i].first, perReach[worst[i].second].count);
+		logger::info("[Fluid Field] Probe level per link, {} links, 5 worst |mean zeta|:{}", worst.size(), worst.empty() ? " none" : line);
+	}
+
 	// Where the camera looks: march its ray until it meets vanilla's water
 	auto* camera = RE::PlayerCamera::GetSingleton();
 	if (!camera || !camera->cameraRoot)
