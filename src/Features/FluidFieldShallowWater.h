@@ -252,6 +252,21 @@ private:
 	FluidFieldSim::WaterfallSources fallSources;  ///< D22: every loaded falls landing in the water pushes it, cached site or not
 	/// B4: the river's discharge per link, shared by both levels; fed by the far level's map when there is one
 	FluidFieldSim::ReachDischarge reaches;
+	/**
+	 * @brief R2: brings Unified Water's flowmap over a map window onto the CPU for the reaches' directions and transects: a
+	 * copy of the flowmap box the window samples, read back a frame later without a stall. reachFlowVersion catches up with
+	 * a_version once it is read (or at once when there is no flowmap: the reaches then take the bed trend).
+	 */
+	void UpdateReachFlow(ID3D11DeviceContext* a_context, const FluidFieldSim::WaterMapBuilder& a_map, uint32_t a_res, uint64_t a_version);
+	winrt::com_ptr<ID3D11Texture2D> flowStaging;
+	uint32_t flowStagingSize[2]{};
+	int32_t flowBox[4]{};
+	int32_t flowSize[2]{};
+	int32_t flowOffset[2]{};
+	bool flowPending = false;
+	uint64_t flowPendingVersion = 0;
+	std::vector<float> reachFlow;   ///< The flowmap's flow per map texel (ReachDischarge::FlowFromFlowmap)
+	uint64_t reachFlowVersion = 0;  ///< Reach input version reachFlow belongs to
 	FluidFieldSim::VanillaFoam vanillaFoam;
 	std::vector<FluidFieldSim::WaterFallCurrent> fallCurrents;      ///< This step's landings and brinks
 	std::vector<float> fallDischarges;                              ///< Their discharges, m³/s (B4.5)

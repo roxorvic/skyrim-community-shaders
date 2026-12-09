@@ -86,6 +86,9 @@ namespace FluidFieldSim
 			uint32_t fallbacks = 0;   ///< Networks solved by topological propagation instead
 			uint32_t droppedReaches = 0, droppedStations = 0;
 			uint32_t pooledSections = 0;
+			uint32_t flowDirected = 0;  ///< Links whose direction the flowmap gave (the rest: the bed trend)
+			uint32_t mergedLinks = 0;   ///< Links merged away: slivers into a neighbouring channel, links joined at a former junction
+			uint32_t sliverLinks = 0;   ///< Sliver networks kept as one link along their principal axis
 			float sSec = 0.0f;          ///< Pooled section scatter used
 			double massResidual = 0.0;  ///< max |A Q − b| / max Q after the reconciliation
 		};
@@ -95,11 +98,25 @@ namespace FluidFieldSim
 		 * published discharges toward their targets over τ_Q = L_r / (5/3 U).
 		 * @param a_map WaterMapBuilder::GetData(): MAP_CHANNELS floats per texel, toroidal.
 		 * @param a_keys WaterMapBuilder::GetPlaneKeys(), same indexing.
+		 * @param a_flow The flowmap's flow, 2 floats per texel, same indexing (FlowFromFlowmap); empty: none (bed trend).
 		 * @param a_origin South-west lattice point of the map window.
 		 * @return True when the reaches or stations changed (upload them).
 		 */
-		bool Update(std::span<const float> a_map, std::span<const uint64_t> a_keys, uint32_t a_res, const int32_t a_origin[2],
-			std::span<const FallEnds> a_falls, uint64_t a_inputVersion, float a_deltaTime);
+		bool Update(std::span<const float> a_map, std::span<const uint64_t> a_keys, std::span<const float> a_flow, uint32_t a_res,
+			const int32_t a_origin[2], std::span<const FallEnds> a_falls, uint64_t a_inputVersion, float a_deltaTime);
+
+		/**
+		 * @brief The texel box of Unified Water's flowmap (x0, y0, x1, y1; end exclusive, clamped to it) that the map window
+		 * a_res² at a_origin, widened by a_pad lattice points, reads.
+		 * @param a_flowmapSize The flowmap's texels (its cells × 64); a_flowmapOffset its cell offset (WaterCB's).
+		 */
+		static void FlowmapBox(uint32_t a_res, const int32_t a_origin[2], int32_t a_pad, const int32_t a_flowmapSize[2], const int32_t a_flowmapOffset[2], int32_t a_box[4]);
+		/**
+		 * @brief The flow at every lattice point of the map window, as WaterCommon's SampleRiverFlow reads it (bilinear, without
+		 * RiverSpeed), from a B8G8R8A8 copy of a flowmap box; 2 floats per texel, toroidal like the map; 0 outside the box.
+		 */
+		static void FlowFromFlowmap(const uint8_t* a_bgra, std::size_t a_rowPitch, const int32_t a_box[4], const int32_t a_flowmapSize[2], const int32_t a_flowmapOffset[2],
+			uint32_t a_res, const int32_t a_origin[2], std::vector<float>& a_flow);
 
 		/**
 		 * @brief The station index (0 none) of every texel of a map window of a_res² at a_origin, toroidal like the map
@@ -133,7 +150,8 @@ namespace FluidFieldSim
 			float sigma = 0.0f;
 		};
 
-		void Rebuild(std::span<const float> a_map, std::span<const uint64_t> a_keys, uint32_t a_res, const int32_t a_origin[2], std::span<const FallEnds> a_falls);
+		void Rebuild(std::span<const float> a_map, std::span<const uint64_t> a_keys, std::span<const float> a_flow, uint32_t a_res, const int32_t a_origin[2],
+			std::span<const FallEnds> a_falls);
 		/** @brief Lacey discharge of one transect's samples (1 wet): runs split at dry gaps over SPLIT_GAP world units. */
 		static float SectionDischarge(std::span<const uint8_t> a_wet, float a_step, float* a_widest = nullptr);
 

@@ -22,12 +22,19 @@ namespace FluidFieldSim
 		constexpr float LACEY = 4.75f;            ///< Lacey's regime perimeter P = 4.75 √Q (SI); P ≈ W for a wide channel
 		constexpr float SPLIT_GAP = 70.0f;        ///< World units of dry across a section that split it into two channels
 		/// shortcut: from literature/estimate, measured at B14 (part E rev2). Section scatter of ln Q_sec about its link's
-		/// median when the window holds fewer than MIN_POOLED sections (pool/riffle width ±30 % gives ±0.5 in ln Q)
+		/// median when the window holds fewer than MIN_POOLED sections, or they show none (pool/riffle width ±30 % gives ±0.5
+		/// in ln Q)
 		constexpr float S_SEC_DEFAULT = 0.4f;
-		/// shortcut: from literature/estimate, measured at B14 (part E rev2). Floor of the pooled scatter, so identical
-		/// sections (a synthetic or uniform channel) do not make a link infinitely stiff
-		constexpr float S_SEC_MIN = 0.05f;
 		constexpr uint32_t MIN_POOLED = 8;
+		/// Links with fewer sections give no residual to the pool: one section's residual is 0 by construction, two are ±equal
+		constexpr std::size_t MIN_LINK_SECTIONS = 3;
+		/// Water narrower than this (metres, about 3 map texels) is a sliver, not a channel of its own (swe-physical-v2 B4 risks)
+		constexpr float SLIVER_WIDTH = 3.0f;
+		/// Map texels a sliver may lie from a channel and still be part of it
+		constexpr int SLIVER_REACH = 4;
+		/// A link's flowmap gives its direction where the along-link part of its mean flow is at least this share of the mean
+		/// speed (below it a still pool: the bed trend decides)
+		constexpr double FLOW_DIRECTED = 0.3;
 		constexpr double NO_PRIOR = 1e3;           ///< σ of an unknown set by mass alone (swe-physical-v2 §1)
 		constexpr float MANNING_N = 0.04f;         ///< Mirrors MANNING_N in WaterCommon.hlsli
 		constexpr float FALL_LEVEL_MATCH = 64.0f;  ///< Mirrors FALL_LEVEL_MATCH in WaterCommon.hlsli
@@ -108,11 +115,15 @@ namespace FluidFieldSim
 			double sigma = NO_PRIOR;
 			std::vector<std::pair<int, double>> entries;  ///< (node, coefficient)
 			int link = -1;
+			bool positive = false;  ///< Kept positive even without a prior: a link the flowmap gave its direction
 		};
 
 		/**
-		 * @brief Mass reconciliation in log space (swe-physical-v2 §1): Gauss-Newton on the KKT closed form
-		 * Q = Q̂ − D Aᵀ (A D Aᵀ)⁻¹ (A Q̂ − b), b = 0, with D = diag((σ Q)²) re-formed from the current Q.
+		 * @brief Mass reconciliation in log space (swe-physical-v2 §1): minimise Σ ((ln Q − ln Q̂) / σ)² subject to A Q = b
+		 * (b = 0), by Newton's method on its KKT system in x = ln Q (unknowns without a prior stay linear, unless the flowmap
+		 * gave a link its direction). Each step linearises the constraint at the current Q,
+		 * B Δx = −A Q with B = A diag(Q), and solves H Δx + Bᵀ μ = −(x − x̂)/σ² in closed form through B H⁻¹ Bᵀ. One last
+		 * projection, Q −= D Aᵀ (A D Aᵀ)⁻¹ A Q with D = diag((σ Q)²), makes mass exact.
 		 * @return Iterations used.
 		 */
 		int Reconcile(const std::vector<Column>& a_columns, const std::vector<int>& a_rowOfNode, std::size_t a_rows, std::vector<double>& a_q)
@@ -123,39 +134,91 @@ namespace FluidFieldSim
 				a_q[c] = a_columns[c].qHat;
 			if (a_rows == 0)
 				return 0;
-			std::vector<double> residual(a_rows, 0.0);
-			for (std::size_t c = 0; c < columns; c++)
-				for (const auto& [node, coefficient] : a_columns[c].entries)
-					if (const int row = a_rowOfNode[node]; row >= 0)
-						residual[row] += coefficient * a_columns[c].qHat;
-			int iteration = 0;
-			while (iteration < MAX_ITERATIONS) {
-				iteration++;
-				std::vector<double> d(columns);
-				for (std::size_t c = 0; c < columns; c++) {
-					const double s = a_columns[c].sigma * std::max(std::abs(a_q[c]), 1e-3);
-					d[c] = s * s;
-				}
+			constexpr double MAX_STEP = 3.0;  // ln Q per iteration, so exp never overflows
+			// An unknown without a prior (σ = NO_PRIOR) has no log to anchor: it stays a plain discharge, set by mass (it may even
+			// come out negative, which the caller reads as a direction), weighted in absolute terms by σ max(Q̂, 1)
+			std::vector<uint8_t> free(columns);
+			std::vector<double> prior(columns), x(columns), variance(columns);
+			for (std::size_t c = 0; c < columns; c++) {
+				free[c] = a_columns[c].sigma >= 0.5 * NO_PRIOR && !a_columns[c].positive;
+				prior[c] = free[c] ? a_columns[c].qHat : std::log(std::max(a_columns[c].qHat, 1e-9));
+				const double s = a_columns[c].sigma * (free[c] ? std::max(a_columns[c].qHat, 1.0) : 1.0);
+				variance[c] = s * s;
+			}
+			// (A diag(w) Aᵀ) as the dense normal matrix, A v, and (Aᵀ λ)_c, over the constrained rows
+			const auto normal = [&](const std::vector<double>& a_weight) {
 				std::vector<double> m(a_rows * a_rows, 0.0);
 				for (std::size_t c = 0; c < columns; c++)
 					for (const auto& [n1, k1] : a_columns[c].entries)
 						for (const auto& [n2, k2] : a_columns[c].entries)
 							if (a_rowOfNode[n1] >= 0 && a_rowOfNode[n2] >= 0)
-								m[a_rowOfNode[n1] * a_rows + a_rowOfNode[n2]] += k1 * d[c] * k2;
-				const auto lambda = SolveSemiDefinite(std::move(m), residual, a_rows);
-				double change = 0.0;
-				for (std::size_t c = 0; c < columns; c++) {
-					double correction = 0.0;
+								m[a_rowOfNode[n1] * a_rows + a_rowOfNode[n2]] += k1 * a_weight[c] * k2;
+				return m;
+			};
+			const auto times = [&](const std::vector<double>& a_v) {
+				std::vector<double> r(a_rows, 0.0);
+				for (std::size_t c = 0; c < columns; c++)
 					for (const auto& [node, coefficient] : a_columns[c].entries)
 						if (const int row = a_rowOfNode[node]; row >= 0)
-							correction += coefficient * lambda[row];
-					const double q = a_columns[c].qHat - d[c] * correction;
-					change = std::max(change, std::abs(std::log(std::max(std::abs(q), 1e-9) / std::max(std::abs(a_q[c]), 1e-9))));
-					a_q[c] = q;
+							r[row] += coefficient * a_v[c];
+				return r;
+			};
+			const auto backTimes = [&](const std::vector<double>& a_lambda, std::size_t c) {
+				double sum = 0.0;
+				for (const auto& [node, coefficient] : a_columns[c].entries)
+					if (const int row = a_rowOfNode[node]; row >= 0)
+						sum += coefficient * a_lambda[row];
+				return sum;
+			};
+			std::vector<double> q(columns), slope(columns), weight(columns), offset(columns), curvature(columns), multipliers(a_rows, 0.0);
+			// Start from the linear closed form (mass exact, weighted by σ Q̂), so the free unknowns begin where mass puts them
+			{
+				for (std::size_t c = 0; c < columns; c++) {
+					q[c] = a_columns[c].qHat;
+					weight[c] = free[c] ? variance[c] : variance[c] * q[c] * q[c];
+				}
+				const auto lambda = SolveSemiDefinite(normal(weight), times(q), a_rows);
+				for (std::size_t c = 0; c < columns; c++) {
+					const double start = q[c] - weight[c] * backTimes(lambda, c);
+					x[c] = free[c] ? start : std::log(std::max(start, a_columns[c].sigma >= 0.5 * NO_PRIOR ? 0.05 : 1e-3 * q[c]));
+				}
+			}
+			// Newton on the Lagrangian: its Hessian is diag(1/σ² + Q (Aᵀμ)) in the log unknowns (μ the last step's multipliers;
+			// the first step is Gauss-Newton), 1/σ² in the free ones
+			int iteration = 0;
+			while (iteration < MAX_ITERATIONS) {
+				iteration++;
+				for (std::size_t c = 0; c < columns; c++) {
+					q[c] = free[c] ? x[c] : std::exp(x[c]);
+					slope[c] = free[c] ? 1.0 : q[c];  // dQ/dx
+					const double base = 1.0 / variance[c];
+					const double hessian = free[c] ? base : base + q[c] * backTimes(multipliers, c);
+					curvature[c] = hessian > 0.1 * base ? hessian : base;
+					weight[c] = slope[c] * slope[c] / curvature[c];                  // B H⁻¹ Bᵀ = A diag(slope² / h) Aᵀ
+					offset[c] = slope[c] * (x[c] - prior[c]) * base / curvature[c];  // B H⁻¹ g
+				}
+				auto rhs = times(q);  // A Q − B H⁻¹ g
+				const auto gradient = times(offset);
+				for (std::size_t r = 0; r < a_rows; r++)
+					rhs[r] -= gradient[r];
+				multipliers = SolveSemiDefinite(normal(weight), rhs, a_rows);
+				double change = 0.0;
+				for (std::size_t c = 0; c < columns; c++) {
+					const double newton = -((x[c] - prior[c]) / variance[c] + slope[c] * backTimes(multipliers, c)) / curvature[c];
+					const double step = free[c] ? newton : std::clamp(newton, -MAX_STEP, MAX_STEP);
+					x[c] += step;
+					change = std::max(change, free[c] ? std::abs(step) / std::max(std::abs(x[c]), 1e-3) : std::abs(step));
 				}
 				if (change < LOG_TOLERANCE)
 					break;
 			}
+			for (std::size_t c = 0; c < columns; c++) {
+				q[c] = free[c] ? x[c] : std::exp(x[c]);
+				weight[c] = free[c] ? variance[c] : variance[c] * q[c] * q[c];
+			}
+			const auto lambda = SolveSemiDefinite(normal(weight), times(q), a_rows);
+			for (std::size_t c = 0; c < columns; c++)
+				a_q[c] = q[c] - weight[c] * backTimes(lambda, c);
 			return iteration;
 		}
 	}
@@ -189,6 +252,50 @@ namespace FluidFieldSim
 		return q;
 	}
 
+	void ReachDischarge::FlowmapBox(uint32_t a_res, const int32_t a_origin[2], int32_t a_pad, const int32_t a_flowmapSize[2], const int32_t a_flowmapOffset[2], int32_t a_box[4])
+	{
+		// SampleRiverFlow at lattice point (lx, ly) = world (64 lx, 64 ly) averages flowmap texels x = lx + 64 offX - 1 (+1)
+		// and y = H - ly - 64 offY - 1 (+1), rows running south from the north edge
+		const int32_t lx0 = a_origin[0] - a_pad, lx1 = a_origin[0] + static_cast<int32_t>(a_res) + a_pad - 1;
+		const int32_t ly0 = a_origin[1] - a_pad, ly1 = a_origin[1] + static_cast<int32_t>(a_res) + a_pad - 1;
+		a_box[0] = std::clamp(lx0 + 64 * a_flowmapOffset[0] - 1, 0, a_flowmapSize[0]);
+		a_box[2] = std::clamp(lx1 + 64 * a_flowmapOffset[0] + 1, 0, a_flowmapSize[0] - 1) + 1;
+		a_box[1] = std::clamp(a_flowmapSize[1] - ly1 - 64 * a_flowmapOffset[1] - 1, 0, a_flowmapSize[1]);
+		a_box[3] = std::clamp(a_flowmapSize[1] - ly0 - 64 * a_flowmapOffset[1], 0, a_flowmapSize[1] - 1) + 1;
+	}
+
+	void ReachDischarge::FlowFromFlowmap(const uint8_t* a_bgra, std::size_t a_rowPitch, const int32_t a_box[4], const int32_t a_flowmapSize[2], const int32_t a_flowmapOffset[2],
+		uint32_t a_res, const int32_t a_origin[2], std::vector<float>& a_flow)
+	{
+		a_flow.assign(static_cast<std::size_t>(a_res) * a_res * 2, 0.0f);
+		// LoadRiverFlow: (RG * 2 - 1) * A, the texel clamped to the flowmap; the copy holds only the box
+		const auto load = [&](int32_t x, int32_t y, float& a_x, float& a_y) {
+			x = std::clamp(x, 0, a_flowmapSize[0] - 1);
+			y = std::clamp(y, 0, a_flowmapSize[1] - 1);
+			if (x < a_box[0] || y < a_box[1] || x >= a_box[2] || y >= a_box[3])
+				return false;
+			const uint8_t* texel = a_bgra + static_cast<std::size_t>(y - a_box[1]) * a_rowPitch + static_cast<std::size_t>(x - a_box[0]) * 4;
+			const float alpha = texel[3] / 255.0f;
+			a_x += (texel[2] / 255.0f * 2.0f - 1.0f) * alpha;
+			a_y += (texel[1] / 255.0f * 2.0f - 1.0f) * alpha;
+			return true;
+		};
+		for (uint32_t j = 0; j < a_res; j++)
+			for (uint32_t i = 0; i < a_res; i++) {
+				const int32_t lx = a_origin[0] + static_cast<int32_t>(i), ly = a_origin[1] + static_cast<int32_t>(j);
+				const int32_t x0 = lx + 64 * a_flowmapOffset[0] - 1, y0 = a_flowmapSize[1] - ly - 64 * a_flowmapOffset[1] - 1;
+				float fx = 0.0f, fy = 0.0f;
+				bool all = true;
+				for (int k = 0; k < 4; k++)
+					all = load(x0 + (k & 1), y0 + (k >> 1), fx, fy) && all;
+				if (!all)
+					continue;
+				const std::size_t t = static_cast<std::size_t>(static_cast<uint32_t>(ly) & (a_res - 1)) * a_res + (static_cast<uint32_t>(lx) & (a_res - 1));
+				a_flow[2 * t] = 0.25f * fx;
+				a_flow[2 * t + 1] = 0.25f * fy;
+			}
+	}
+
 	void ReachDischarge::Clear()
 	{
 		reaches.clear();
@@ -206,14 +313,14 @@ namespace FluidFieldSim
 		tileReach.clear();
 	}
 
-	bool ReachDischarge::Update(std::span<const float> a_map, std::span<const uint64_t> a_keys, uint32_t a_res, const int32_t a_origin[2],
-		std::span<const FallEnds> a_falls, uint64_t a_inputVersion, float a_deltaTime)
+	bool ReachDischarge::Update(std::span<const float> a_map, std::span<const uint64_t> a_keys, std::span<const float> a_flow, uint32_t a_res,
+		const int32_t a_origin[2], std::span<const FallEnds> a_falls, uint64_t a_inputVersion, float a_deltaTime)
 	{
 		bool changed = false;
 		if (!built || a_inputVersion != builtVersion) {
 			if (a_res < 4 || (a_res & (a_res - 1)) || a_map.size() < static_cast<std::size_t>(a_res) * a_res * CHANNELS)
 				return false;
-			Rebuild(a_map, a_keys, a_res, a_origin, a_falls);
+			Rebuild(a_map, a_keys, a_flow, a_res, a_origin, a_falls);
 			built = true;
 			builtVersion = a_inputVersion;
 			rebuildCount++;
@@ -256,7 +363,8 @@ namespace FluidFieldSim
 		}
 	}
 
-	void ReachDischarge::Rebuild(std::span<const float> a_map, std::span<const uint64_t> a_keys, uint32_t a_res, const int32_t a_origin[2], std::span<const FallEnds> a_falls)
+	void ReachDischarge::Rebuild(std::span<const float> a_map, std::span<const uint64_t> a_keys, std::span<const float> a_flow, uint32_t a_res, const int32_t a_origin[2],
+		std::span<const FallEnds> a_falls)
 	{
 		const int n = static_cast<int>(a_res);
 		const std::size_t texels = static_cast<std::size_t>(n) * n;
@@ -264,11 +372,13 @@ namespace FluidFieldSim
 		const auto index = [n](int i, int j) { return static_cast<std::size_t>(j) * n + i; };
 		const auto inside = [n](int i, int j) { return i >= 0 && j >= 0 && i < n && j < n; };
 		const auto onBorder = [n](int i, int j) { return i == 0 || j == 0 || i == n - 1 || j == n - 1; };
+		stats = {};
 
 		// Window texels, row-major from the origin
 		std::vector<float> level(texels), bed(texels), flow(texels);
 		std::vector<uint8_t> wet(texels), land(texels);
 		std::vector<uint64_t> key(texels, 0);
+		std::vector<float> flowX(texels, 0.0f), flowY(texels, 0.0f);  // The flowmap's flow (direction × strength)
 		for (int j = 0; j < n; j++) {
 			for (int i = 0; i < n; i++) {
 				const std::size_t t = static_cast<std::size_t>(static_cast<uint32_t>(oy + j) & (a_res - 1)) * a_res + (static_cast<uint32_t>(ox + i) & (a_res - 1));
@@ -278,6 +388,10 @@ namespace FluidFieldSim
 				flow[w] = a_map[t * CHANNELS + 2];
 				land[w] = a_map[t * CHANNELS + 3] > 0.0f;
 				key[w] = t < a_keys.size() ? a_keys[t] : 0;
+				if (2 * t + 1 < a_flow.size()) {
+					flowX[w] = a_flow[2 * t];
+					flowY[w] = a_flow[2 * t + 1];
+				}
 				wet[w] = level[w] > NO_WATER_HALF && level[w] - bed[w] > WET_THRESHOLD;
 			}
 		}
@@ -289,6 +403,7 @@ namespace FluidFieldSim
 			uint32_t size = 0;
 			bool river = false;
 			bool still = false;
+			bool merged = false;  ///< A sliver that joined the channel beside it
 			int lakeNode = -1;
 		};
 		std::vector<Network> networks;
@@ -542,6 +657,13 @@ namespace FluidFieldSim
 			double depthSum = 0.0, conveyanceSum = 0.0;
 			float bedSlope = 0.0f;
 			uint64_t key = 0;
+			float axis[2]{ 1.0f, 0.0f };  ///< Downstream direction
+			bool dead = false;            ///< Merged into a neighbour (a sliver): no stations, no unknown
+			bool sliver = false;          ///< A whole sliver network: one link along its principal axis
+			float sliverWidth = 0.0f;     ///< Its mean width, texels
+			bool directed = false;        ///< The flowmap gave its direction
+			bool axisForward = true;      ///< `forward` when the axis was set (the reconciliation may flip it later)
+			bool axisFromFlow = false;    ///< The axis is the flowmap's mean direction (its flow is coherent over the link)
 		};
 		std::vector<Link> linkList;
 		std::vector<uint8_t> used(texels);
@@ -646,7 +768,202 @@ namespace FluidFieldSim
 			}
 		}
 
-		// 3. Sections every width along each link, perpendicular to the skeleton
+		// Slivers (swe-physical-v2 B4 risks): water narrower than SLIVER_WIDTH is no channel of its own. A narrow link off a
+		// wide one (a bank notch's stub, a thin side strip) joins the widest link it meets; a network that is all sliver joins
+		// the channel beside it (within SLIVER_REACH), or else is one link along its principal axis
+		{
+			std::vector<float> linkWidth(linkList.size());
+			std::vector<uint8_t> wideNetwork(networks.size());
+			for (std::size_t l = 0; l < linkList.size(); l++) {
+				std::vector<float> widths;
+				for (const auto w : linkList[l].path)
+					widths.push_back(std::max(2.0f * bankAt(w) - 1.0f, 1.0f));
+				linkWidth[l] = Median(widths) * SPACING * METRES_PER_UNIT;
+				if (linkWidth[l] >= SLIVER_WIDTH)
+					wideNetwork[linkList[l].network] = 1;
+			}
+			const auto reassign = [&](int a_from, int a_to, float a_arc) {
+				for (std::size_t w = 0; w < texels; w++)
+					if (sourceLink[w] == a_from) {
+						sourceLink[w] = a_to;
+						sourceArc[w] = a_arc;
+					}
+				linkList[a_from].dead = true;
+			};
+			for (std::size_t l = 0; l < linkList.size(); l++) {
+				auto& link = linkList[l];
+				if (linkWidth[l] >= SLIVER_WIDTH || !wideNetwork[link.network])
+					continue;
+				int best = -1;
+				for (std::size_t o = 0; o < linkList.size(); o++) {
+					const auto& other = linkList[o];
+					const bool meets = other.node[0] == link.node[0] || other.node[0] == link.node[1] || other.node[1] == link.node[0] || other.node[1] == link.node[1];
+					if (o != l && !other.dead && meets && linkWidth[o] >= SLIVER_WIDTH && (best < 0 || linkWidth[o] > linkWidth[best]))
+						best = static_cast<int>(o);
+				}
+				if (best >= 0) {
+					const auto& other = linkList[best];
+					reassign(static_cast<int>(l), best, other.node[0] == link.node[0] || other.node[0] == link.node[1] ? 0.0f : other.arc.back());
+				}
+			}
+
+			// A junction left with two links (its stub merged) is no junction: the two become one link
+			for (bool joined = true; joined;) {
+				joined = false;
+				std::vector<std::vector<int>> at(clusters.size());
+				for (std::size_t l = 0; l < linkList.size(); l++)
+					if (!linkList[l].dead && linkList[l].node[0] != linkList[l].node[1]) {
+						at[linkList[l].node[0]].push_back(static_cast<int>(l));
+						at[linkList[l].node[1]].push_back(static_cast<int>(l));
+					}
+				for (std::size_t c = 0; c < clusters.size() && !joined; c++) {
+					if (at[c].size() != 2 || at[c][0] == at[c][1])
+						continue;
+					auto& a = linkList[at[c][0]];
+					auto& b = linkList[at[c][1]];
+					if (a.network != b.network || std::max(linkWidth[at[c][0]], linkWidth[at[c][1]]) < SLIVER_WIDTH)
+						continue;
+					// a runs into the junction, b out of it
+					const bool flipA = a.node[0] == static_cast<int>(c), flipB = b.node[1] == static_cast<int>(c);
+					const float lengthA = a.arc.back(), lengthB = b.arc.back();
+					for (std::size_t w = 0; w < texels; w++) {
+						if (sourceLink[w] == at[c][0] && flipA)
+							sourceArc[w] = lengthA - sourceArc[w];
+						else if (sourceLink[w] == at[c][1]) {
+							sourceLink[w] = at[c][0];
+							sourceArc[w] = lengthA + (flipB ? lengthB - sourceArc[w] : sourceArc[w]);
+						}
+					}
+					if (flipA) {
+						std::reverse(a.path.begin(), a.path.end());
+						std::swap(a.node[0], a.node[1]);
+					}
+					if (flipB) {
+						std::reverse(b.path.begin(), b.path.end());
+						std::swap(b.node[0], b.node[1]);
+					}
+					a.path.insert(a.path.end(), b.path.begin() + 1, b.path.end());
+					a.node[1] = b.node[1];
+					a.arc.assign(1, 0.0f);
+					for (std::size_t k = 1; k < a.path.size(); k++) {
+						const bool diagonal = a.path[k] % n != a.path[k - 1] % n && a.path[k] / n != a.path[k - 1] / n;
+						a.arc.push_back(a.arc.back() + (diagonal ? 1.41421356f : 1.0f));
+					}
+					linkWidth[at[c][0]] = std::max(linkWidth[at[c][0]], linkWidth[at[c][1]]);
+					b.dead = true;
+					joined = true;
+				}
+			}
+
+			// Channels' reach over any texel, for the sliver networks beside them
+			std::vector<int> nearLink(texels, -1), nearStep(texels, -1);
+			std::vector<float> nearArc(texels, 0.0f);
+			queue.clear();
+			for (std::size_t w = 0; w < texels; w++)
+				if (sourceLink[w] >= 0 && wideNetwork[linkList[sourceLink[w]].network]) {
+					nearLink[w] = sourceLink[w];
+					nearArc[w] = sourceArc[w];
+					nearStep[w] = 0;
+					queue.push_back(w);
+				}
+			for (std::size_t head = 0; head < queue.size(); head++) {
+				const std::size_t w = queue[head];
+				if (nearStep[w] >= SLIVER_REACH)
+					continue;
+				const int i = static_cast<int>(w % n), j = static_cast<int>(w / n);
+				const int di[4] = { 1, -1, 0, 0 }, dj[4] = { 0, 0, 1, -1 };
+				for (int k = 0; k < 4; k++) {
+					if (!inside(i + di[k], j + dj[k]))
+						continue;
+					const std::size_t q = index(i + di[k], j + dj[k]);
+					if (nearStep[q] < 0) {
+						nearLink[q] = nearLink[w];
+						nearArc[q] = nearArc[w];
+						nearStep[q] = nearStep[w] + 1;
+						queue.push_back(q);
+					}
+				}
+			}
+			for (std::size_t k = 0; k < networks.size(); k++) {
+				if (!isRiver(static_cast<int>(k)) || wideNetwork[k])
+					continue;
+				std::size_t count = 0, reached = 0;
+				double cx = 0, cy = 0;
+				for (std::size_t w = 0; w < texels; w++)
+					if (net[w] == static_cast<int>(k)) {
+						count++;
+						reached += nearLink[w] >= 0;
+						cx += static_cast<double>(w % n);
+						cy += static_cast<double>(w / n);
+					}
+				int longest = -1;
+				for (std::size_t l = 0; l < linkList.size(); l++)
+					if (linkList[l].network == static_cast<int>(k) && !linkList[l].dead && (longest < 0 || linkList[l].arc.back() > linkList[longest].arc.back()))
+						longest = static_cast<int>(l);
+				if (2 * reached >= count) {
+					networks[k].merged = true;
+					for (std::size_t w = 0; w < texels; w++)
+						if (net[w] == static_cast<int>(k)) {
+							sourceLink[w] = nearLink[w];
+							sourceArc[w] = nearArc[w];
+						}
+					for (auto& link : linkList)
+						if (link.network == static_cast<int>(k))
+							link.dead = true;
+					continue;
+				}
+				if (longest < 0)
+					continue;
+				// One link along the principal axis of its texels (its covariance's major eigenvector)
+				cx /= static_cast<double>(count);
+				cy /= static_cast<double>(count);
+				double sxx = 0, syy = 0, sxy = 0;
+				for (std::size_t w = 0; w < texels; w++)
+					if (net[w] == static_cast<int>(k)) {
+						const double dx = static_cast<double>(w % n) - cx, dy = static_cast<double>(w / n) - cy;
+						sxx += dx * dx;
+						syy += dy * dy;
+						sxy += dx * dy;
+					}
+				const double angle = 0.5 * std::atan2(2.0 * sxy, sxx - syy);
+				double ex = std::cos(angle), ey = std::sin(angle);
+				auto& link = linkList[longest];
+				const double chordX = static_cast<double>(link.path.back() % n) - static_cast<double>(link.path.front() % n);
+				const double chordY = static_cast<double>(link.path.back() / n) - static_cast<double>(link.path.front() / n);
+				if (ex * chordX + ey * chordY < 0.0) {
+					ex = -ex;
+					ey = -ey;
+				}
+				double lo = 1e30, hi = -1e30;
+				for (std::size_t w = 0; w < texels; w++)
+					if (net[w] == static_cast<int>(k)) {
+						const double t = (static_cast<double>(w % n) - cx) * ex + (static_cast<double>(w / n) - cy) * ey;
+						lo = std::min(lo, t);
+						hi = std::max(hi, t);
+					}
+				link.sliver = true;
+				link.axis[0] = static_cast<float>(ex);
+				link.axis[1] = static_cast<float>(ey);
+				std::size_t wetCount = 0;
+				for (std::size_t w = 0; w < texels; w++)
+					if (net[w] == static_cast<int>(k)) {
+						sourceLink[w] = longest;
+						sourceArc[w] = 0.5f * link.arc.back();
+						wetCount += wet[w];
+					}
+				link.sliverWidth = static_cast<float>(wetCount) / static_cast<float>(hi - lo + 1.0);
+				for (std::size_t l = 0; l < linkList.size(); l++)
+					if (linkList[l].network == static_cast<int>(k) && static_cast<int>(l) != longest)
+						linkList[l].dead = true;
+			}
+		}
+		for (auto& link : linkList)
+			if (link.dead) {
+				stats.mergedLinks++;
+			} else if (link.sliver)
+				stats.sliverLinks++;
+
+		// 3. Sections every width along each link, perpendicular to the flowmap's direction (the skeleton's without one)
 		const auto position = [](const Link& a_link, float a_arc, int a_n, float& a_x, float& a_y) {
 			const auto& arc = a_link.arc;
 			const std::size_t k = std::min<std::size_t>(std::upper_bound(arc.begin(), arc.end(), a_arc) - arc.begin(), arc.size() - 1);
@@ -656,15 +973,43 @@ namespace FluidFieldSim
 			a_x = static_cast<float>(a_link.path[k0] % a_n) * (1.0f - t) + static_cast<float>(a_link.path[k] % a_n) * t;
 			a_y = static_cast<float>(a_link.path[k0] / a_n) * (1.0f - t) + static_cast<float>(a_link.path[k] / a_n) * t;
 		};
+		// The skeleton's unit tangent at an arc (a sliver: its principal axis)
+		const auto tangent = [&](const Link& a_link, float a_arc, float& a_tx, float& a_ty) {
+			if (a_link.sliver) {
+				a_tx = a_link.axis[0];
+				a_ty = a_link.axis[1];
+				return;
+			}
+			float x0, y0, x1, y1;
+			position(a_link, std::max(a_arc - 2.0f, 0.0f), n, x0, y0);
+			position(a_link, std::min(a_arc + 2.0f, a_link.arc.back()), n, x1, y1);
+			const float norm = std::hypot(x1 - x0, y1 - y0);
+			a_tx = norm > 0.0f ? (x1 - x0) / norm : 1.0f;
+			a_ty = norm > 0.0f ? (y1 - y0) / norm : 0.0f;
+		};
 		std::vector<int> junctionDegree(clusters.size());
 		for (const auto& link : linkList) {
+			if (link.dead)
+				continue;
 			junctionDegree[link.node[0]]++;
 			junctionDegree[link.node[1]]++;
 		}
 		std::vector<double> residuals;
 		for (std::size_t l = 0; l < linkList.size(); l++) {
 			auto& link = linkList[l];
+			if (link.dead)
+				continue;
 			const float length = link.arc.back();
+			if (link.sliver) {
+				// One section: its mean width
+				link.stationArc.assign(1, 0.5f * length);
+				link.stationTexels.assign(1, 0);
+				link.stationBeds.resize(1);
+				const float w = link.sliverWidth * SPACING * METRES_PER_UNIT / LACEY;
+				link.sectionQ.assign(1, w * w);
+				link.qHat = link.qOwn = w * w;
+				continue;
+			}
 			// A section inside a confluence reads the joined width: none within the junction's distance to the bank
 			const float clearStart = junctionDegree[link.node[0]] >= 3 ? bankAt(link.path.front()) : 0.0f;
 			const float clearEnd = junctionDegree[link.node[1]] >= 3 ? length - bankAt(link.path.back()) : length;
@@ -678,6 +1023,20 @@ namespace FluidFieldSim
 				position(link, std::max(a_arc - reach, 0.0f), n, x0, y0);
 				position(link, std::min(a_arc + reach, length), n, x1, y1);
 				float tx = x1 - x0, ty = y1 - y0;
+				// The flowmap's direction where it has one (it agrees with the flow; the skeleton bends at bank notches)
+				float fx = 0.0f, fy = 0.0f;
+				for (int dj = -1; dj <= 1; dj++)
+					for (int di = -1; di <= 1; di++) {
+						const int i = static_cast<int>(std::lround(cx)) + di, j = static_cast<int>(std::lround(cy)) + dj;
+						if (inside(i, j) && sourceLink[index(i, j)] == static_cast<int>(l)) {
+							fx += flowX[index(i, j)];
+							fy += flowY[index(i, j)];
+						}
+					}
+				if (fx * fx + fy * fy > 1e-6f) {
+					tx = fx;
+					ty = fy;
+				}
 				const float norm = std::hypot(tx, ty);
 				if (norm > 0.0f) {
 					tx /= norm;
@@ -733,8 +1092,9 @@ namespace FluidFieldSim
 					logs.push_back(std::log(q));
 				const double median = Median(logs);
 				link.qHat = link.qOwn = std::exp(median);
-				for (const double v : logs)
-					residuals.push_back(v - median);
+				if (logs.size() >= MIN_LINK_SECTIONS)
+					for (const double v : logs)
+						residuals.push_back(v - median);
 			}
 		}
 
@@ -757,20 +1117,34 @@ namespace FluidFieldSim
 			link.conveyanceSum += std::pow(depth, 5.0 / 3.0);
 		}
 
-		stats = {};
 		stats.pooledSections = static_cast<uint32_t>(residuals.size());
 		double sSec = S_SEC_DEFAULT;
 		if (residuals.size() >= MIN_POOLED) {
 			const double centre = Median(residuals);
 			for (auto& r : residuals)
 				r = std::abs(r - centre);
-			sSec = 1.4826 * Median(residuals);
+			if (const double measured = 1.4826 * Median(residuals); measured > 0.0)
+				sSec = measured;  // Identical sections (a uniform channel) measure no scatter: the default stands
 		}
-		sSec = std::max(sSec, static_cast<double>(S_SEC_MIN));
 		stats.sSec = static_cast<float>(sSec);
 
-		// Direction from the thalweg (the vanilla planes are flat): lower-quartile bed per station against the arc
+		// Direction from the flowmap: the along-link part of its flow over the link's texels. Where that is weak (a still pool,
+		// no flowmap), from the thalweg (the vanilla planes are flat): lower-quartile bed per station against the arc
+		std::vector<double> along(linkList.size()), flowSpeed(linkList.size()), meanX(linkList.size()), meanY(linkList.size());
+		for (std::size_t w = 0; w < texels; w++) {
+			if (!wet[w] || sourceLink[w] < 0)
+				continue;
+			const auto l = static_cast<std::size_t>(sourceLink[w]);
+			float tx, ty;
+			tangent(linkList[l], sourceArc[w], tx, ty);
+			along[l] += flowX[w] * tx + flowY[w] * ty;
+			flowSpeed[l] += std::hypot(flowX[w], flowY[w]);
+			meanX[l] += flowX[w];
+			meanY[l] += flowY[w];
+		}
 		for (auto& link : linkList) {
+			if (link.dead)
+				continue;
 			link.sigmaOwn = link.sectionQ.empty() ? NO_PRIOR : sSec / std::sqrt(static_cast<double>(link.sectionQ.size()));
 			double sx = 0, sy = 0, sxx = 0, sxy = 0, count = 0;
 			const auto add = [&](double x, double y) {
@@ -797,7 +1171,34 @@ namespace FluidFieldSim
 			const double denominator = count * sxx - sx * sx;
 			const double rise = count >= 2 && denominator > 1e-9 ? (count * sxy - sx * sy) / denominator : 0.0;
 			link.bedSlope = static_cast<float>(-rise / SPACING);
-			link.forward = link.bedSlope >= 0.0f;
+			const std::size_t l = &link - linkList.data();
+			const bool directed = flowSpeed[l] > 0.0 && std::abs(along[l]) >= FLOW_DIRECTED * flowSpeed[l];
+			link.forward = directed ? along[l] > 0.0 : link.bedSlope >= 0.0f;
+			link.directed = directed;
+			link.axisForward = link.forward;
+			stats.flowDirected += directed;
+			// The axis is the flowmap's mean direction wherever that is coherent, even across a skeleton that runs athwart
+			// the flow (a short wide link): Forces falls back on it only where the flowmap has no direction
+			const double flowNorm = std::hypot(meanX[l], meanY[l]);
+			link.axisFromFlow = flowSpeed[l] > 0.0 && flowNorm >= FLOW_DIRECTED * flowSpeed[l];
+			if (link.axisFromFlow) {
+				link.axis[0] = static_cast<float>(meanX[l] / flowNorm);
+				link.axis[1] = static_cast<float>(meanY[l] / flowNorm);
+			} else {
+				float tx = 1.0f, ty = 0.0f;
+				if (!link.sliver) {
+					const float dx = static_cast<float>(static_cast<int>(link.path.back() % n) - static_cast<int>(link.path.front() % n));
+					const float dy = static_cast<float>(static_cast<int>(link.path.back() / n) - static_cast<int>(link.path.front() / n));
+					const float norm = std::hypot(dx, dy);
+					tx = norm > 0.0f ? dx / norm : 1.0f;
+					ty = norm > 0.0f ? dy / norm : 0.0f;
+				} else {
+					tx = link.axis[0];
+					ty = link.axis[1];
+				}
+				link.axis[0] = link.forward ? tx : -tx;
+				link.axis[1] = link.forward ? ty : -ty;
+			}
 		}
 
 		// 4. Graph: skeleton clusters, then one node per lake
@@ -817,6 +1218,8 @@ namespace FluidFieldSim
 							open[c] = 1;  // the window's or the landscape data's edge: flow passes unseen
 			}
 		for (const auto& link : linkList) {
+			if (link.dead)
+				continue;
 			degree[link.node[0]]++;
 			degree[link.node[1]]++;
 		}
@@ -859,8 +1262,9 @@ namespace FluidFieldSim
 		std::vector<Column> columns;
 		for (std::size_t l = 0; l < linkList.size(); l++) {
 			const auto& link = linkList[l];
-			Column column{ .qHat = link.qHat, .sigma = link.sigma, .link = static_cast<int>(l) };
-			column.entries = { { link.node[link.forward ? 0 : 1], -1.0 }, { link.node[link.forward ? 1 : 0], 1.0 } };
+			Column column{ .qHat = link.qHat, .sigma = link.sigma, .link = static_cast<int>(l), .positive = link.directed };
+			if (!link.dead)
+				column.entries = { { link.node[link.forward ? 0 : 1], -1.0 }, { link.node[link.forward ? 1 : 0], 1.0 } };
 			columns.push_back(std::move(column));
 		}
 
@@ -949,7 +1353,7 @@ namespace FluidFieldSim
 						if (!inside(i + 1 - k, j + k))
 							continue;
 						const std::size_t q = index(i + 1 - k, j + k);
-						if (net[w] < 0 || net[q] < 0 || net[w] == net[q] || nodeAt(w) < 0 || nodeAt(q) < 0)
+						if (net[w] < 0 || net[q] < 0 || net[w] == net[q] || networks[net[w]].merged || networks[net[q]].merged || nodeAt(w) < 0 || nodeAt(q) < 0)
 							continue;
 						const auto pair = (static_cast<uint64_t>(std::min(net[w], net[q])) << 32) | static_cast<uint32_t>(std::max(net[w], net[q]));
 						if (!seen.insert(pair).second)
@@ -1013,7 +1417,7 @@ namespace FluidFieldSim
 			std::vector<double> inflow(nodeCount, 0.0), outShare(nodeCount, 0.0);
 			std::vector<std::size_t> members;
 			for (std::size_t l = 0; l < linkList.size(); l++)
-				if (linkList[l].network == static_cast<int>(k)) {
+				if (linkList[l].network == static_cast<int>(k) && !linkList[l].dead) {
 					members.push_back(l);
 					const auto& link = linkList[l];
 					pending[link.node[link.forward ? 1 : 0]]++;
@@ -1087,7 +1491,8 @@ namespace FluidFieldSim
 			return dx * dx + dy * dy;
 		};
 		for (std::size_t l = 0; l < linkList.size(); l++)
-			order.push_back({ centreDistance(linkList[l].path[linkList[l].path.size() / 2]), static_cast<int>(l), linkList[l].network });
+			if (!linkList[l].dead)
+				order.push_back({ centreDistance(linkList[l].path[linkList[l].path.size() / 2]), static_cast<int>(l), linkList[l].network });
 		{
 			std::vector<std::size_t> firstTexel(networks.size(), texels);
 			for (std::size_t w = 0; w < texels; w++)
@@ -1143,7 +1548,12 @@ namespace FluidFieldSim
 			const double discharge = std::max(q[entry.link], 0.0);
 			reach.kind = 0;
 			reach.width = static_cast<float>(width);
-			{
+			if (link.axisFromFlow || link.sliver) {
+				// The flowmap's mean direction, or a sliver's principal axis (flipped with the link by the reconciliation)
+				const float sign = link.axisFromFlow || link.forward == link.axisForward ? 1.0f : -1.0f;
+				reach.axis[0] = sign * link.axis[0];
+				reach.axis[1] = sign * link.axis[1];
+			} else {
 				const std::size_t from = link.forward ? link.path.front() : link.path.back(), to = link.forward ? link.path.back() : link.path.front();
 				const float dx = static_cast<float>(static_cast<int>(to % n) - static_cast<int>(from % n));
 				const float dy = static_cast<float>(static_cast<int>(to / n) - static_cast<int>(from / n));
@@ -1338,7 +1748,7 @@ namespace FluidFieldSim
 					key = 2;
 				} }, map, keys);
 			ReachDischarge reaches;
-			reaches.Update(map, keys, N, origin, {}, 1, 0.0f);
+			reaches.Update(map, keys, {}, N, origin, {}, 1, 0.0f);
 			const auto& links = reaches.GetLinks();
 			const double expected = Lacey(8.0f);
 			std::snprintf(line, sizeof(line), "1 straight W=8: links %zu, Q %.6f expected %.6f, sections %u, stations %u\n", links.size(),
@@ -1367,7 +1777,7 @@ namespace FluidFieldSim
 		{
 			Synthesize(N, origin, PaintJunction, map, keys);
 			ReachDischarge reaches;
-			reaches.Update(map, keys, N, origin, {}, 1, 0.0f);
+			reaches.Update(map, keys, {}, N, origin, {}, 1, 0.0f);
 			const auto& stats = reaches.GetStats();
 			const LinkInfo* found[3] = { LinkAt(reaches, N, origin, 30, 63), LinkAt(reaches, N, origin, 73, 110), LinkAt(reaches, N, origin, 110, 63) };
 			std::snprintf(line, sizeof(line), "2 Y junction (A 6, B 8 -> C 12): links %u, nodes %u, GN iterations %u, mass residual %.2e\n", stats.links, stats.constrainedNodes, stats.iterations, stats.massResidual);
@@ -1398,7 +1808,7 @@ namespace FluidFieldSim
 					key = 1;
 				} }, map, keys);
 			ReachDischarge reaches;
-			reaches.Update(map, keys, N, origin, {}, 1, 0.0f);
+			reaches.Update(map, keys, {}, N, origin, {}, 1, 0.0f);
 			const auto& stats = reaches.GetStats();
 			const LinkInfo* up = LinkAt(reaches, N, origin, 15, 63);
 			const LinkInfo* south = LinkAt(reaches, N, origin, 64, 58);
@@ -1432,7 +1842,7 @@ namespace FluidFieldSim
 					key = 1;
 				} }, map, keys);
 			ReachDischarge reaches;
-			reaches.Update(map, keys, N, origin, {}, 1, 0.0f);
+			reaches.Update(map, keys, {}, N, origin, {}, 1, 0.0f);
 			const auto& links = reaches.GetLinks();
 			std::snprintf(line, sizeof(line), "    channel 10 wide with a 1-texel rock line: links %zu, Q %.4f (width rule %.4f)\n", links.size(), links.empty() ? 0.0f : links[0].q, Lacey(10.0f));
 			a_report += line;
@@ -1457,7 +1867,7 @@ namespace FluidFieldSim
 			falls[0] = { .brink = { 60 * SPACING, 62 * SPACING }, .brinkLevel = 500.0f, .landing = { 70 * SPACING, 62 * SPACING }, .landingLevel = 0.0f, .halfWidth = 128.0f, .hasBrink = true, .hasLanding = true };
 			falls[1] = { .brink = { 60 * SPACING, 65 * SPACING }, .brinkLevel = 500.0f, .landing = { 70 * SPACING, 66 * SPACING }, .landingLevel = 0.0f, .halfWidth = 64.0f, .hasBrink = true, .hasLanding = true };
 			ReachDischarge reaches;
-			reaches.Update(map, keys, N, origin, falls, 1, 0.0f);
+			reaches.Update(map, keys, {}, N, origin, falls, 1, 0.0f);
 			const auto& stats = reaches.GetStats();
 			const LinkInfo* upper = LinkAt(reaches, N, origin, 30, 63);
 			const LinkInfo* lower = LinkAt(reaches, N, origin, 100, 63);
@@ -1477,12 +1887,12 @@ namespace FluidFieldSim
 		{
 			Synthesize(N, origin, PaintJunction, map, keys);
 			ReachDischarge cached;
-			cached.Update(map, keys, N, origin, {}, 1, 0.0f);
+			cached.Update(map, keys, {}, N, origin, {}, 1, 0.0f);
 			const int32_t shifted[2] = { 68, 0 };
 			Synthesize(N, shifted, PaintJunction, map, keys);
-			cached.Update(map, keys, N, shifted, {}, 2, 0.0f);
+			cached.Update(map, keys, {}, N, shifted, {}, 2, 0.0f);
 			ReachDischarge fresh;
-			fresh.Update(map, keys, N, shifted, {}, 1, 0.0f);
+			fresh.Update(map, keys, {}, N, shifted, {}, 1, 0.0f);
 			const int32_t probes[3][2] = { { 69, 63 }, { 73, 110 }, { 110, 63 } };
 			bool within = true;
 			for (int k = 0; k < 3; k++) {
@@ -1490,7 +1900,7 @@ namespace FluidFieldSim
 				{
 					ReachDischarge first;
 					Synthesize(N, origin, PaintJunction, map, keys);
-					first.Update(map, keys, N, origin, {}, 1, 0.0f);
+					first.Update(map, keys, {}, N, origin, {}, 1, 0.0f);
 					before = LinkAt(first, N, origin, probes[k][0], probes[k][1]);
 					junction[k] = before ? before->q : 0.0;
 					junctionSigma[k] = before ? before->sigma : 0.0;
@@ -1504,6 +1914,96 @@ namespace FluidFieldSim
 				within = within && change < junctionSigma[k];
 			}
 			check(within, "every link's Q within its sigma after the shift");
+		}
+
+		// Flow fields for cases 8-10: a constant flowmap direction over the whole window (toroidal map order, origin 0)
+		const auto flowOf = [&](float a_x, float a_y) { std::vector<float> f(2 * N * N);
+			for (std::size_t t = 0; t < N * N; t++) {
+				f[2 * t] = a_x;
+				f[2 * t + 1] = a_y;
+			}
+			return f; };
+
+		// 8. A flat pool-like channel (W 10) whose bed is noise with no trend; the flowmap runs east
+		{
+			Synthesize(N, origin, [](int32_t lx, int32_t ly, float& level, float& bed, float& flow, uint64_t& key) {
+				if (ly >= 59 && ly <= 68) {
+					level = 0.0f;
+					bed = -100.0f + 60.0f * std::sin(static_cast<float>(lx * 7919 % 113)) * std::cos(static_cast<float>(ly * 31 + lx * 17));
+					flow = 1.0f;
+					key = 1;
+				} }, map, keys);
+			const auto flow = flowOf(0.6f, 0.0f);
+			ReachDischarge reaches;
+			reaches.Update(map, keys, flow, N, origin, {}, 1, 0.0f);
+			const auto& stats = reaches.GetStats();
+			const auto& links = reaches.GetLinks();
+			const float ax = links.empty() ? 0.0f : reaches.GetReaches()[links[0].reach].axis[0];
+			std::snprintf(line, sizeof(line), "8 flat pool, noisy bed, flowmap east: links %zu, flow-directed %u, axis.x %.3f, flips %u, fallbacks %u\n", links.size(), stats.flowDirected, ax, stats.flips, stats.fallbacks);
+			a_report += line;
+			check(links.size() == 1 && stats.flowDirected == 1 && ax > 0.99f && stats.flips == 0 && stats.fallbacks == 0, "the flowmap sets the direction, not the bed noise");
+		}
+
+		// 9. The Y junction with every bed trend reversed (rising downstream) under a correct flowmap (A, C east; B south)
+		{
+			Synthesize(N, origin, [](int32_t lx, int32_t ly, float& level, float& bed, float& flow, uint64_t& key) {
+				PaintJunction(lx, ly, level, bed, flow, key);
+				if (key)
+					bed = -300.0f - bed;  // -100 - 0.5 x becomes -200 + 0.5 x: rising east (and north for B... falling, so rising south)
+			},
+				map, keys);
+			std::vector<float> flow(2 * N * N, 0.0f);
+			for (uint32_t j = 0; j < N; j++)
+				for (uint32_t i = 0; i < N; i++) {
+					const bool b = i >= 70 && i <= 77 && j >= 70;
+					flow[2 * (j * N + i)] = b ? 0.0f : 0.6f;
+					flow[2 * (j * N + i) + 1] = b ? -0.6f : 0.0f;
+				}
+			ReachDischarge reaches;
+			reaches.Update(map, keys, flow, N, origin, {}, 1, 0.0f);
+			const auto& stats = reaches.GetStats();
+			const LinkInfo* found[3] = { LinkAt(reaches, N, origin, 30, 63), LinkAt(reaches, N, origin, 73, 110), LinkAt(reaches, N, origin, 110, 63) };
+			const float want[3][2] = { { 1, 0 }, { 0, -1 }, { 1, 0 } };
+			int against = 0;
+			for (int k = 0; k < 3; k++) {
+				const float* axis = found[k] ? reaches.GetReaches()[found[k]->reach].axis : nullptr;
+				against += !axis || axis[0] * want[k][0] + axis[1] * want[k][1] < 0.9f;
+			}
+			std::snprintf(line, sizeof(line), "9 Y junction, beds reversed, flowmap correct: links %u, against the flowmap %d, GN %u, flips %u, fallbacks %u, mass %.2e; Q %.4f + %.4f -> %.4f\n",
+				stats.links, against, stats.iterations, stats.flips, stats.fallbacks, stats.massResidual, found[0] ? found[0]->q : 0.0f, found[1] ? found[1]->q : 0.0f, found[2] ? found[2]->q : 0.0f);
+			a_report += line;
+			check(stats.links == 3 && against == 0 && stats.flips == 0 && stats.fallbacks == 0 && stats.massResidual < 1e-6 && stats.iterations < 8, "every link follows the flowmap; mass exact, no flips or fallbacks");
+		}
+
+		// 10. Slivers: a 2-texel (1.8 m) strip of another plane 2 texels beside a 10-wide channel, a 2-wide stub off the
+		// channel, and a lone 2-wide strip far from any channel
+		{
+			Synthesize(N, origin, [](int32_t lx, int32_t ly, float& level, float& bed, float& flow, uint64_t& key) {
+				const bool channel = ly >= 59 && ly <= 68;
+				const bool stub = lx >= 40 && lx <= 41 && ly >= 69 && ly <= 84;
+				const bool beside = ly >= 71 && ly <= 72 && lx >= 60 && lx <= 110;
+				const bool lone = ly >= 100 && ly <= 101 && lx >= 20 && lx <= 90;
+				if (!channel && !stub && !beside && !lone)
+					return;
+				flow = 1.0f;
+				bed = -100.0f - 0.5f * static_cast<float>(lx);
+				level = beside ? 4.0f : lone ? 30.0f : 0.0f;
+				key = beside ? 2 : lone ? 3 : 1; }, map, keys);
+			const auto flow = flowOf(0.6f, 0.0f);
+			ReachDischarge reaches;
+			reaches.Update(map, keys, flow, N, origin, {}, 1, 0.0f);
+			const auto& stats = reaches.GetStats();
+			const LinkInfo* channel = LinkAt(reaches, N, origin, 100, 63);
+			const LinkInfo* beside = LinkAt(reaches, N, origin, 90, 71);
+			const LinkInfo* stub = LinkAt(reaches, N, origin, 40, 80);
+			const LinkInfo* lone = LinkAt(reaches, N, origin, 50, 100);
+			std::snprintf(line, sizeof(line), "10 slivers: links %u, merged %u, sliver links %u; beside -> %s, stub -> %s, lone: %u section(s), Q %.4f (width rule at 2 texels %.4f)\n", stats.links,
+				stats.mergedLinks, stats.sliverLinks, beside == channel && channel ? "the channel" : "elsewhere", stub == channel && channel ? "the channel" : "elsewhere", lone ? lone->sections : 0u,
+				lone ? lone->q : 0.0f, Lacey(2.0f));
+			a_report += line;
+			check(channel && beside == channel && stub == channel, "the strip beside and the stub join the channel");
+			check(lone && lone != channel && lone->sections == 1 && stats.sliverLinks == 1 && relative(lone->q, Lacey(2.0f)) < 0.05, "a lone sliver is one link with one section");
+			check(stats.links == 2, "two links in all (the channel, the lone sliver)");
 		}
 		return pass;
 	}

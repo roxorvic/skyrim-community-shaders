@@ -226,6 +226,10 @@ void FluidFieldShallowWater::Release()
 	wakeSources.Clear();
 	fallSources.Clear();
 	reaches.Clear();
+	flowStaging = nullptr;
+	flowStagingSize[0] = flowStagingSize[1] = 0;
+	flowPending = false;
+	reachFlowVersion = 0;
 	vanillaFoam.RestoreAll();
 	waterShaderData = {};
 	if (meshCut.GetFineSpacing() > 0.0f)
@@ -308,6 +312,8 @@ void FluidFieldShallowWater::Prepass()
 		}
 		wakeSources.Clear();
 		reaches.Clear();  // A load can change the worldspace; the cache's tiles are per worldspace
+		flowPending = false;
+		reachFlowVersion = 0;
 		particles.Reset();
 		waterFade = 0.0f;
 		waterShaderData.Enabled = 0;
@@ -1006,6 +1012,67 @@ void FluidFieldShallowWater::BindForDisplacement(ID3D11DeviceContext* a_context,
 	a_context->CSSetShaderResources(70, 2, previous);
 }
 
+void FluidFieldShallowWater::UpdateReachFlow(ID3D11DeviceContext* a_context, const FluidFieldSim::WaterMapBuilder& a_map, uint32_t a_res, uint64_t a_version)
+{
+	if (a_version == reachFlowVersion)
+		return;
+	const auto settle = [&] {
+		flowPending = false;
+		reachFlowVersion = a_version;
+	};
+	RE::NiPointer<RE::NiSourceTexture> flowmapTexture;
+	const auto& unifiedWater = globals::features::unifiedWater;
+	const auto* flowmap = unifiedWater.loaded ? unifiedWater.GetFlowmap() : nullptr;
+	if (settings.RiverSpeed <= 0.0f || !flowmap || !flowmap->TryGetFlowmap(flowmapTexture) || !flowmapTexture || !flowmapTexture->rendererTexture ||
+		!flowmapTexture->rendererTexture->texture) {
+		reachFlow.clear();
+		settle();
+		return;
+	}
+	auto* source = reinterpret_cast<ID3D11Texture2D*>(flowmapTexture->rendererTexture->texture);
+
+	if (!flowPending || flowPendingVersion != a_version) {
+		D3D11_TEXTURE2D_DESC sourceDesc{};
+		source->GetDesc(&sourceDesc);
+		flowSize[0] = flowmap->GetWidth() * 64;
+		flowSize[1] = flowmap->GetHeight() * 64;
+		flowOffset[0] = flowmap->GetOffsetX();
+		flowOffset[1] = flowmap->GetOffsetY();
+		constexpr int32_t PAD = 8;  // Lattice points: the map may recentre while the copy is in flight
+		FluidFieldSim::ReachDischarge::FlowmapBox(a_res, a_map.GetOrigin(), PAD, flowSize, flowOffset, flowBox);
+		const auto width = static_cast<uint32_t>(std::max(flowBox[2] - flowBox[0], 0)), height = static_cast<uint32_t>(std::max(flowBox[3] - flowBox[1], 0));
+		if (sourceDesc.Format != DXGI_FORMAT_B8G8R8A8_UNORM || width == 0 || height == 0 || static_cast<uint32_t>(flowSize[0]) > sourceDesc.Width ||
+			static_cast<uint32_t>(flowSize[1]) > sourceDesc.Height) {
+			reachFlow.clear();
+			settle();
+			return;
+		}
+		if (!flowStaging || flowStagingSize[0] < width || flowStagingSize[1] < height) {
+			const D3D11_TEXTURE2D_DESC desc{ .Width = width, .Height = height, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_B8G8R8A8_UNORM, .SampleDesc = { 1, 0 }, .Usage = D3D11_USAGE_STAGING, .BindFlags = 0, .CPUAccessFlags = D3D11_CPU_ACCESS_READ, .MiscFlags = 0 };
+			flowStaging = nullptr;
+			if (FAILED(globals::d3d::device->CreateTexture2D(&desc, nullptr, flowStaging.put()))) {
+				reachFlow.clear();
+				settle();
+				return;
+			}
+			Util::SetResourceName(flowStaging.get(), "FluidFieldShallowWater::ReachFlowStaging");
+			flowStagingSize[0] = width;
+			flowStagingSize[1] = height;
+		}
+		const D3D11_BOX box{ .left = static_cast<UINT>(flowBox[0]), .top = static_cast<UINT>(flowBox[1]), .front = 0, .right = static_cast<UINT>(flowBox[2]), .bottom = static_cast<UINT>(flowBox[3]), .back = 1 };
+		a_context->CopySubresourceRegion(flowStaging.get(), 0, 0, 0, 0, source, 0, &box);
+		flowPending = true;
+		flowPendingVersion = a_version;
+		return;
+	}
+	D3D11_MAPPED_SUBRESOURCE mapped{};
+	if (FAILED(a_context->Map(flowStaging.get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped)))
+		return;  // Still in flight
+	FluidFieldSim::ReachDischarge::FlowFromFlowmap(static_cast<const uint8_t*>(mapped.pData), mapped.RowPitch, flowBox, flowSize, flowOffset, a_res, a_map.GetOrigin(), reachFlow);
+	a_context->Unmap(flowStaging.get(), 0);
+	settle();
+}
+
 void FluidFieldShallowWater::StepWater(ID3D11DeviceContext* a_context, WaterLevel& a_level, bool a_near, uint32_t a_resolution, float a_size, const RE::NiPoint3& a_playerPos, float a_deltaTime)
 {
 	if (!EnsureWater(a_level, a_resolution, a_size, a_near))
@@ -1062,7 +1129,10 @@ void FluidFieldShallowWater::StepWater(ID3D11DeviceContext* a_context, WaterLeve
 		for (const auto& ends : fallEnds)
 			for (const float value : { ends.brink[0], ends.brink[1], ends.landing[0], ends.landing[1], ends.halfWidth, ends.hasBrink ? 1.0f : 0.0f, ends.hasLanding ? 1.0f : 0.0f })
 				reachVersion = (reachVersion ^ static_cast<uint64_t>(static_cast<int64_t>(std::round(value)))) * 1099511628211ull;
-		reaches.Update(map.GetData(), map.GetPlaneKeys(), levelSolver.GetMapResolution(), map.GetOrigin(), fallEnds, reachVersion, a_deltaTime);
+		// A rebuild waits for the flowmap's directions over the new map (a frame or two)
+		UpdateReachFlow(a_context, map, levelSolver.GetMapResolution(), reachVersion);
+		if (reachFlowVersion != 0)  // 0: the first flowmap copy is still in flight
+			reaches.Update(map.GetData(), map.GetPlaneKeys(), reachFlow, levelSolver.GetMapResolution(), map.GetOrigin(), fallEnds, reachFlowVersion, a_deltaTime);
 	}
 	{
 		const bool reindex = !levelSolver.HasReaches() || mapCompleted || a_level.reachRebuild != reaches.GetRebuildCount();
