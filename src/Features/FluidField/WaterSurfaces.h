@@ -11,8 +11,8 @@ namespace FluidFieldSim
 	 * @brief Where vanilla water is around the player, and at what height: the depth map's surface layer (D7).
 	 *
 	 * From the engine's water objects (`TESWaterSystem::waterObjects`), falling back to each loaded cell's water height.
-	 * Sloped bounds (rapids, waterfalls) are counted but skipped. So are the sea's planes (non-flowmap water at the worldspace's
-	 * default water level, cells included): the sim does not run on the sea.
+	 * Sloped bounds (rapids, waterfalls) are counted but skipped. So is the sea (SeaWater::Classify: cell water at the worldspace's
+	 * default water height, and planes there with a sea water form): the sim does not run on the sea.
 	 */
 	class WaterSurfaces
 	{
@@ -96,6 +96,7 @@ namespace FluidFieldSim
 
 		uint32_t updatesUntilRebuild = 0;
 		uint64_t lastSignature = 0;
-		uint64_t lastClassCounts = ~0ull;  ///< Sea/lake/river counts last logged
+		uint64_t lastClassCounts = ~0ull;  ///< Sea/kept counts last logged
+		uint64_t lastPlaneLogHash = 0;     ///< Per-plane classification last listed (developer mode)
 	};
 }
