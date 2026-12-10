@@ -172,6 +172,12 @@ bool SeedAnywhere(inout Particle p)
 		const float2 inWindow = (p.Position - WindowMin) / (DetailTexel * float(DetailRes));
 		if (!inGrid || any(inWindow < 0.0) || any(inWindow > 1.0) || Ground(p.Position) - Level(p.Position) > DRY_LIMIT)
 			p.Age = p.Life;
+#if SWE_NO_LEVEL
+		// Where the bed tile isn't captured yet Ground is the level, so a particle on a cell without water needs its own end
+		float4 surface;
+		if (SampleGrid(SurfaceTex, p.Position, surface) && !HasLevel(surface.w))
+			p.Age = p.Life;
+#endif
 	} else {
 		[loop] for (int k = 0; k < SEED_TRIES; k++)
 		{
