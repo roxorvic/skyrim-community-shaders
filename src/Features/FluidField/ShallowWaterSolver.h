@@ -110,6 +110,8 @@ namespace FluidFieldSim
 		void CreateResources(ID3D11Device* device, std::uint32_t resolution, std::uint32_t mapResolution, std::uint32_t obstacleResolution, const NameFn& name);
 		bool CompileShaders(const CompileFn& compile);
 		void ReleaseShaders();
+		/** @brief Records the SRV slots a compiled shader declares (reflection, once), which Dispatch checks in developer mode. */
+		static void RecordDeclaredSRVs(ID3D11ComputeShader* shader, ID3DBlob* blob);
 		void ReleaseResources();
 
 		bool HasResources() const { return resolution != 0; }

@@ -81,8 +81,10 @@ static const int CARRY_REACH = 4;
 static const float WET_RAMP = 3.0;
 /** @brief World units a dry cell's carried water level stays under the obstacle's own surface, so it never shows through. */
 static const float SKIN_MARGIN = 2.0;
+#if !SWE_NO_LEVEL
 /** @brief World units under a rock's sampled surface the mesh is held in cells with no water near (the sampling is coarse). */
 static const float DEEP_MARGIN = 35.0;
+#endif
 // The displayed height blends from the carried level to the cell's own over WET_RAMP of its depth and of vanilla's depth
 #ifndef SWE_DISPLAY_BLEND
 #	define SWE_DISPLAY_BLEND 1
@@ -155,6 +157,7 @@ float PoolLevel(int2 logical, out float a_weight)
 #endif
 }
 
+#if !SWE_NO_LEVEL
 /** @brief The lowest of the water map's vanilla levels around a world position, or 1e30 where none has water. */
 float LowestVanillaLevel(float2 worldPos)
 {
@@ -171,6 +174,7 @@ float LowestVanillaLevel(float2 worldPos)
 	}
 	return lowest;
 }
+#endif
 
 [numthreads(FLUIDFIELD_GROUP_SIZE, FLUIDFIELD_GROUP_SIZE, 1)] void main(uint2 id : SV_DispatchThreadID) {
 	if (any(id >= GridRes))
@@ -243,16 +247,31 @@ float LowestVanillaLevel(float2 worldPos)
 	// over the carried level (under an overhang deep stood 30-100 units over it). Where the solver leaves a cell dry under
 	// that level (a hollow, the drop past a brink) it is held SKIN_MARGIN under the bed: no water where the solver has none
 	bool overWater = false;  // Dry over a bed at or over the level it carries
+#	if SWE_NO_LEVEL
+	bool noLevel = false;
+#	endif
 	if (wet) {
 		height = eta;
 	} else {
 		float poolWeight;
 		carried = PoolLevel(logical, poolWeight);
+#	if SWE_NO_LEVEL
+		// No water within CARRY_REACH: no level (a wall's bed is a sentinel; vanilla's level is not the sim's)
+		noLevel = poolWeight <= 0.0;
+		const float level = carried;
+#	else
 		const float deep = min(LowestVanillaLevel(CellWorldPos(logical)), cellMap.x - DEEP_MARGIN);
 		const float level = poolWeight > 0.0 ? min(lerp(deep, carried, saturate(poolWeight * 2.0)), carried) : deep;
+#	endif
 		overWater = cellMap.x >= level;
 		// (continuous: a bed just under the level takes the mesh as far under it, up to SKIN_MARGIN; banks keep the level)
 		height = min(level, cellMap.x - min(SKIN_MARGIN, level - cellMap.x));
+#	if SWE_NO_LEVEL
+		if (noLevel) {
+			overWater = false;
+			height = NO_LEVEL_HEIGHT + RefZ;
+		}
+#	endif
 	}
 #else
 	// The water's surface: a wet cell's own (water climbed onto a rock or bank: the mean of the wet cells round it, so it
@@ -322,6 +341,11 @@ float LowestVanillaLevel(float2 worldPos)
 	if (!wet && cellMap.y <= WetThreshold)
 #	endif
 		coverage = -1.0;
+#endif
+#if SWE_NO_LEVEL
+	// Over PAST_CREST too, whose cells keep their height in the spline
+	if (noLevel)
+		coverage = NO_LEVEL;
 #endif
 
 	SurfaceOut[id] = float4(slope, height, coverage);

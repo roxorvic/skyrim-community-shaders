@@ -385,7 +385,12 @@ namespace
 	ID3D11ComputeShader* CompileWaterShader(const wchar_t* a_fileName)
 	{
 		const auto path = std::filesystem::path("Data\\Shaders\\FluidField") / a_fileName;
-		return reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(path.c_str(), {}, "cs_5_0"));
+		if (!globals::state->IsDeveloperMode())
+			return reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(path.c_str(), {}, "cs_5_0"));
+		winrt::com_ptr<ID3DBlob> blob;
+		auto* shader = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(path.c_str(), {}, "cs_5_0", "main", blob.put()));
+		FluidFieldSim::ShallowWaterSolver::RecordDeclaredSRVs(shader, blob.get());
+		return shader;
 	}
 }
 

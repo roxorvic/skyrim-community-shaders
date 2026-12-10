@@ -90,21 +90,37 @@ namespace FluidField
 		const float wx[4] = { w0.x, w1.x, w2.x, w3.x }, wy[4] = { w0.y, w1.y, w2.y, w3.y };
 		const float dx[4] = { d0.x, d1.x, d2.x, d3.x }, dy[4] = { d0.y, d1.y, d2.y, d3.y };
 		float3 r = 0.0;
+#if SWE_NO_LEVEL
+		float3 kept = 0.0;
+#endif
 		[unroll] for (int j = 0; j < 4; j++)
 		{
 			[unroll] for (int i = 0; i < 4; i++)
 			{
-#if SWE_ONE_SHORE
+#if SWE_NO_LEVEL
+				// Cells with no level are skipped: the rest's weights renormalised (PlaneHasWater ends the plane there)
+				const float2 hc = a_tex.Load(int3((c + int2(i - 1, j - 1)) & mask, 0)).zw;
+				const float3 w = float3(wx[i] * wy[j], dx[i] * wy[j], wx[i] * dy[j]) * (HasLevel(hc.y) ? 1.0 : 0.0);
+				r += hc.x * w;
+				kept += w;
+			}
+		}
+		// A skipped tap reads as the kept mean, so the gradient is r.yz - kept.yz * mean; none kept: the plane's own level
+		const float mean = kept.x > 0.0 ? r.x / kept.x : a_reference;
+		return float3(mean, r.yz - kept.yz * mean);
+#else
+#	if SWE_ONE_SHORE
 				// Every cell as the sim has it: where a plane ends is PlaneHasWater's
 				const float h = a_tex.Load(int3((c + int2(i - 1, j - 1)) & mask, 0)).z;
-#else
+#	else
 				float h = a_tex.Load(int3((c + int2(i - 1, j - 1)) & mask, 0)).z;
 				h = lerp(h, a_reference, smoothstep(LEVEL_MATCH.x, LEVEL_MATCH.y, abs(h - a_reference)));
-#endif
+#	endif
 				r += h * float3(wx[i] * wy[j], dx[i] * wy[j], wx[i] * dy[j]);
 			}
 		}
 		return r;
+#endif
 	}
 
 	/** World units below a drawn plane at which the sim's water counts as drained away from it (over a brink): deeper than
@@ -291,8 +307,26 @@ namespace FluidField
 		float2 nearCell;
 		if (!ToCell(nearLevel, a_worldXY, nearCell))
 			return false;
+#if SWE_NO_LEVEL
+		// Over the cells with a level only; none: no water here
+		const int mask = nearLevel.GridRes - 1;
+		const int2 c = int2(floor(nearCell));
+		const float2 t = nearCell - float2(c);
+		float weight = 0.0;
+		[unroll] for (int k = 0; k < 4; k++)
+		{
+			const int2 o = int2(k & 1, k >> 1);
+			const float2 hc = WaterSurfaceTex.Load(int3((c + o) & mask, 0)).zw;
+			const float w = (o.x ? t.x : 1.0 - t.x) * (o.y ? t.y : 1.0 - t.y) * (HasLevel(hc.y) ? 1.0 : 0.0);
+			a_height += hc.x * w;
+			weight += w;
+		}
+		a_height = a_height / max(weight, 1e-6) + SharedData::fluidFieldSettings.RefZ;
+		return weight > 0.0;
+#else
 		a_height = BilinearSurface(WaterSurfaceTex, nearLevel, nearCell).z + SharedData::fluidFieldSettings.RefZ;
 		return true;
+#endif
 	}
 
 	/** The share (0 to 1) of the near level's cells round a point that are dry over a bed at or over vanilla's level (WaterOutputCS: coverage -1). */
@@ -300,7 +334,24 @@ namespace FluidField
 	{
 		const Level nearLevel = NearLevel();
 		float2 nearCell;
+#if SWE_NO_LEVEL
+		// NO_LEVEL cells are not obstacle-dry: no water at all, the film bounded by the sim's depth there
+		if (!ToCell(nearLevel, a_worldXY, nearCell))
+			return 0.0;
+		const int mask = nearLevel.GridRes - 1;
+		const int2 c = int2(floor(nearCell));
+		const float2 t = nearCell - float2(c);
+		float coverage = 0.0;
+		[unroll] for (int k = 0; k < 4; k++)
+		{
+			const int2 o = int2(k & 1, k >> 1);
+			const float w = WaterSurfaceTex.Load(int3((c + o) & mask, 0)).w;
+			coverage += (o.x ? t.x : 1.0 - t.x) * (o.y ? t.y : 1.0 - t.y) * (HasLevel(w) ? w : 0.0);
+		}
+		return saturate(-coverage);
+#else
 		return ToCell(nearLevel, a_worldXY, nearCell) ? saturate(-BilinearSurface(WaterSurfaceTex, nearLevel, nearCell).w) : 0.0;
+#endif
 	}
 
 	/** How far into a level a world position lies, 0 at its edge to 1 past the band it hands over in (matches WaterOutputCS). */

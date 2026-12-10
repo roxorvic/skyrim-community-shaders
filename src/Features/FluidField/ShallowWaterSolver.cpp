@@ -1,10 +1,14 @@
 #include "ShallowWaterSolver.h"
 
+#include "Globals.h"
+#include "State.h"
 #include "WaterMapBuilder.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
+#include <d3dcompiler.h>
 #include <random>
 #include <string>
 #include <vector>
@@ -27,6 +31,38 @@ namespace FluidFieldSim
 		constexpr std::uint32_t NEST_SURFACE_SLOT = 15;
 		constexpr std::uint32_t FALL_SUM_SLOT = 18;  // The falls' foot sums, WaterFallSumsCS's output
 		constexpr std::uint32_t FALL_SUM_UAV = 3;
+		// Private data on a compute shader: the SRV slots it declares (bit per slot, t0..t63), cleared once reported null
+		constexpr GUID DECLARED_SRVS = { 0x5c1e7a42, 0x93d1, 0x4b6e, { 0x8f, 0x20, 0x6a, 0x3d, 0x51, 0xc9, 0x07, 0xe4 } };
+
+		/** @brief Logs, once per shader and slot, a declared SRV slot left null at dispatch: it reads 0 without any error. */
+		void ReportNullSRVs(ID3D11DeviceContext* context, ID3D11ComputeShader* shader)
+		{
+			std::uint64_t declared = 0;
+			UINT size = sizeof(declared);
+			if (FAILED(shader->GetPrivateData(DECLARED_SRVS, &size, &declared)) || size != sizeof(declared) || declared == 0)
+				return;
+			ID3D11ShaderResourceView* views[64] = {};
+			const UINT count = 64 - std::countl_zero(declared);
+			context->CSGetShaderResources(0, count, views);
+			std::uint64_t missing = 0;
+			for (UINT slot = 0; slot < count; slot++) {
+				if (views[slot])
+					views[slot]->Release();
+				else if (declared >> slot & 1)
+					missing |= 1ull << slot;
+			}
+			if (missing == 0)
+				return;
+			char name[128] = {};
+			UINT nameSize = sizeof(name) - 1;
+			shader->GetPrivateData(WKPDID_D3DDebugObjectName, &nameSize, name);
+			for (UINT slot = 0; slot < count; slot++) {
+				if (missing >> slot & 1)
+					logger::warn("[Fluid Field] {} dispatched with declared SRV t{} unbound (reads 0)", name, slot);
+			}
+			declared &= ~missing;
+			shader->SetPrivateData(DECLARED_SRVS, sizeof(declared), &declared);
+		}
 
 		ID3D11ShaderResourceView* const NULL_SRVS[BOUND_SRVS] = {};
 		ID3D11UnorderedAccessView* const NULL_UAVS[MAX_UAVS] = {};
@@ -269,6 +305,25 @@ namespace FluidFieldSim
 				program->attach(shader);
 		}
 		return HasShaders();
+	}
+
+	void ShallowWaterSolver::RecordDeclaredSRVs(ID3D11ComputeShader* shader, ID3DBlob* blob)
+	{
+		winrt::com_ptr<ID3D11ShaderReflection> reflector;
+		if (!shader || !blob || FAILED(D3DReflect(blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&reflector))))
+			return;
+		D3D11_SHADER_DESC desc{};
+		reflector->GetDesc(&desc);
+		std::uint64_t declared = 0;
+		for (UINT i = 0; i < desc.BoundResources; i++) {
+			D3D11_SHADER_INPUT_BIND_DESC bind{};
+			if (FAILED(reflector->GetResourceBindingDesc(i, &bind)))
+				continue;
+			const bool srv = bind.Type == D3D_SIT_TEXTURE || bind.Type == D3D_SIT_TBUFFER || bind.Type == D3D_SIT_STRUCTURED || bind.Type == D3D_SIT_BYTEADDRESS;
+			for (UINT slot = bind.BindPoint; srv && slot < bind.BindPoint + bind.BindCount && slot < 64; slot++)
+				declared |= 1ull << slot;
+		}
+		shader->SetPrivateData(DECLARED_SRVS, sizeof(declared), &declared);
 	}
 
 	bool ShallowWaterSolver::HasShaders() const
@@ -528,6 +583,8 @@ namespace FluidFieldSim
 		std::copy_n(uavs.begin(), std::min<std::size_t>(uavs.size(), MAX_UAVS), boundUAVs);
 		context->CSSetUnorderedAccessViews(0, MAX_UAVS, boundUAVs, nullptr);
 		context->CSSetShader(shader, nullptr, 0);
+		if (globals::state->IsDeveloperMode())
+			ReportNullSRVs(context, shader);
 
 		const std::uint32_t groups = (resolution + GROUP_SIZE - 1) / GROUP_SIZE;
 		context->Dispatch(groups, groups, 1);

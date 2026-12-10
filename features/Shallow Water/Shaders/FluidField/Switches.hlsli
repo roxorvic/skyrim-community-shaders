@@ -42,6 +42,23 @@
 static const float PAST_CREST = -2.0;
 #endif
 
+// With SWE_ONE_SHORE: a dry cell with no sim water within CARRY_REACH has no level (coverage NO_LEVEL): the water shader ends
+// the plane there and skips its height (0: it is eased to the lowest vanilla level nearby or well under its bed). Read by
+// WaterOutputCS and WaterSurface
+#ifndef SWE_NO_LEVEL
+#	define SWE_NO_LEVEL 1
+#endif
+#if !SWE_ONE_SHORE
+#	undef SWE_NO_LEVEL
+#	define SWE_NO_LEVEL 0
+#endif
+#if SWE_NO_LEVEL
+static const float NO_LEVEL = -4.0;
+// Stored height of a NO_LEVEL cell: far under any ground, so a plain bilinear read sinks there instead of standing up
+static const float NO_LEVEL_HEIGHT = -30000.0;
+bool HasLevel(float a_coverage) { return a_coverage > 0.5 * (PAST_CREST + NO_LEVEL); }
+#endif
+
 // Each cell's outgoing mass fluxes are limited to its content (0: unlimited upwind fluxes, A/B). Read by WaterCommon's
 // MassFlux, which the height and velocity-advection passes share
 #ifndef SWE_OUTFLOW_LIMIT
