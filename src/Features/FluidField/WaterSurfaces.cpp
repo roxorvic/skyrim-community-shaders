@@ -10,6 +10,8 @@ namespace FluidFieldSim
 		constexpr float MAX_FLAT_BOUND_HALF_HEIGHT = 10.0f;
 		/** @brief Cell water heights at or above this mean "unset" (as CommonLib's GetExteriorWaterHeight treats them). */
 		constexpr float UNSET_WATER_HEIGHT = 2147483600.0f;
+		/** @brief How far from the worldspace's default water height a non-flowmap plane still counts as the sea. */
+		constexpr float SEA_LEVEL_TOLERANCE = 1.0f;
 
 		uint64_t HashFloat(uint64_t a_hash, float a_value)
 		{
@@ -31,6 +33,7 @@ namespace FluidFieldSim
 		hasInteriorWater = false;
 		updatesUntilRebuild = 0;
 		lastSignature = 0;
+		lastClassCounts = ~0ull;
 	}
 
 	void WaterSurfaces::Update()
@@ -55,6 +58,14 @@ namespace FluidFieldSim
 		if (!tes)
 			return;
 
+		// The sea is the worldspace's default water level. The sim does not run on it: those planes are dropped here, so
+		// every user of this list (water map, falls, wakes, MeshCut, BedCapture) sees no water there. Flowmap water
+		// (rivers, also at sea level: river mouths) is never the sea; lakes sit at their own level.
+		const auto* worldSpace = tes->interiorCell ? nullptr : tes->GetRuntimeData2().worldSpace;
+		const float seaLevel = worldSpace ? worldSpace->GetDefaultWaterHeight() : std::numeric_limits<float>::quiet_NaN();
+		const auto isSea = [seaLevel](float a_height) { return std::abs(a_height - seaLevel) <= SEA_LEVEL_TOLERANCE; };  // false for NaN
+		uint32_t seaPlanes = 0, lakePlanes = 0, riverPlanes = 0, seaCells = 0;
+
 		if (auto waterSystem = RE::TESWaterSystem::GetSingleton()) {
 			// Other threads add and remove water objects; hold the lock while reading them (as UnifiedWater does)
 			RE::BSSpinLockGuard guard(waterSystem->lock);
@@ -74,6 +85,11 @@ namespace FluidFieldSim
 						slopedFormID = formID;
 						continue;
 					}
+					if (flowScale == 0.0f && isSea(bound->center.z)) {
+						seaPlanes++;
+						continue;
+					}
+					(flowScale > 0.0f ? riverPlanes : lakePlanes)++;
 					Surface surface{ .minX = bound->center.x - bound->size.x,
 						.minY = bound->center.y - bound->size.y,
 						.maxX = bound->center.x + bound->size.x,
@@ -105,7 +121,11 @@ namespace FluidFieldSim
 						continue;
 					auto* coordinates = cell->GetCoordinates();
 					const float height = cell->GetExteriorWaterHeight();
-					if (coordinates && height > -RE::NI_INFINITY)
+					if (!coordinates || height <= -RE::NI_INFINITY)
+						continue;
+					if (isSea(height))
+						seaCells++;
+					else
 						cellWater[MakeCellKey(coordinates->cellX, coordinates->cellY)] = height;
 				}
 			}
@@ -119,6 +139,13 @@ namespace FluidFieldSim
 		}
 		signature = HashFloat(signature, static_cast<float>(cellWater.size()));
 		lastSignature = signature;
+
+		const uint64_t counts = (uint64_t(seaPlanes) << 48) | (uint64_t(lakePlanes) << 32) | (uint64_t(riverPlanes) << 16) | seaCells;
+		if (counts != lastClassCounts) {
+			lastClassCounts = counts;
+			logger::info("[Fluid Field] Water planes: sea {} (+{} sea cells, level {:.0f}, left out of the sim), lake {}, river {}",
+				seaPlanes, seaCells, seaLevel, lakePlanes, riverPlanes);
+		}
 	}
 
 	WaterSurfaces::Source WaterSurfaces::SampleHeight(float a_worldX, float a_worldY, float& a_height) const
