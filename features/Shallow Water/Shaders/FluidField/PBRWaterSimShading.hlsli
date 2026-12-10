@@ -110,12 +110,13 @@ namespace PBRWater
 #else
 			film = lerp(film, bounded, pbrFluidShare);
 #endif
+#if !SWE_PLANE_END_DISCARD
 			// The plane also ends where the sim's water has left it: past a falls' crest (WaterOutputCS PastCrest), or without
-			// SWE_ONE_SHORE over the next pool down; from there the falls' sheet is the water. Never by a discard: the water blend then
-			// composites whatever an old frame left in this target (it showed as flat patches of stale colour)
+			// SWE_ONE_SHORE over the next pool down; from there the falls' sheet is the water. Never by a discard in this pass alone: the blend
+			// then composites whatever an old frame left in this target (stale patches); SWE_PLANE_END_DISCARD discards in both
 			if (!FluidField::PlaneHasWater(waveParamXYZ + FrameBuffer::CameraPosAdjust.xyz, waveParamXYZ.z + FrameBuffer::CameraPosAdjust.z))
 				film = min(film, 0.0);
-#if SWE_ONE_SHORE
+#	if SWE_ONE_SHORE
 			// ...and where the sim's surface lies beyond this plane's displacement (FluidHeightLimit): the mesh hangs at the
 			// limit there, not on the water, which another plane nearer its level draws
 			float reachHeight;
@@ -123,6 +124,7 @@ namespace PBRWater
 			FluidSurface(waveParamXYZ, reachHeight, reachSlope);
 			if (abs(reachHeight) >= FluidHeightLimit)
 				film = min(film, 0.0);
+#	endif
 #endif
 		}
 	}

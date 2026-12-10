@@ -74,4 +74,26 @@ namespace PBRWater
 	}
 
 	void SimLimit(inout float limit) { limit += FluidHeightLimit; }
+
+#if SWE_PLANE_END_DISCARD
+	/// Whether the sim ends this plane at the still-plane position: past a falls' crest or where it has no water
+	/// (PlaneHasWater), or where its surface lies beyond this plane's displacement (the mesh hangs at the limit there, not
+	/// on the water, which another plane nearer its level draws). Both water passes discard there (Water.hlsl).
+	bool SimEndsPlane(float3 positionWS)
+	{
+		if (FluidShare(positionWS) <= 0.0)
+			return false;
+		const float3 absPos = positionWS + FrameBuffer::CameraPosAdjust.xyz;
+		if (!FluidField::PlaneHasWater(absPos, absPos.z))
+			return true;
+#	if SWE_ONE_SHORE
+		float height;
+		float2 slope;
+		FluidSurface(positionWS, height, slope);
+		return abs(height) >= FluidHeightLimit;
+#	else
+		return false;
+#	endif
+	}
+#endif
 }

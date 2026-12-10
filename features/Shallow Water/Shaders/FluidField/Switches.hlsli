@@ -59,6 +59,13 @@ static const float NO_LEVEL_HEIGHT = -30000.0;
 bool HasLevel(float a_coverage) { return a_coverage > 0.5 * (PAST_CREST + NO_LEVEL); }
 #endif
 
+// The sim's plane end (past a falls' crest, beyond FluidHeightLimit, with SWE_NO_LEVEL where it has no water) is a discard in
+// both water passes, beside PBR Water's AboveWaterline, so the stencil's depth never hides the water behind a plane the
+// colour pass leaves empty (0: SimFilm cuts the film in the colour pass only). Read by PBRWaterSim, PBRWaterSimShading and Water.hlsl
+#ifndef SWE_PLANE_END_DISCARD
+#	define SWE_PLANE_END_DISCARD 1
+#endif
+
 // Each cell's outgoing mass fluxes are limited to its content (0: unlimited upwind fluxes, A/B). Read by WaterCommon's
 // MassFlux, which the height and velocity-advection passes share
 #ifndef SWE_OUTFLOW_LIMIT

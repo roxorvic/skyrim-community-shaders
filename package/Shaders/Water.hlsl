@@ -1856,6 +1856,11 @@ PS_OUTPUT main(PS_INPUT input)
 			if (!PBRWater::SeaCovers(pbrPosition.xy + FrameBuffer::CameraPosAdjust.xy))
 				discard;
 		}
+#				if defined(FLUID_FIELD) && SWE_PLANE_END_DISCARD
+		// Where the sim ends the plane: both passes, so the stencil's depth never hides the water behind it (Water Sim)
+		if (PBRWater::SimEndsPlane(float3(pbrPosition.xy, input.ShoreState.w)))
+			discard;
+#				endif
 	}
 #			endif
 #		endif
