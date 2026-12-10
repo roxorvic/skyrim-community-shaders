@@ -253,6 +253,13 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 		bed = detailBed;
 	float vanillaDepth = HasWater(map.y) ? max(map.y - bed, 0.0) : 0.0;
 	CellMapOut[id] = float2(bed, vanillaDepth);
+#if SWE_WALL_FLUX
+	if (IsWall(bed)) {
+		DepthOut[id] = 0.0;
+		VelocityOut[id] = 0.0;
+		return;
+	}
+#endif
 
 	bool vanillaWet = vanillaDepth > WetThreshold;
 #if SWE_RUNTIME_Q
@@ -424,10 +431,18 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 #endif
 	DepthOut[id] = max(depth, 0.0);
 #if SPONGE_ONLY
-	VelocityOut[id] = velocity;
+	float2 faces = velocity;
 #else
 	// The rest current stands for the river's slope, which vanilla's flat planes lack: the water is not pulled to it, but
 	// only its deviation from it decays (and feels the bed, above), so damping calms waves, not the river
-	VelocityOut[id] = restVelocity + (velocity - restVelocity) * VelocityDecay;
+	float2 faces = restVelocity + (velocity - restVelocity) * VelocityDecay;
 #endif
+#if SWE_WALL_FLUX
+	// The west and south faces are this cell's: none carries water into a wall beside it (CellMapIn, last step's)
+	if (IsWall(CellMapIn[LogicalToStorage(clamp(logical - int2(1, 0), 0, int(GridRes) - 1))].x))
+		faces.x = 0.0;
+	if (IsWall(CellMapIn[LogicalToStorage(clamp(logical - int2(0, 1), 0, int(GridRes) - 1))].x))
+		faces.y = 0.0;
+#endif
+	VelocityOut[id] = faces;
 }

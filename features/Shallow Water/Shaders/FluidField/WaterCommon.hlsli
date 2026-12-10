@@ -134,6 +134,15 @@ float NormalSpeed(float a_depth, float a_slope)
 	return pow(abs(a_depth * METRES_PER_UNIT), 2.0 / 3.0) * sqrt(max(a_slope, 0.0)) / MANNING_N / METRES_PER_UNIT;
 }
 
+/** @brief The bed a wall (kind 3 cell, outside the data box) reads. */
+#if SWE_WALL_FLUX
+static const float WALL_BED = 1.0e6;
+bool IsWall(float a_bed)
+{
+	return a_bed >= 0.5 * WALL_BED;
+}
+#endif
+
 /** @brief One point of the bed lattice; false where it holds none (or another place's, wrapped). */
 bool LoadObstaclePoint(int2 a_point, out float a_bed, out bool a_wall)
 {

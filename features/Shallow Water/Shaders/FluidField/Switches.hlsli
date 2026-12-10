@@ -78,4 +78,10 @@ static const float PAST_CREST = -2.0;
 #	define SWE_EDDY_VISCOSITY 1
 #endif
 
+// A wall (kind 3 cell, outside the data box) is a no-flux cell: it holds no water and no face beside it carries any, so
+// the mass is exact (0: a 1e6 bed, whose films creep wall to wall and into the wall). Read by WaterForcesCS and WaterVelocityCS
+#ifndef SWE_WALL_FLUX
+#	define SWE_WALL_FLUX 1
+#endif
+
 #endif

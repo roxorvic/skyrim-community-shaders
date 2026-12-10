@@ -40,6 +40,11 @@ float FaceVelocity(float velocity, float across, float depthA, float2 mapA, floa
 	float etaA = bedA + depthA;
 	float etaB = bedB + depthB;
 
+#if SWE_WALL_FLUX
+	if (IsWall(bedA) || IsWall(bedB))
+		return 0.0;
+#endif
+
 #if SWE_HR_WETTING
 	const float bedStep = max(bedA, bedB);
 	const float hA = max(0.0, etaA - bedStep), hB = max(0.0, etaB - bedStep);
