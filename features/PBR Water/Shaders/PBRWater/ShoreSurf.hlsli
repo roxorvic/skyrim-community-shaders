@@ -298,6 +298,10 @@ namespace PBRWater
 				train.sheetFoam = sheet.foam * drawn;
 			}
 		}
+#if defined(FLUIDFIELD_WATERSURFACE_HLSLI)
+		// SeaFloorHold sets a level (a trough floor); inside the simulation the level is the simulation's, on every water type.
+		SimFade(positionWS, 1.0, train.seaHold);
+#endif
 	}
 }
 
