@@ -110,6 +110,15 @@ bool ClassifySample(uint a_below, uint a_above, float a_clip, float2 a_world, ou
 		a_kind = 1;
 		return true;
 	}
+#if SWE_BED_LAND_ABOVE
+	// shortcut: the map's bed is bilinear at 64 u (+-3.3 u vs the drawn land), so land within that of the clip may read either side; both are dry ground at the water's level, upgrade with an exact landscape key (R9)
+	float landBed;
+	if (MapBed(a_world, landBed) && landBed > a_clip) {
+		a_height = landBed;
+		a_kind = 1;
+		return true;
+	}
+#endif
 #if SWE_BED_FLOOR
 	float mapBed;
 	if (a_below != KEY_NONE_BELOW && (a_below & KEY_MESH) && MapBed(a_world, mapBed) && KeyHeight(a_below) < mapBed)

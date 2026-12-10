@@ -10,6 +10,12 @@
 #	define SWE_BED_INSIDE 1
 #endif
 
+// BedCapture: landscape above the clip at a sample makes it ground (kind 1, the land's bed), whatever mesh faces are buried in it;
+// kind 3 stays for solids standing where the land is under the clip (0: an up-facing mesh face above the clip is a solid even under the land)
+#ifndef SWE_BED_LAND_ABOVE
+#	define SWE_BED_LAND_ABOVE 1
+#endif
+
 // R4: a kind 3 cell (SWE_BED_INSIDE) is a wall at any level: its bed reads 1e6, as outside the data box, so the water never
 // stands on it and its faces stay closed (0: its bed is the clip, and a level over the clip floods it). Read by WaterCommon
 #ifndef SWE_INSIDE_WALL
