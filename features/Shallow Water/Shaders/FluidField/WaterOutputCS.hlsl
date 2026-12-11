@@ -51,10 +51,26 @@ float Liveliness(int2 c)
 static const float CREST_DROP = 100.0;
 static const float CREST_REACH = 1024.0;
 
+// A6: a dry cell carries only its own water body's level (A1's bed bake), so a bank between two bodies takes no panel at
+// their mean level; dry neighbours are skipped before their other loads (0: every vanilla-wet neighbour counts)
+#ifndef SWE_BODY_CARRY
+#	define SWE_BODY_CARRY 1
+#endif
+#if !SWE_FLOWABLE
+#	undef SWE_BODY_CARRY
+#	define SWE_BODY_CARRY 0
+#endif
+
 bool PastCrest(float2 a_worldPos, float a_level)
 {
 	for (uint i = 0; i < FallCurrentCount; i++) {
 		const FallCurrent c = FallCurrents[i];
+#if SWE_BODY_CARRY
+		// Foot beyond the crest's whole reach: the test below cannot pass
+		const float2 toFoot = a_worldPos - c.Position;
+		if (dot(toFoot, toFoot) > (CREST_REACH + c.HalfWidth) * (CREST_REACH + c.HalfWidth))
+			continue;
+#endif
 #if SWE_ONE_SHORE
 		// Any brink's footprint: the caller asks only for dry cells, where water has left its pool (see main)
 		if (c.Kind > 0.0 || dot(c.Direction, c.Direction) < 0.5)
@@ -126,12 +142,43 @@ float PoolLevel(int2 logical, out float a_weight)
 #if SWE_ONE_SHORE
 	float levelWeight = 0.0;
 #endif
+#if SWE_BODY_CARRY
+	// A cell outside every body takes the nearest wet cell's body; with no wet body cell within reach it carries nothing
+	int reach = CARRY_REACH;
+	float body = BakedLevel(logical);
+	if (!HasWater(body)) {
+		int nearest = 0x7fffffff;
+		[loop] for (int by = -CARRY_REACH; by <= CARRY_REACH; by++)
+		{
+			[loop] for (int bx = -CARRY_REACH; bx <= CARRY_REACH; bx++)
+			{
+				const int2 n = logical + int2(bx, by);
+				const int r2 = bx * bx + by * by;
+				if (r2 < nearest && IsWet(n) && HasWater(BakedLevel(n))) {
+					nearest = r2;
+					body = BakedLevel(n);
+				}
+			}
+		}
+		if (!HasWater(body))
+			reach = -1;  // no taps (an early return here warns X4000)
+	}
+	[loop] for (int y = -reach; y <= reach; y++)
+	{
+		[loop] for (int x = -reach; x <= reach; x++)
+#else
 	[loop] for (int y = -CARRY_REACH; y <= CARRY_REACH; y++)
 	{
 		[loop] for (int x = -CARRY_REACH; x <= CARRY_REACH; x++)
+#endif
 		{
 			const uint2 storage = LogicalToStorage(clamp(logical + int2(x, y), 0, int(GridRes) - 1));
 			const float nDepth = Depth[storage];
+#if SWE_BODY_CARRY
+			// A dry neighbour weighs nothing anyway
+			if (nDepth <= WetThreshold || abs(BedBake[storage].w - body) > FALL_LEVEL_MATCH)
+				continue;
+#endif
 			const float2 nMap = CellMap[storage];
 #if !SWE_ONE_SHORE
 			if (nMap.y <= WetThreshold)
