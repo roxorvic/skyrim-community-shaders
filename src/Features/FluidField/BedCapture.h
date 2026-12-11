@@ -77,6 +77,8 @@ namespace FluidFieldSim
 		bool Update(ID3D11DeviceContext* a_context, ID3D11UnorderedAccessView* a_obstacles, const WaterSurfaces& a_water, const Inputs& a_in);
 		/** @brief Every tile is captured again (the obstacle texture was cleared, a load, the switch). */
 		void Invalidate();
+		/** @brief Tiles resolved into the lattice so far: a change means the bed was rewritten. */
+		uint64_t GetResolves() const { return resolves; }
 		void Release();
 		void ReleaseShaders();
 		/** @brief Debug: tile counts, the last draw's shapes and the tiles' unknown counts. */
@@ -192,6 +194,7 @@ namespace FluidFieldSim
 		int32_t perSide = 0;
 		float tileWorld = 0.0f;
 		uint64_t mapVersion = 0;
+		uint64_t resolves = 0;
 		bool meshes = true;
 		bool failed = false;
 		uint32_t lastDraws = 0;

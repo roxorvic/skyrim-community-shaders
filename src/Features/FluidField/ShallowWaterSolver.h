@@ -154,6 +154,7 @@ namespace FluidFieldSim
 		void Step(ID3D11DeviceContext* context, const StepParams& grid, const WaterParams& params, std::span<const WaterEmitter> emitters, Wrap&& wrap)
 		{
 			BeginStep(context, grid, params, emitters);
+			wrap("Water Bed Bake", [&] { BedBake(context); });
 			wrap("Water Fall Sums", [&] { FallSums(context); });
 			wrap("Water Forces", [&] { Forces(context); });
 			wrap("Water Advect", [&] { Advect(context); });
@@ -172,6 +173,8 @@ namespace FluidFieldSim
 		void Reach(ID3D11DeviceContext* context);
 		/** @brief The next Step starts every cell afresh (vanilla level, the reach model's uniform flow), as after Reset, but keeps the map, reaches and cell map. */
 		void Reseed() { historyValid = false; }
+		/** @brief The bed lattice was written on the GPU (BedCapture): the next Step bakes the cells' bed again. */
+		void BedChanged() { bedBakeDirty = true; }
 
 		/**
 		 * @brief R6 two-way nesting (WaterRestrictCS): this coarser level's water on the cells a_fine covers, clear of
@@ -283,6 +286,7 @@ namespace FluidFieldSim
 
 		void BeginStep(ID3D11DeviceContext* context, const StepParams& grid, const WaterParams& params, std::span<const WaterEmitter> emitters);
 		void EndStep(ID3D11DeviceContext* context);
+		void BedBake(ID3D11DeviceContext* context);
 		void FallSums(ID3D11DeviceContext* context);
 		void Forces(ID3D11DeviceContext* context);
 		void Advect(ID3D11DeviceContext* context);
@@ -313,6 +317,9 @@ namespace FluidFieldSim
 		Layer map;
 		Layer obstacles;
 		Layer planeMap;  ///< Station per map texel (FluidField/Reach.hlsli PlaneMap)
+		Layer bedBake;   ///< WaterBedBakeCS: per cell bed, map bed, vanilla surface, body level
+		bool bedBakeDirty = true;
+		std::int32_t bedBakeGridMin[2]{};
 		bool reachesUploaded = false;
 		std::uint32_t reachCount = 0;
 		std::uint32_t currentDepth = 0;
@@ -345,6 +352,7 @@ namespace FluidFieldSim
 		winrt::com_ptr<ID3D11Buffer> stationLogSlopeBuffer;  ///< ln S per station, between the solve and smooth passes
 		winrt::com_ptr<ID3D11UnorderedAccessView> stationLogSlopeUAV;
 
+		winrt::com_ptr<ID3D11ComputeShader> bedBakeCS;
 		winrt::com_ptr<ID3D11ComputeShader> fallSumsCS;
 		winrt::com_ptr<ID3D11ComputeShader> forcesCS;
 		winrt::com_ptr<ID3D11ComputeShader> advectCS;

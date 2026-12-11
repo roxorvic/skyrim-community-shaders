@@ -104,7 +104,15 @@ float FaceVelocity(float velocity, float across, float depthA, float2 mapA, floa
 	const float acrossU = 0.25 * (LoadClamped(VelocityIn, logical).y + LoadClamped(VelocityIn, logical + int2(0, 1)).y + LoadClamped(VelocityIn, logical + int2(-1, 0)).y + LoadClamped(VelocityIn, logical + int2(-1, 1)).y);
 	const float acrossV = 0.25 * (LoadClamped(VelocityIn, logical).x + LoadClamped(VelocityIn, logical + int2(1, 0)).x + LoadClamped(VelocityIn, logical + int2(0, -1)).x + LoadClamped(VelocityIn, logical + int2(1, -1)).x);
 
+#if SWE_FLOWABLE
+	// A1: no face joins two bodies
+	const float level = BedBake[id].w;
+	VelocityOut[id] = float2(
+		abs(level - BakedLevel(logical + int2(-1, 0))) > FALL_LEVEL_MATCH ? 0.0 : FaceVelocity(velocity.x, acrossU, dW, mapW, depth, map),
+		abs(level - BakedLevel(logical + int2(0, -1))) > FALL_LEVEL_MATCH ? 0.0 : FaceVelocity(velocity.y, acrossV, dS, mapS, depth, map));
+#else
 	VelocityOut[id] = float2(
 		FaceVelocity(velocity.x, acrossU, dW, mapW, depth, map),
 		FaceVelocity(velocity.y, acrossV, dS, mapS, depth, map));
+#endif
 }

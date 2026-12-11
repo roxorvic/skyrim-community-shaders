@@ -109,6 +109,17 @@ bool HasLevel(float a_coverage) { return a_coverage > 0.5 * (PAST_CREST + NO_LEV
 #	define SWE_WALL_FLUX 1
 #endif
 
+// A1: a cell holds water only where its ground is under its body's level + FLOW_CEILING, else it is a wall (the
+// SWE_WALL_FLUX path); no face joins cells whose body levels differ by more than FALL_LEVEL_MATCH; the falls act on flowable,
+// level-matched cells. Forces reads the bed from the bed bake (WaterBedBakeCS). Read by WaterForcesCS and WaterVelocityCS
+#ifndef SWE_FLOWABLE
+#	define SWE_FLOWABLE 1
+#endif
+#if !SWE_WALL_FLUX
+#	undef SWE_FLOWABLE
+#	define SWE_FLOWABLE 0
+#endif
+
 // D1: davo's surf/swash waterline (ShoreSurf ComposeSurf) fades inside the simulation on every water type, not only rivers
 // (the lake seam). 0: rivers only
 #ifndef SWE_SURF_SIM_FADE

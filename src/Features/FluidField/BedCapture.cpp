@@ -777,6 +777,7 @@ namespace FluidFieldSim
 		ID3D11UnorderedAccessView* resolve[7]{ belowUAV.get(), aboveUAV.get(), a_obstacles, feedbackUAV.get(), belowHiUAV.get(), aboveHiUAV.get(), landUAV.get() };
 		a_context->CSSetUnorderedAccessViews(0, 7, resolve, nullptr);
 		a_context->Dispatch(TILE / 8, TILE / 8, 1);
+		resolves++;
 		ID3D11UnorderedAccessView* noUAVs[7]{};
 		ID3D11ShaderResourceView* noSRV = nullptr;
 		a_context->CSSetUnorderedAccessViews(0, 7, noUAVs, nullptr);

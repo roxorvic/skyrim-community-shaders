@@ -537,8 +537,12 @@ void FluidFieldShallowWater::UpdateBed(ID3D11DeviceContext* a_context, const RE:
 			bedCapture.Invalidate();
 		const float spacing = GetObstacleSpacing();
 		const FluidFieldSim::BedCapture::Inputs inputs{ .waterMap = nearWater.solver.GetMapSRV(), .mapRes = nearWater.solver.GetMapResolution(), .mapSpacing = FluidFieldSim::WaterMapBuilder::MAP_SPACING, .mapVersion = nearMapVersion, .mapLandscapeVersion = nearMapLandscapeVersion, .landscapeVersion = a_landscape.GetVersion(), .obstacleRes = nearWater.solver.GetObstacleResolution(), .spacing = spacing, .playerX = a_playerPos.x, .playerY = a_playerPos.y, .meshes = settings.MeshCutObstacles };
-		if (bedCapture.Update(a_context, nearWater.solver.GetObstacleUAV(a_context, spacing), a_water, inputs))
+		const uint64_t resolves = bedCapture.GetResolves();
+		if (bedCapture.Update(a_context, nearWater.solver.GetObstacleUAV(a_context, spacing), a_water, inputs)) {
+			if (bedCapture.GetResolves() != resolves)
+				nearWater.solver.BedChanged();
 			return;
+		}
 		bedFromCapture = bedFromCaptureUsed = false;  // shaders failed: MeshCut's path from the next frame
 		nearWater.solver.ClearObstacles(a_context);
 	}

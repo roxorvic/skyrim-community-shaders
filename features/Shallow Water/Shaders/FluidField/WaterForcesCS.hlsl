@@ -246,11 +246,17 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 		return;
 	}
 #endif
+#if SWE_FLOWABLE
+	const float4 baked = BedBake[id];
+	float2 map = baked.yz;
+	float bed = HasWater(baked.w) ? baked.x : WALL_BED;
+#else
 	float2 map = SampleWaterMap(worldPos);
 	float bed = map.x;
 	float detailBed;
 	if (ObstacleRes > 0 && LoadObstacle(worldPos, detailBed))
 		bed = detailBed;
+#endif
 	float vanillaDepth = HasWater(map.y) ? max(map.y - bed, 0.0) : 0.0;
 	CellMapOut[id] = float2(bed, vanillaDepth);
 #if SWE_WALL_FLUX
@@ -338,11 +344,18 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 #endif
 
 	// The falls pour water onto their landings and take it at their brinks
+#if SWE_FLOWABLE
+	// Every cell here is flowable; FallPour matches its body's level
+	const float fallLevel = baked.w;
+	{
+#else
+	const float fallLevel = map.y;
 	if (vanillaWet) {
+#endif
 		float2 fallCarry;
 		float fallCarryWeight;
 		const float before = depth;
-		depth = max(depth + FallPour(worldPos, map.y, bed + depth, depth, fallCarry, fallCarryWeight) * DeltaTime, 0.0);
+		depth = max(depth + FallPour(worldPos, fallLevel, bed + depth, depth, fallCarry, fallCarryWeight) * DeltaTime, 0.0);
 #if SWE_FALL_Q
 		// The poured water's momentum, mixed exactly: v += dm / (m + dm) · (V_in − v)
 		const float added = fallCarryWeight * DeltaTime;
@@ -443,6 +456,13 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 		faces.x = 0.0;
 	if (IsWall(CellMapIn[LogicalToStorage(clamp(logical - int2(0, 1), 0, int(GridRes) - 1))].x))
 		faces.y = 0.0;
+#	if SWE_FLOWABLE
+	// Nor between two bodies
+	if (abs(baked.w - BakedLevel(logical - int2(1, 0))) > FALL_LEVEL_MATCH)
+		faces.x = 0.0;
+	if (abs(baked.w - BakedLevel(logical - int2(0, 1))) > FALL_LEVEL_MATCH)
+		faces.y = 0.0;
+#	endif
 #endif
 	VelocityOut[id] = faces;
 }

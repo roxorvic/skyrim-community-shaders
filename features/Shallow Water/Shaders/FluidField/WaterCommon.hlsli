@@ -143,6 +143,15 @@ bool IsWall(float a_bed)
 }
 #endif
 
+#if SWE_FLOWABLE
+// WaterBedBakeCS's output: bed, the map's bed, vanilla's surface, the body level (NO_WATER: not flowable)
+Texture2D<float4> BedBake : register(t19);
+float BakedLevel(int2 a_logical)
+{
+	return BedBake[LogicalToStorage(clamp(a_logical, 0, int(GridRes) - 1))].w;
+}
+#endif
+
 /** @brief One point of the bed lattice; false where it holds none (or another place's, wrapped). */
 bool LoadObstaclePoint(int2 a_point, out float a_bed, out bool a_wall)
 {

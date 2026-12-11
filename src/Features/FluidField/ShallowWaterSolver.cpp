@@ -20,7 +20,7 @@ namespace FluidFieldSim
 		constexpr std::uint32_t GROUP_SIZE = 8;  // FLUIDFIELD_GROUP_SIZE in Common.hlsli
 		constexpr std::uint32_t MAX_SRVS = 4;    // t0..t3; the map sits at t4, fine detail at t5, the flowmap at t6
 		constexpr std::uint32_t MAP_SLOT = 4;
-		constexpr std::uint32_t BOUND_SRVS = 19;         // Slots t0..t18, up to the falls' foot sums
+		constexpr std::uint32_t BOUND_SRVS = 20;         // Slots t0..t19, up to the bed bake
 		constexpr std::uint32_t NOISE_SLOT = 9;          // The slow-water noise's two tiles (t9, t10), read by the output pass
 		constexpr std::uint32_t FALL_CURRENT_SLOT = 11;  // The falls' landings and brinks, read by the forces and output passes
 		constexpr std::uint32_t FOAM_SLOT = 7;           // The foam pass reads last step's foam here
@@ -31,6 +31,7 @@ namespace FluidFieldSim
 		constexpr std::uint32_t NEST_SURFACE_SLOT = 15;
 		constexpr std::uint32_t FALL_SUM_SLOT = 18;  // The falls' foot sums, WaterFallSumsCS's output
 		constexpr std::uint32_t FALL_SUM_UAV = 3;
+		constexpr std::uint32_t BED_BAKE_SLOT = 19;  // WaterBedBakeCS's output, read by Forces and Velocity
 		// Private data on a compute shader: the SRV slots it declares (bit per slot, t0..t63), cleared once reported null
 		constexpr GUID DECLARED_SRVS = { 0x5c1e7a42, 0x93d1, 0x4b6e, { 0x8f, 0x20, 0x6a, 0x3d, 0x51, 0xc9, 0x07, 0xe4 } };
 
@@ -174,6 +175,7 @@ namespace FluidFieldSim
 		map = CreateLayer(device, a_mapResolution, DXGI_FORMAT_R32G32B32A32_FLOAT, name, "WaterMap", false);
 		obstacles = CreateLayer(device, a_obstacleResolution, DXGI_FORMAT_R32G32B32A32_FLOAT, name, "WaterObstacles");
 		planeMap = CreateLayer(device, a_mapResolution, DXGI_FORMAT_R16_UINT, name, "WaterPlaneMap", false);
+		bedBake = CreateLayer(device, a_resolution, DXGI_FORMAT_R32G32B32A32_FLOAT, name, "WaterBedBake");
 
 		D3D11_BUFFER_DESC cbDesc{
 			.ByteWidth = sizeof(GridConstants),
@@ -288,6 +290,7 @@ namespace FluidFieldSim
 	{
 		ReleaseShaders();
 		const std::pair<winrt::com_ptr<ID3D11ComputeShader>*, const wchar_t*> shaders[] = {
+			{ &bedBakeCS, L"WaterBedBakeCS.hlsl" },
 			{ &fallSumsCS, L"WaterFallSumsCS.hlsl" },
 			{ &forcesCS, L"WaterForcesCS.hlsl" },
 			{ &advectCS, L"WaterAdvectCS.hlsl" },
@@ -328,11 +331,12 @@ namespace FluidFieldSim
 
 	bool ShallowWaterSolver::HasShaders() const
 	{
-		return fallSumsCS && forcesCS && advectCS && heightCS && velocityCS && outputCS && foamCS;
+		return bedBakeCS && fallSumsCS && forcesCS && advectCS && heightCS && velocityCS && outputCS && foamCS;
 	}
 
 	void ShallowWaterSolver::ReleaseShaders()
 	{
+		bedBakeCS = nullptr;
 		fallSumsCS = nullptr;
 		forcesCS = nullptr;
 		advectCS = nullptr;
@@ -372,6 +376,7 @@ namespace FluidFieldSim
 		fallSumSRV = nullptr;
 		fallSumUAV = nullptr;
 		planeMap = {};
+		bedBake = {};
 		reachBuffer = nullptr;
 		reachSRV = nullptr;
 		stationBuffer = nullptr;
@@ -398,6 +403,7 @@ namespace FluidFieldSim
 		mapUploaded = false;
 		reachesUploaded = false;
 		obstaclesNeedClear = true;
+		bedBakeDirty = true;
 	}
 
 	void ShallowWaterSolver::ClearObstacles(ID3D11DeviceContext* context)
@@ -407,6 +413,7 @@ namespace FluidFieldSim
 		const float zero[4] = {};
 		context->ClearUnorderedAccessViewFloat(obstacles.uav.get(), zero);
 		obstaclesNeedClear = false;
+		bedBakeDirty = true;
 	}
 
 	void ShallowWaterSolver::UploadObstacleBlock(ID3D11DeviceContext* context, std::int32_t originX, std::int32_t originY, std::uint32_t size, const float* texels, float a_spacing)
@@ -418,6 +425,7 @@ namespace FluidFieldSim
 		const D3D11_BOX box{ .left = x, .top = y, .front = 0, .right = x + size, .bottom = y + size, .back = 1 };
 		context->UpdateSubresource(obstacles.texture.get(), 0, &box, texels, size * sizeof(float) * 4, 0);
 		obstacleSpacing = a_spacing;
+		bedBakeDirty = true;
 	}
 
 	ID3D11UnorderedAccessView* ShallowWaterSolver::GetObstacleUAV(ID3D11DeviceContext* context, float a_spacing)
@@ -437,6 +445,7 @@ namespace FluidFieldSim
 		context->UpdateSubresource(map.texture.get(), 0, nullptr, bedAndSurface.data(), mapResolution * sizeof(float) * WaterMapBuilder::MAP_CHANNELS, 0);
 		mapSpacing = a_mapSpacing;
 		mapUploaded = true;
+		bedBakeDirty = true;
 	}
 
 	void ShallowWaterSolver::UploadReaches(ID3D11DeviceContext* context, std::span<const std::uint16_t> stationIndex, std::span<const WaterReach> a_reaches, std::span<const WaterStation> a_stations)
@@ -559,6 +568,8 @@ namespace FluidFieldSim
 		ID3D11ShaderResourceView* nest[] = { params.seedFoam, params.nestSurface };
 		context->CSSetShaderResources(NEST_FLOW_SLOT, 1, &nest[0]);
 		context->CSSetShaderResources(NEST_SURFACE_SLOT, 1, &nest[1]);
+		ID3D11ShaderResourceView* baked = bedBake.srv.get();
+		context->CSSetShaderResources(BED_BAKE_SLOT, 1, &baked);
 	}
 
 	void ShallowWaterSolver::EndStep(ID3D11DeviceContext* context)
@@ -588,6 +599,23 @@ namespace FluidFieldSim
 
 		const std::uint32_t groups = (resolution + GROUP_SIZE - 1) / GROUP_SIZE;
 		context->Dispatch(groups, groups, 1);
+	}
+
+	void ShallowWaterSolver::BedBake(ID3D11DeviceContext* context)
+	{
+		if (!bedBakeDirty && bedBakeGridMin[0] == prevGridMin[0] && bedBakeGridMin[1] == prevGridMin[1])
+			return;
+		// Unbound while it is the UAV (D3D11 nulls an SRV that is still a UAV), bound again for the step's passes
+		ID3D11ShaderResourceView* baked = nullptr;
+		context->CSSetShaderResources(BED_BAKE_SLOT, 1, &baked);
+		ID3D11UnorderedAccessView* uavs[] = { bedBake.uav.get() };
+		Dispatch(context, bedBakeCS.get(), {}, uavs);
+		context->CSSetUnorderedAccessViews(0, MAX_UAVS, NULL_UAVS, nullptr);
+		baked = bedBake.srv.get();
+		context->CSSetShaderResources(BED_BAKE_SLOT, 1, &baked);
+		bedBakeGridMin[0] = prevGridMin[0];
+		bedBakeGridMin[1] = prevGridMin[1];
+		bedBakeDirty = false;
 	}
 
 	void ShallowWaterSolver::FallSums(ID3D11DeviceContext* context)
