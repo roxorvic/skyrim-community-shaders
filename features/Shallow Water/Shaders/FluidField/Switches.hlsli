@@ -204,6 +204,12 @@ bool HasLevel(float a_coverage) { return a_coverage > 0.5 * (PAST_CREST + NO_LEV
 #	define SWE_NEAR_HANDOVER 1
 #endif
 
+// PBR water fades the sim's cell slope and the particles' slope out where the pixel's footprint spans more than one to two
+// cells / detail texels, adding what fades to the slope variance (no shimmer far off). 0: full slopes at every distance
+#ifndef SWE_SLOPE_FOOTPRINT
+#	define SWE_SLOPE_FOOTPRINT 1
+#endif
+
 // Falls churn, look only: WaterOutputCS adds boils, lumps and rings to the near level's surface and foam on each landing's
 // footprint (never its depth or velocity); PBRWaterSimShading keeps detail normals and roughens where the foam covers. 0: off
 #ifndef SWE_CHURN

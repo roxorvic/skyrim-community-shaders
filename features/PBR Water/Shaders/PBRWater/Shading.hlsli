@@ -212,7 +212,7 @@ namespace PBRWater
 	/// The debug view of the waves' sun shadows (Water.hlsl).
 	static const uint DebugWaveSun = 14;
 
-	void SimSurface(float4 waveParam, inout SurfaceShading o) PBRW_SIM_HOOK  // the sim: its slope, height and crest in its area
+	void SimSurface(float4 waveParam, float footprint, inout SurfaceShading o) PBRW_SIM_HOOK  // the sim: its slope, height and crest in its area
 
 	    /**
 	 * The waves at a pixel: everything of the surface the vanilla detail normal maps do not enter. The first half of
@@ -297,7 +297,7 @@ namespace PBRWater
 		o.crest = waves.crest;
 		o.waveDir = SafeNormalize(float3(lerp(Params1.xy, ctx.shore.direction, ctx.train), 0.0), float3(Params1.xy, 0.0)).xy;
 #if defined(FLUIDFIELD_WATERSURFACE_HLSLI)
-		SimSurface(waveParam, o);
+		SimSurface(waveParam, footprint, o);
 #endif
 		return o;
 	}

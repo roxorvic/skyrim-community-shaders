@@ -49,13 +49,27 @@ namespace PBRWater
 	static const float SimChurnVariance = 0.03;
 #endif
 
-	void SimSurface(float4 waveParam, inout SurfaceShading o)
+	void SimSurface(float4 waveParam, float footprint, inout SurfaceShading o)
 	{
 		const float fluidShare = FluidShare(waveParam.xyz);
 		float fluidHeight;
 		float2 fluidSlope;
 		FluidSurface(waveParam.xyz, fluidHeight, fluidSlope);
+#if SWE_SLOPE_FOOTPRINT
+		// Slopes finer than the pixel's footprint alias (shimmer): the cells' fades out over one to two cells, the particles'
+		// over one to two of their texels, and what fades widens the lobe instead (slope variance)
+		const float2 footprintXY = waveParam.xy + FrameBuffer::CameraPosAdjust.xy;
+		const float cellSize = lerp(SharedData::fluidFieldSettings.FarCellSize, SharedData::fluidFieldSettings.CellSize, FluidField::LevelInside(FluidField::NearLevel(), footprintXY));
+		const float cellKeep = 1.0 - smoothstep(1.0, 2.0, footprint / max(cellSize, 1e-3));
+		const float detailKeep = 1.0 - smoothstep(1.0, 2.0, footprint / max(SharedData::fluidFieldSettings.DetailTexel, 1e-3));
+		float2 detailSlope = 0.0;
+		FluidDetail(waveParam.xyz, 1.0, true, fluidHeight, detailSlope);
+		const float lostVariance = 0.5 * (dot(fluidSlope, fluidSlope) * (1.0 - cellKeep) * (1.0 - cellKeep) + dot(detailSlope, detailSlope) * (1.0 - detailKeep) * (1.0 - detailKeep));
+		fluidSlope = fluidSlope * cellKeep + detailSlope * detailKeep;
+		o.baseVariance += lostVariance * (fluidShare * Ripple1.y) * (fluidShare * Ripple1.y);
+#else
 		FluidDetail(waveParam.xyz, 1.0, true, fluidHeight, fluidSlope);
+#endif
 		// On a river none of his ripple simulation (lakes keep it); the sim's slope by his Ripple Normal Strength: it stands in for his ripples here
 		const float fluidRiver = fluidShare * waveParam.w;
 #if SWE_NEAR_HANDOVER
