@@ -55,7 +55,7 @@ namespace FluidFieldSim
 		void Clear();
 
 		/** @brief D176: waterfall and rapids effects are never solid, or they leave dry cells along each fall's foot. */
-		static bool IsFallingWater(const RE::TESBoundObject* a_base);
+		static bool IsFallingWater(const RE::TESBoundObject* a_base, bool a_rapids = true);
 		/**
 		 * @brief Water at a bound's centre, or under one of four points around it, with the bound within reach of its level.
 		 * @param a_surface The water's level there.

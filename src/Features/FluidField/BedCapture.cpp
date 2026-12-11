@@ -25,7 +25,7 @@ namespace FluidFieldSim
 
 		constexpr uint32_t MAX_DEPTH = 32;
 		// Movable statics (rapids rocks are one FX reference with its whitewater) are bed too, judged per shape by
-		// IsBedGeometry instead of the whole reference by MeshCut::IsFallingWater (false: statics only, falling water out)
+		// IsBedGeometry; waterfall bodies are opaque but water, so they stay out (false: statics only, rapids out too)
 		constexpr bool BED_MOVABLE_STATIC = true;
 		constexpr float CELL_SIZE = 4096.0f;
 		constexpr uint32_t DRAW_MIRRORED = 1;
@@ -536,7 +536,7 @@ namespace FluidFieldSim
 					return RE::BSContainer::ForEachResult::kContinue;
 				const auto* base = a_ref->GetBaseObject();
 				const auto type = base ? base->GetFormType() : RE::FormType::None;
-				if (BED_MOVABLE_STATIC ? type != RE::FormType::Static && type != RE::FormType::MovableStatic :
+				if (BED_MOVABLE_STATIC ? (type != RE::FormType::Static && type != RE::FormType::MovableStatic) || MeshCut::IsFallingWater(base, false) :
 										 type != RE::FormType::Static || MeshCut::IsFallingWater(base))
 					return RE::BSContainer::ForEachResult::kContinue;
 				auto* root = a_ref->Get3D();

@@ -195,7 +195,7 @@ namespace FluidFieldSim
 	}
 
 	/** @brief D176: waterfall and rapids effects are never solid, or they leave dry cells along each fall's foot. */
-	bool MeshCut::IsFallingWater(const RE::TESBoundObject* a_base)
+	bool MeshCut::IsFallingWater(const RE::TESBoundObject* a_base, bool a_rapids)
 	{
 		const auto* model = a_base ? a_base->As<RE::TESModel>() : nullptr;
 		const char* path = model ? model->GetModel() : nullptr;
@@ -203,7 +203,7 @@ namespace FluidFieldSim
 			return false;
 		std::string lower(path);
 		std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char a_c) { return static_cast<char>(std::tolower(a_c)); });
-		return lower.find("effects\\") != std::string::npos && (lower.find("waterfall") != std::string::npos || lower.find("waterwall") != std::string::npos || lower.find("rapids") != std::string::npos);
+		return lower.find("effects\\") != std::string::npos && (lower.find("waterfall") != std::string::npos || lower.find("waterwall") != std::string::npos || (a_rapids && lower.find("rapids") != std::string::npos));
 	}
 
 	bool MeshCut::FindWaterAt(const RE::NiBound& a_bound, const WaterSurfaces& a_water, float& a_surface)
