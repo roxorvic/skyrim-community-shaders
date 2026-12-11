@@ -38,6 +38,7 @@ namespace FluidFieldSim
 		constexpr std::uint32_t FALL_TAKEN_SLOT = 22;   // FALL_BANK: what Forces' landings pour from this level's bank
 		constexpr std::uint32_t FALL_BANK_UAV = 4;      // FALL_BANK: the other level's bank, which Forces' brinks add to
 		constexpr std::uint32_t BRINK_RIM_SLOT = 23;    // BRINK_RIM: the bake's rim brinks, read by Forces
+		constexpr std::uint32_t RESTRICT_BED_SLOT = 4;  // WaterRestrictCS: the two levels' cell maps (beds), t4 and t5
 		constexpr std::uint32_t FALL_SUM_STRIDE = ShallowWaterSolver::FALL_EXACT ? sizeof(std::uint32_t) : 2 * sizeof(float);
 		constexpr std::uint32_t FALL_SUM_COUNT = (ShallowWaterSolver::FALL_EXACT ? 4 : 1) * ShallowWaterSolver::MAX_FALL_CURRENTS;
 		// Private data on a compute shader: the SRV slots it declares (bit per slot, t0..t63), cleared once reported null
@@ -886,6 +887,8 @@ namespace FluidFieldSim
 		context->CSSetConstantBuffers(0, 1, &cb);
 		ID3D11ShaderResourceView* srvs[] = { a_fine.depth[a_fine.currentDepth].srv.get(), a_fine.velocity[a_fine.currentVelocity].srv.get(),
 			depth[currentDepth].srv.get(), velocity[currentVelocity].srv.get() };
+		ID3D11ShaderResourceView* beds[] = { a_fine.cellMap[a_fine.currentCellMap].srv.get(), cellMap[currentCellMap].srv.get() };
+		context->CSSetShaderResources(RESTRICT_BED_SLOT, 2, beds);
 		ID3D11UnorderedAccessView* uavs[] = { depth[currentDepth ^ 1].uav.get(), velocity[currentVelocity ^ 1].uav.get() };
 		Dispatch(context, restrictCS.get(), srvs, uavs);
 		currentDepth ^= 1;
