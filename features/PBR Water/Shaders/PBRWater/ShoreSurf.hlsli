@@ -63,7 +63,7 @@ namespace PBRWater
 			o.drawn = band;
 		}
 #if defined(FLUIDFIELD_WATERSURFACE_HLSLI)
-		SimFade(float3(absXY - FrameBuffer::CameraPosAdjust.xy, 0.0), ctx.river, o.drawn);
+		SimFade(float3(absXY - FrameBuffer::CameraPosAdjust.xy, 0.0), SWE_SURF_SIM_FADE ? 1.0 : ctx.river, o.drawn);
 #endif
 		return o;
 	}

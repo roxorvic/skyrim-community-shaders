@@ -108,4 +108,10 @@ bool HasLevel(float a_coverage) { return a_coverage > 0.5 * (PAST_CREST + NO_LEV
 #	define SWE_WALL_FLUX 1
 #endif
 
+// D1: davo's surf/swash waterline (ShoreSurf ComposeSurf) fades inside the simulation on every water type, not only rivers
+// (the lake seam). 0: rivers only
+#ifndef SWE_SURF_SIM_FADE
+#	define SWE_SURF_SIM_FADE 1
+#endif
+
 #endif
