@@ -114,4 +114,10 @@ bool HasLevel(float a_coverage) { return a_coverage > 0.5 * (PAST_CREST + NO_LEV
 #	define SWE_SURF_SIM_FADE 1
 #endif
 
+// D3: the refraction colour of PBR water comes only from the texels of the bilinear footprint that pass the "behind the
+// water" depth test (no helmet outline). 0: one depth texel tests a bilinear colour fetch
+#ifndef SWE_REFRACT_DEPTH_WEIGHTS
+#	define SWE_REFRACT_DEPTH_WEIGHTS 1
+#endif
+
 #endif

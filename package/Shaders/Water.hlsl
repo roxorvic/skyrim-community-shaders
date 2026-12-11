@@ -1623,6 +1623,37 @@ float2 PBRWaterEdgeKnee(float2 d, float2 uv0)
 	float2 eased = knee + (room - knee) * (1.0 - exp(-max(abs(d) - knee, 0.0) / max(room - knee, 1e-5)));
 	return sign(d) * min(abs(d), eased);
 }
+
+#				if defined(FLUID_FIELD) && SWE_REFRACT_DEPTH_WEIGHTS
+/// The refraction colour at `uvRaw` (what RefractionTex.Sample would filter), from only the texels of the bilinear footprint
+/// whose own depth lies behind the water (`waterDepth`): a texel of a foreground object at the footprint's edge would
+/// outline it on the water. The one nearest texel when none passes.
+float3 PBRWaterRefractionBehind(float2 uvRaw, float waterDepth)
+{
+	float2 dim;
+	RefractionTex.GetDimensions(dim.x, dim.y);
+	float2 maxTexel = floor(dim * float2(FrameBuffer::DynamicResolutionParams2.z, FrameBuffer::DynamicResolutionParams1.y)) - 1.0;
+	float2 p = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(uvRaw) * dim - 0.5;
+	float2 base = floor(p);
+	float2 f = p - base;
+	float3 sum = 0.0;
+	float weight = 0.0;
+	[unroll] for (uint i = 0; i < 4; i++)
+	{
+		float2 corner = float2(i & 1, i >> 1);
+		int3 texel = int3(clamp(base + corner, 0.0, maxTexel), 0);
+		float w = (corner.x > 0.5 ? f.x : 1.0 - f.x) * (corner.y > 0.5 ? f.y : 1.0 - f.y);
+		float d = CameraDataWater.w / (-DepthTex.Load(texel).x * CameraDataWater.z + CameraDataWater.x);
+		if (d >= waterDepth) {
+			sum += w * RefractionTex.Load(texel).xyz;
+			weight += w;
+		}
+	}
+	if (weight > 1e-4)
+		return sum / weight;
+	return RefractionTex.Load(int3(clamp(floor(p + 0.5), 0.0, maxTexel), 0)).xyz;
+}
+#				endif
 #			endif
 
 DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDirection, inout float4 distanceMul, float refractionsDepthFactor, float fresnel, float3 viewPosition, float depth)
@@ -1676,7 +1707,11 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 	float4 refractionNormal = mul(transpose(TextureProj), float4((VarAmounts.w * PBRWater::Light1.z * refractionsDepthFactor * normal.xy) + input.MPosition.xy, input.MPosition.z, 1));
 	float2 refractionUvRaw = float2(refractionNormal.x, refractionNormal.w - refractionNormal.y) / refractionNormal.ww;
 #				endif
+#				if defined(FLUID_FIELD) && SWE_REFRACT_DEPTH_WEIGHTS
+	output.refractionColor = PreExposure::Decode(PBRWaterRefractionBehind(refractionUvRaw, viewPosition.z));
+#				else
 	output.refractionColor = PreExposure::Decode(RefractionTex.Sample(RefractionSampler, FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(refractionUvRaw)).xyz);
+#				endif
 	output.refractionDiffuseColor = DeepColor.xyz;  // the light an optically deep column scatters back
 	output.depth = depth;
 	output.refractionMul = 1.0;
