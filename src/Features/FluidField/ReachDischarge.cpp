@@ -36,6 +36,7 @@ namespace FluidFieldSim
 		/// speed (below it a still pool: the bed trend decides)
 		constexpr double FLOW_DIRECTED = 0.3;
 		constexpr double NO_PRIOR = 1e3;           ///< σ of an unknown set by mass alone (swe-physical-v2 §1)
+		constexpr double INFLOW_SIGMA = 1e-3;      ///< σ of a lone landing's inflow: held, so its pool's node balance falls to the links
 		constexpr float MANNING_N = 0.04f;         ///< Mirrors MANNING_N in WaterCommon.hlsli
 		constexpr float FALL_LEVEL_MATCH = 64.0f;  ///< Mirrors FALL_LEVEL_MATCH in WaterCommon.hlsli
 		constexpr int FALL_SNAP = 2;               ///< Texels a fall's end may sit beside its water (H2: landings on a dry texel)
@@ -1322,14 +1323,16 @@ namespace FluidFieldSim
 						attached[nodeAt(landing)] = 1;
 					}
 				} else if (landing >= 0) {
-					// A lone landing: mass sets it from the link below, with the cached value as its prior if one exists
+					// A lone landing is a boundary inflow: what it carried while its brink was loaded (cached), else the width rule
+					// at its width, held. It never takes up a node's balance (a wide pool's reach estimate is no measure of its
+					// inflow), and alone on a link's end it adds no row: that pool's own outlet settles it
 					Column column;
 					column.entries = { { nodeAt(landing), 1.0 } };
-					if (const auto it = cache.find(LANDING_TAG ^ TileKey(0, place.landing[0], place.landing[1])); it != cache.end()) {
+					const double w = 2.0 * fall.halfWidth * METRES_PER_UNIT / LACEY;
+					column.qHat = w * w;
+					column.sigma = INFLOW_SIGMA;
+					if (const auto it = cache.find(LANDING_TAG ^ TileKey(0, place.landing[0], place.landing[1])); it != cache.end())
 						column.qHat = it->second.q;
-						column.sigma = it->second.sigma;
-					}
-					attached[nodeAt(landing)] = 1;
 					place.group = static_cast<int>(columns.size());
 					place.share = 1.0;
 					columns.push_back(std::move(column));
@@ -2004,6 +2007,34 @@ namespace FluidFieldSim
 			check(channel && beside == channel && stub == channel, "the strip beside and the stub join the channel");
 			check(lone && lone != channel && lone->sections == 1 && stats.sliverLinks == 1 && relative(lone->q, Lacey(2.0f)) < 0.05, "a lone sliver is one link with one section");
 			check(stats.links == 2, "two links in all (the channel, the lone sliver)");
+		}
+
+		// 11. A wide pool (26 texels, 24 m) under a narrow river (13 texels) whose falls' brink is not loaded: the lone landing
+		// (358 u wide) pours the width rule at its own width, not the pool reach's estimate
+		{
+			Synthesize(N, origin, [](int32_t lx, int32_t ly, float& level, float& bed, float& flow, uint64_t& key) {
+				if (lx <= 60 && ly >= 57 && ly <= 69) {
+					level = 500.0f;
+					bed = 400.0f - 0.2f * static_cast<float>(lx);
+					flow = 1.0f;
+					key = 10;
+				} else if (lx >= 70 && ly >= 50 && ly <= 75) {
+					level = 0.0f;
+					bed = -100.0f - 0.2f * static_cast<float>(lx);
+					flow = 1.0f;
+					key = 11;
+				} }, map, keys);
+			const FallEnds falls[1] = { { .landing = { 70 * SPACING, 63 * SPACING }, .landingLevel = 0.0f, .halfWidth = 179.0f, .hasLanding = true } };
+			ReachDischarge reaches;
+			reaches.Update(map, keys, {}, N, origin, falls, 1, 0.0f);
+			const LinkInfo* pool = LinkAt(reaches, N, origin, 100, 63);
+			const auto fallQ = reaches.GetFallDischarges();
+			const double expected = Lacey(358.0f / SPACING);
+			std::snprintf(line, sizeof(line), "11 lone landing: pool Qhat %.4f -> %.4f, landing %.4f (width rule at 358 u %.4f)\n", pool ? pool->qHat : 0.0f, pool ? pool->q : 0.0f,
+				fallQ.empty() ? 0.0f : fallQ[0], expected);
+			a_report += line;
+			check(pool && fallQ.size() == 1 && relative(fallQ[0], expected) < 0.01 && pool->qHat > 10.0 * expected, "a lone landing pours the width rule at its width, not its wide pool's estimate");
+			check(reaches.GetStats().fallbacks == 0, "and leaves the pool's link alone (no direction fallback)");
 		}
 		return pass;
 	}
