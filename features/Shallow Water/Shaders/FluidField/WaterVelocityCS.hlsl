@@ -15,6 +15,17 @@ static const float FALL_SLOPE = 2.0;
 /** @brief The water is a film on the bed from where the bed's step across a face passes this share of its depth (fully one share further). */
 static const float FILM_STEP = 0.5;
 
+// A film is water too thin to carry its own surface: only the step's high-side water under FILM_DEPTH takes the slope's
+// share (fully under half of it); deeper water, such as a pool's edge over a lip, keeps its surface's full pull (0: any
+// water shallower than twice the step)
+#ifndef SWE_FILM_DEPTH
+#	define SWE_FILM_DEPTH 1
+#endif
+#if SWE_FILM_DEPTH
+// World units; film faces' high-side water in game: median 2-4 u, the count per unit falls tenfold by 6-8 u
+static const float FILM_DEPTH = 16.0;
+#endif
+
 float2 LoadCellMap(int2 logical)
 {
 	return CellMap[LogicalToStorage(clamp(logical, 0, int(GridRes) - 1))];
@@ -81,7 +92,11 @@ float FaceVelocity(float velocity, float across, float depthA, float2 mapA, floa
 	// rise over run gives g tan a: twice too much at 45 degrees, which flung thin water off a rock's flank. Deep water
 	// keeps the full pull (its surface drives it, not the bed under it)
 	const float slope = (bedB - bedA) / CellSize;
-	const float film = saturate(abs(bedB - bedA) / max(etaA > etaB ? depthA : depthB, 1e-3) - FILM_STEP);
+	const float filmDepth = etaA > etaB ? depthA : depthB;
+	float film = saturate(abs(bedB - bedA) / max(filmDepth, 1e-3) - FILM_STEP);
+#if SWE_FILM_DEPTH
+	film *= saturate(2.0 - 2.0 * filmDepth / FILM_DEPTH);
+#endif
 	velocity -= Gravity * DeltaTime * rise / CellSize * lerp(1.0, 1.0 / (1.0 + slope * slope), film);
 	return clamp(Friction(velocity, across, depthA, depthB), -MaxSpeed, MaxSpeed);
 }
