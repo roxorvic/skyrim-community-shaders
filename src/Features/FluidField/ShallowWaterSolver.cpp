@@ -20,7 +20,7 @@ namespace FluidFieldSim
 		constexpr std::uint32_t GROUP_SIZE = 8;  // FLUIDFIELD_GROUP_SIZE in Common.hlsli
 		constexpr std::uint32_t MAX_SRVS = 4;    // t0..t3; the map sits at t4, fine detail at t5, the flowmap at t6
 		constexpr std::uint32_t MAP_SLOT = 4;
-		constexpr std::uint32_t BOUND_SRVS = 24;         // Slots t0..t23, up to the brinks' rims
+		constexpr std::uint32_t BOUND_SRVS = 25;         // Slots t0..t24, up to the film links
 		constexpr std::uint32_t NOISE_SLOT = 9;          // The slow-water noise's two tiles (t9, t10), read by the output pass
 		constexpr std::uint32_t FALL_CURRENT_SLOT = 11;  // The falls' landings and brinks, read by the forces and output passes
 		constexpr std::uint32_t FOAM_SLOT = 7;           // The foam pass reads last step's foam here
@@ -38,6 +38,8 @@ namespace FluidFieldSim
 		constexpr std::uint32_t FALL_TAKEN_SLOT = 22;   // FALL_BANK: what Forces' landings pour from this level's bank
 		constexpr std::uint32_t FALL_BANK_UAV = 4;      // FALL_BANK: the other level's bank, which Forces' brinks add to
 		constexpr std::uint32_t BRINK_RIM_SLOT = 23;    // BRINK_RIM: the bake's rim brinks, read by Forces
+		constexpr std::uint32_t FILM_LINK_SLOT = 24;    // FILM_SOAK: last sub-step's link distances, read by Forces
+		constexpr std::uint32_t FILM_LINK_UAV = 5;      // FILM_SOAK: this sub-step's, written by Forces
 		constexpr std::uint32_t RESTRICT_BED_SLOT = 4;  // WaterRestrictCS: the two levels' cell maps (beds), t4 and t5
 		constexpr std::uint32_t FALL_SUM_STRIDE = ShallowWaterSolver::FALL_EXACT ? sizeof(std::uint32_t) : 2 * sizeof(float);
 		constexpr std::uint32_t FALL_SUM_COUNT = (ShallowWaterSolver::FALL_EXACT ? 4 : 1) * ShallowWaterSolver::MAX_FALL_CURRENTS;
@@ -187,6 +189,10 @@ namespace FluidFieldSim
 		bedBake = CreateLayer(device, a_resolution, DXGI_FORMAT_R32G32B32A32_FLOAT, name, "WaterBedBake");
 		if constexpr (BRINK_RIM)
 			brinkRim = CreateLayer(device, a_resolution, DXGI_FORMAT_R16_UINT, name, "WaterBrinkRim");
+		if constexpr (FILM_SOAK) {
+			filmLink[0] = CreateLayer(device, a_resolution, DXGI_FORMAT_R8_UINT, name, "WaterFilmLink0");
+			filmLink[1] = CreateLayer(device, a_resolution, DXGI_FORMAT_R8_UINT, name, "WaterFilmLink1");
+		}
 
 		D3D11_BUFFER_DESC cbDesc{
 			.ByteWidth = sizeof(GridConstants),
@@ -422,6 +428,7 @@ namespace FluidFieldSim
 		planeMap = {};
 		bedBake = {};
 		brinkRim = {};
+		filmLink = {};
 		reachBuffer = nullptr;
 		reachSRV = nullptr;
 		stationBuffer = nullptr;
@@ -766,7 +773,17 @@ namespace FluidFieldSim
 			context->CSSetShaderResources(FALL_TAKEN_SLOT, 1, &taken);
 			context->CSSetUnorderedAccessViews(FALL_BANK_UAV, 1, &fallBankOut, nullptr);
 		}
+		if constexpr (FILM_SOAK) {
+			ID3D11ShaderResourceView* link = filmLink[currentCellMap].srv.get();
+			context->CSSetShaderResources(FILM_LINK_SLOT, 1, &link);
+			ID3D11UnorderedAccessView* linkOut = filmLink[currentCellMap ^ 1].uav.get();
+			context->CSSetUnorderedAccessViews(FILM_LINK_UAV, 1, &linkOut, nullptr);
+		}
 		Dispatch(context, forcesCS.get(), srvs, uavs);
+		if constexpr (FILM_SOAK) {
+			ID3D11UnorderedAccessView* noLink = nullptr;
+			context->CSSetUnorderedAccessViews(FILM_LINK_UAV, 1, &noLink, nullptr);
+		}
 		if constexpr (FALL_EXACT) {
 			ID3D11UnorderedAccessView* noCounter[2] = {};
 			context->CSSetUnorderedAccessViews(FALL_COUNTER_UAV, FALL_BANK ? 2 : 1, noCounter, nullptr);

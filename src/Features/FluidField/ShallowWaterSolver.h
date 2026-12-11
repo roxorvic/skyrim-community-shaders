@@ -127,6 +127,8 @@ namespace FluidFieldSim
 		/// Mirrors SWE_BRINK_RIM (Switches.hlsli), passed to the shaders like FALL_EXACT: the bed bake cuts each brink's crest and a brink drains only its rim
 		static constexpr bool BRINK_RIM = true;
 		static_assert(FALL_EXACT || !BRINK_RIM);
+		/// Mirrors SWE_FILM_SOAK (WaterForcesCS), passed to the shaders like FALL_EXACT: Forces keeps a link distance per cell, and water on a bank cut off from vanilla's or settled soaks away
+		static constexpr bool FILM_SOAK = true;
 		static constexpr std::uint32_t FALL_COVER_ALL = 0;  ///< WaterFallLink::cover (WaterFalls.hlsli FallCovers)
 		static constexpr std::uint32_t FALL_COVER_INSIDE = 1;
 		static constexpr std::uint32_t FALL_COVER_OUTSIDE = 2;
@@ -366,9 +368,10 @@ namespace FluidFieldSim
 		Layer noise[2];  ///< The slow-water noise's big and small tile, made once (CreateNoise)
 		Layer map;
 		Layer obstacles;
-		Layer planeMap;  ///< Station per map texel (FluidField/Reach.hlsli PlaneMap)
-		Layer bedBake;   ///< WaterBedBakeCS: per cell bed, map bed, vanilla surface, body level
-		Layer brinkRim;  ///< BRINK_RIM, WaterBedBakeCS: per cell its rim brink's slot + 1
+		Layer planeMap;                 ///< Station per map texel (FluidField/Reach.hlsli PlaneMap)
+		Layer bedBake;                  ///< WaterBedBakeCS: per cell bed, map bed, vanilla surface, body level
+		Layer brinkRim;                 ///< BRINK_RIM, WaterBedBakeCS: per cell its rim brink's slot + 1
+		std::array<Layer, 2> filmLink;  ///< FILM_SOAK: per cell its link distance, ping-pong with cellMap
 		bool bedBakeDirty = true;
 		std::vector<WaterFallCurrent> bakedBrinks;  ///< BRINK_RIM: the brinks the bake cut (landings zeroed)
 		std::int32_t bedBakeGridMin[2]{};

@@ -388,7 +388,7 @@ namespace
 		// The switches the solver mirrors come from it, so the two cannot disagree (Switches.hlsli fails the compile instead)
 		using Solver = FluidFieldSim::ShallowWaterSolver;
 		const std::vector<std::pair<const char*, const char*>> defines{ { "SWE_FALL_EXACT", Solver::FALL_EXACT ? "1" : "0" }, { "SWE_FALL_BANK", Solver::FALL_BANK ? "1" : "0" },
-			{ "SWE_BRINK_RIM", Solver::BRINK_RIM ? "1" : "0" } };
+			{ "SWE_BRINK_RIM", Solver::BRINK_RIM ? "1" : "0" }, { "SWE_FILM_SOAK", Solver::FILM_SOAK ? "1" : "0" } };
 		if (!globals::state->IsDeveloperMode())
 			return reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(path.c_str(), defines, "cs_5_0"));
 		winrt::com_ptr<ID3DBlob> blob;

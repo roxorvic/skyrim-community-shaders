@@ -133,6 +133,49 @@ static const float BED_CHANGE_THRESHOLD = 2.0;  // World units
 #	undef SWE_BED_KEEP
 #	define SWE_BED_KEEP 0
 #endif
+// Water on ground over its body level stands there only while vanilla's water feeds it. A cell's link distance is 0 on
+// vanilla-wet cells, else its wet same-body neighbours' least (last sub-step's) + 1, so a cut-off film's climbs a cell per
+// sub-step (a "linked" flag would vouch for itself). Past LINK_REACH, or fed under SOAK_RATE through its faces (settled), its
+// water soaks away at SOAK_RATE. Needs SWE_FLOWABLE. ShallowWaterSolver::FILM_SOAK mirrors it, passed as a define
+#if defined(SWE_FILM_SOAK) && SWE_FILM_SOAK && !SWE_FLOWABLE
+#	error SWE_FILM_SOAK needs SWE_FLOWABLE: set ShallowWaterSolver::FILM_SOAK to false with it
+#endif
+#ifndef SWE_FILM_SOAK
+#	define SWE_FILM_SOAK 1
+#endif
+#if !SWE_FLOWABLE
+#	undef SWE_FILM_SOAK
+#	define SWE_FILM_SOAK 0
+#endif
+#if SWE_FILM_SOAK
+Texture2D<uint> FilmLinkIn : register(t24);    // Last sub-step's link distances
+RWTexture2D<uint> FilmLinkOut : register(u5);  // R8_UINT
+static const float SOAK_RATE = 0.5;            // World units a second (Victor 12-11)
+static const float LINK_REACH = 512.0;         // World units
+static const uint LINK_CAP = 255;
+
+/** @brief Writes the cell's link distance; true where its water soaks (see SWE_FILM_SOAK). */
+bool FilmSoaks(uint2 a_id, int2 a_logical, float a_level, float a_bed, bool a_vanillaWet)
+{
+	uint best = LINK_CAP;
+	const int2 steps[4] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1) };
+	[unroll] for (int k = 0; k < 4; k++)
+	{
+		const int2 c = a_logical + steps[k];
+		if (LoadDepth(DepthIn, c) > WetThreshold && abs(BakedLevel(c) - a_level) <= FALL_LEVEL_MATCH)
+			best = min(best, FilmLinkIn[LogicalToStorage(clamp(c, 0, int(GridRes) - 1))]);
+	}
+	const uint link = a_vanillaWet ? 0 : min(best + 1, LINK_CAP);
+	FilmLinkOut[a_id] = link;
+	const float2 own = VelocityIn[a_id];
+	const float east = VelocityIn[LogicalToStorage(clamp(a_logical + int2(1, 0), 0, int(GridRes) - 1))].x;
+	const float north = VelocityIn[LogicalToStorage(clamp(a_logical + int2(0, 1), 0, int(GridRes) - 1))].y;
+	const float inflow = (max(own.x, 0.0) * LoadDepth(DepthIn, a_logical - int2(1, 0)) + max(-east, 0.0) * LoadDepth(DepthIn, a_logical + int2(1, 0)) +
+							 max(own.y, 0.0) * LoadDepth(DepthIn, a_logical - int2(0, 1)) + max(-north, 0.0) * LoadDepth(DepthIn, a_logical + int2(0, 1))) /
+	                     CellSize;
+	return !a_vanillaWet && a_bed > a_level && (link > uint(ceil(LINK_REACH / CellSize)) || inflow <= SOAK_RATE);
+}
+#endif
 // Overshoot reduction: a front this many cells high over one neighbour, eased this much per step (C&M: 2, 0.1 to 0.5)
 static const float OVERSHOOT_EDGE = 2.0;
 static const float OVERSHOOT_EASE = 0.25;
@@ -344,6 +387,9 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 	// its faces close. Mass enters and leaves through the sponge inside it
 	if (any(worldPos < DataMin) || any(worldPos > DataMax)) {
 		CellMapOut[id] = float2(1.0e6, 0.0);
+#	if SWE_FILM_SOAK
+		FilmLinkOut[id] = LINK_CAP;
+#	endif
 		DepthOut[id] = 0.0;
 		VelocityOut[id] = 0.0;
 		return;
@@ -364,6 +410,9 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 	CellMapOut[id] = float2(bed, vanillaDepth);
 #if SWE_WALL_FLUX
 	if (IsWall(bed)) {
+#	if SWE_FILM_SOAK
+		FilmLinkOut[id] = LINK_CAP;
+#	endif
 		DepthOut[id] = 0.0;
 		VelocityOut[id] = 0.0;
 		return;
@@ -497,6 +546,11 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 			velocity = lerp(velocity, fallCarry / fallCarryWeight, saturate(FALL_CARRY_RATE * min(fallCarryWeight, 1.0) * DeltaTime));
 #	endif
 	}
+#endif
+
+#if SWE_FILM_SOAK
+	if (FilmSoaks(id, logical, baked.w, bed, vanillaWet))
+		depth = max(depth - SOAK_RATE * DeltaTime, 0.0);
 #endif
 
 #if !SPONGE_ONLY
