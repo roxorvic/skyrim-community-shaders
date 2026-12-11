@@ -191,6 +191,12 @@ bool HasLevel(float a_coverage) { return a_coverage > 0.5 * (PAST_CREST + NO_LEV
 #	define SWE_REFRACT_DEPTH_WEIGHTS 1
 #endif
 
+// PBR water's refraction marches along the refracted ray and lands only where the ray point is visible (no cutouts round
+// rocks); D3's texels are tested against that point's depth. 0: guess-and-halve, landing anywhere behind the surface
+#ifndef SWE_REFRACT_MARCH
+#	define SWE_REFRACT_MARCH 1
+#endif
+
 // Falls churn, look only: WaterOutputCS adds boils, lumps and rings to the near level's surface and foam on each landing's
 // footprint (never its depth or velocity); PBRWaterSimShading keeps detail normals and roughens where the foam covers. 0: off
 #ifndef SWE_CHURN

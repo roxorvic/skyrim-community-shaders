@@ -1626,7 +1626,7 @@ float2 PBRWaterEdgeKnee(float2 d, float2 uv0)
 
 #				if defined(FLUID_FIELD) && SWE_REFRACT_DEPTH_WEIGHTS
 /// The refraction colour at `uvRaw` (what RefractionTex.Sample would filter), from only the texels of the bilinear footprint
-/// whose own depth lies behind the water (`waterDepth`): a texel of a foreground object at the footprint's edge would
+/// whose own depth lies behind `waterDepth` (where the refraction landed): a texel of a foreground object at the footprint's edge would
 /// outline it on the water. The one nearest texel when none passes.
 float3 PBRWaterRefractionBehind(float2 uvRaw, float waterDepth)
 {
@@ -1654,6 +1654,17 @@ float3 PBRWaterRefractionBehind(float2 uvRaw, float waterDepth)
 	return RefractionTex.Load(int3(clamp(floor(p + 0.5), 0.0, maxTexel), 0)).xyz;
 }
 #				endif
+#				if defined(FLUID_FIELD) && SWE_REFRACT_MARCH
+/// The scene's view depth where the refracted ray's point `surfacePoint + ray * t` shows (`uv`, shifted as Refraction
+/// Strength and the edge knee ask); the point's own is `pointDepth`: visible where the scene lies at or behind it.
+float PBRWaterRaySceneDepth(float3 surfacePoint, float3 ray, float t, float2 straightUv, out float2 uv, out float pointDepth)
+{
+	float3 p = surfacePoint + ray * t;
+	uv = straightUv + PBRWaterEdgeKnee(PBRWater::Light1.z * (PBRWaterScreenUv(p) - straightUv), straightUv);
+	pointDepth = mul(FrameBuffer::CameraView, float4(p, 1.0)).z;
+	return GetScreenDepthWater(FrameBuffer::DynamicResolutionParams1.xy * (saturate(uv) / VPOSOffset.xy));
+}
+#				endif
 #			endif
 
 DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDirection, inout float4 distanceMul, float refractionsDepthFactor, float fresnel, float3 viewPosition, float depth)
@@ -1665,6 +1676,7 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 	output.refractedViewDirection = refract(viewDirection, normal, 1.0 / PBRWater::WaterIOR);
 	output.refractedPath = -1.0;
 	output.bedDepth = -1.0;
+	float rayDepth = viewPosition.z;  // the view depth the refraction landed at
 #				if defined(DEPTH) && !defined(VERTEX_ALPHA_DEPTH)
 	// Screen-space refraction along Snell's ray: it meets the bed at the depth the straight view finds there, then once
 	// more at the depth found where that lands. The shift grows with the water's depth, as the real one does: none at
@@ -1677,6 +1689,36 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 	// The farthest the image shifts (units): past it the bed is lost in the water's colour anyway.
 	static const float MaxShift = 30.0 * PBRWater::UnitsPerMetre;
 	float bed = max(surfacePoint.z - surfacePoint.z * depth / max(viewPosition.z, 1e-3), 0.0);
+#					if defined(FLUID_FIELD) && SWE_REFRACT_MARCH
+	// Eight steps, closer near the surface (rock tops), over twice the straight bed's path: the landing is the last visible
+	// one, refined once toward the first hidden one. None visible: the straight view and bed.
+	float2 refractionUvRaw = straightUv;
+	float reach = min(2.0 * bed / down, MaxShift);
+	float tVisible = 0.0, tHidden = 0.0;
+	float2 uv;
+	float pointDepth;
+	[loop] for (uint pbrStep = 1; pbrStep <= 8; pbrStep++)
+	{
+		float t = reach * (pbrStep * pbrStep) / 64.0;
+		if (PBRWaterRaySceneDepth(surfacePoint, ray, t, straightUv, uv, pointDepth) < pointDepth) {
+			tHidden = t;
+			break;
+		}
+		tVisible = t;
+		refractionUvRaw = uv;
+		rayDepth = pointDepth;
+	}
+	if (tHidden > 0.0 && PBRWaterRaySceneDepth(surfacePoint, ray, 0.5 * (tVisible + tHidden), straightUv, uv, pointDepth) >= pointDepth) {
+		tVisible = 0.5 * (tVisible + tHidden);
+		refractionUvRaw = uv;
+		rayDepth = pointDepth;
+	}
+	if (tVisible > 0.0) {
+		float2 landedPixel = FrameBuffer::DynamicResolutionParams1.xy * (saturate(refractionUvRaw) / VPOSOffset.xy);
+		float4 landed = mul(FrameBuffer::CameraViewProjInverse, float4((refractionUvRaw * 2 - 1) * float2(1, -1), DepthTex.Load(float3(landedPixel, 0)).x, 1));
+		bed = max(surfacePoint.z - landed.z / landed.w, 0.0);
+	}
+#					else
 	// Toward the screen's edge the shift eases in (PBRWaterEdgeKnee), so it always lands on screen. Each step's shift
 	// halves (at most twice) until it lands behind the water (not on a leg or a hull in front of it); one that never does
 	// keeps the last landing, the straight view for the first.
@@ -1701,6 +1743,7 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 		float4 landed = mul(FrameBuffer::CameraViewProjInverse, float4((refractionUvRaw * 2 - 1) * float2(1, -1), landedRaw, 1));
 		bed = max(surfacePoint.z - landed.z / landed.w, 0.0);
 	}
+#					endif
 	output.refractedPath = bed / down;
 	output.bedDepth = bed;
 #				else
@@ -1708,7 +1751,7 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 	float2 refractionUvRaw = float2(refractionNormal.x, refractionNormal.w - refractionNormal.y) / refractionNormal.ww;
 #				endif
 #				if defined(FLUID_FIELD) && SWE_REFRACT_DEPTH_WEIGHTS
-	output.refractionColor = PreExposure::Decode(PBRWaterRefractionBehind(refractionUvRaw, viewPosition.z));
+	output.refractionColor = PreExposure::Decode(PBRWaterRefractionBehind(refractionUvRaw, rayDepth));
 #				else
 	output.refractionColor = PreExposure::Decode(RefractionTex.Sample(RefractionSampler, FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(refractionUvRaw)).xyz);
 #				endif
