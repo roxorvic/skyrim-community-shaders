@@ -38,8 +38,8 @@ namespace FluidFieldSim
 		 */
 		struct FallLink
 		{
-			int32_t feeds = FallChains::SPRING;  ///< A landing: its brink's entry, or SPRING. A brink: the first landing entry it feeds, or OUTFLOW (always without landing entries, a_strength 0)
-			float share = 1.0f;                  ///< A landing: its part of its brink's drained water (by width, 1 over the brink's landings); 1 otherwise
+			int32_t feeds = FallChains::SPRING;  ///< Its group's counter (FallChains::Link): a brink entry. A landing without one: SPRING; a brink: OUTFLOW (always without landing entries)
+			float share = 1.0f;                  ///< A landing: its part of its group's counter (by width, 1 over the group's landings); 1 otherwise
 		};
 		static_assert(sizeof(FallLink) == 8);
 
@@ -56,7 +56,10 @@ namespace FluidFieldSim
 		void AppendEmitters(std::vector<WaterEmitter>& a_emitters, const int32_t a_gridMin[2], float a_cellSize, uint32_t a_gridRes, float a_strength,
 			uint32_t a_maxEmitters, bool a_foam) const;
 
-		/** @brief The landings and brinks as the solver's sources and sinks of water (WaterParams::fallCurrents). */
+		/**
+		 * @brief The landings and brinks as the solver's sources and sinks of water (WaterParams::fallCurrents), each at its
+		 * slot: MAX_CURRENTS landing entries, then the brinks; an empty slot is an entry of zero width.
+		 */
 		void AppendCurrents(std::vector<WaterFallCurrent>& a_currents, float a_strength) const;
 		/** @brief One FallLink per AppendCurrents entry, same a_strength. */
 		void AppendLinks(std::vector<FallLink>& a_links, float a_strength) const;
@@ -91,18 +94,26 @@ namespace FluidFieldSim
 		static constexpr uint32_t SCAN_INTERVAL = 60;
 		/** @brief Most falls kept, nearest first. */
 		static constexpr std::size_t MAX_FALLS = 6;
-		/** @brief Most landings, and most brinks, given currents, nearest first. */
+		/** @brief Most landings, and most brinks, given currents (slots), nearest first. */
 		static constexpr std::size_t MAX_CURRENTS = 16;
+		/** @brief The landings go into the currents (A2: with exact falls always, else only with a strength). */
+		static bool HasLandingEntries(float a_strength) { return ShallowWaterSolver::FALL_EXACT || a_strength > 0.0f; }
 
 		static bool ReadBody(RE::TESObjectREFR& a_ref, Body& a_body);
+		/** @brief AppendCurrents' brink entries: up to the last brink slot in use. */
+		std::size_t BrinkEntries() const;
+		/** @brief AppendCurrents' landing entries: every landing slot ahead of brink entries, else up to the last in use. */
+		std::size_t LandingEntries(float a_strength) const;
 
 		std::unordered_map<uint32_t, Body> bodies;  ///< Keyed by form ID
 		std::vector<Fall> falls;
-		std::vector<Fall> landings;  ///< Every landing kept for the currents (falls holds the nearest few)
+		std::vector<Fall> landings;  ///< Per slot, the landing kept for the currents (width 0: none; falls holds the nearest few)
 		std::vector<Fall> brinks;
-		std::vector<int> landingBrink;  ///< Per landing, the brink it falls from (index into brinks), or FallChains::SPRING
-		std::vector<int> brinkLanding;  ///< Per brink, the first landing it feeds, or FallChains::OUTFLOW
-		std::size_t phantomCount = 0;   ///< Landings dropped on dry ground at the last scan, for the change log
+		std::vector<std::vector<uint32_t>> slotBodies[2];  ///< Landing and brink slots: the form IDs of the bodies their end had (FallChains::AssignSlots)
+		std::vector<int> landingBrink;                     ///< Per landing slot, its group's counter brink slot, or FallChains::SPRING
+		std::vector<int> brinkCounter;                     ///< Per brink slot, its group's counter brink slot, or FallChains::OUTFLOW
+		std::size_t phantomCount = 0;                      ///< Landings dropped on dry ground at the last scan, for the change log
+		std::size_t droppedCount = 0;                      ///< Ends past MAX_CURRENTS at the last scan, for the change log
 		uint32_t updatesUntilScan = 0;
 	};
 }

@@ -77,8 +77,11 @@ namespace FluidFieldSim
 		landings.clear();
 		brinks.clear();
 		landingBrink.clear();
-		brinkLanding.clear();
+		brinkCounter.clear();
+		for (auto& slots : slotBodies)
+			slots.clear();
 		phantomCount = 0;
+		droppedCount = 0;
 		updatesUntilScan = 0;
 	}
 
@@ -199,7 +202,8 @@ namespace FluidFieldSim
 		};
 		std::vector<Found> found[2];  // Landings, brinks
 		std::vector<FallChains::Body> chain;
-		std::vector<Fall> phantoms;  // Landings on dry ground: their plane runs on under the land
+		std::vector<uint32_t> chainForms;  // Each chain body's form ID
+		std::vector<Fall> phantoms;        // Landings on dry ground: their plane runs on under the land
 		const auto groundAt = [&](float a_x, float a_y) {
 			float ground = std::numeric_limits<float>::quiet_NaN();
 			if (!a_landscape || !a_landscape->SampleHeight(a_x, a_y, ground))
@@ -238,6 +242,7 @@ namespace FluidFieldSim
 				}
 				const Body& body = it->second;
 				chain.push_back({ .foot = { body.plunge[0], body.plunge[1], body.lowest }, .footWidth = body.width, .top = { body.top[0], body.top[1], body.highest }, .topWidth = body.topWidth });
+				chainForms.push_back(a_ref->GetFormID());
 				const bool landsInside = std::abs(body.plunge[0] - a_centreX) <= a_halfSize && std::abs(body.plunge[1] - a_centreY) <= a_halfSize;
 
 				// A landing: the water's surface below its top and not far below its bottom; where the body crosses that
@@ -353,9 +358,30 @@ namespace FluidFieldSim
 				}
 			}
 		};
-		const std::size_t before[2] = { landings.size(), brinks.size() };
-		merge(found[0], landings, MAX_CURRENTS);
-		merge(found[1], brinks, MAX_CURRENTS);
+		const auto used = [](const std::vector<Fall>& a_ends) { return std::count_if(a_ends.begin(), a_ends.end(), [](const Fall& f) { return f.width > 0.0f; }); };
+		const std::ptrdiff_t before[2] = { used(landings), used(brinks) };
+		std::vector<Fall> merged[2];
+		merge(found[0], merged[0], MAX_CURRENTS);
+		merge(found[1], merged[1], MAX_CURRENTS);
+		// Each end keeps its slot while it exists, so the counters and drives indexed by slot stay its own
+		std::size_t dropped = 0;
+		for (int kind = 0; kind < 2; kind++) {
+			std::vector<std::vector<uint32_t>> members(merged[kind].size());
+			for (const auto& f : found[kind]) {
+				if (f.merged >= 0)
+					members[f.merged].push_back(chainForms[f.body]);
+				else
+					dropped++;
+			}
+			slotBodies[kind].resize(MAX_CURRENTS);
+			const auto slotOf = FallChains::AssignSlots(members, slotBodies[kind]);
+			auto& ends = kind == 0 ? landings : brinks;
+			ends.assign(MAX_CURRENTS, Fall{});
+			for (std::size_t m = 0; m < merged[kind].size(); m++)
+				ends[slotOf[m]] = merged[kind][m];
+			for (auto& f : found[kind])
+				f.merged = f.merged >= 0 ? slotOf[f.merged] : -1;
+		}
 		for (const auto& f : found[0]) {
 			chain[f.body].landing = f.merged;
 			chain[f.body].landingLevel = f.fall.plunge[2];
@@ -366,18 +392,22 @@ namespace FluidFieldSim
 			chain[f.body].brinkLevel = f.fall.plunge[2];
 			chain[f.body].brinkKey = f.key;
 		}
-		FallChains::Link(chain, landings.size(), brinks.size(), landingBrink, brinkLanding);
+		FallChains::Link(chain, MAX_CURRENTS, MAX_CURRENTS, landingBrink, brinkCounter);
 
-		if (landings.size() != before[0] || brinks.size() != before[1] || phantoms.size() != phantomCount) {
-			logger::info("[Fluid Field] Falls currents: {} landings, {} brinks", landings.size(), brinks.size());
+		if (used(landings) != before[0] || used(brinks) != before[1] || phantoms.size() != phantomCount || dropped != droppedCount) {
+			logger::info("[Fluid Field] Falls currents: {} landings, {} brinks", used(landings), used(brinks));
+			if (dropped > 0)
+				logger::warn("[Fluid Field]   {} falls bodies dropped: their ends lie past the nearest {} landings or brinks", dropped, MAX_CURRENTS);
 			for (int kind = 0; kind < 2; kind++) {
 				const auto& ends = kind == 0 ? landings : brinks;
 				for (std::size_t i = 0; i < ends.size(); i++) {
 					const auto& f = ends[i];
-					const int link = kind == 0 ? landingBrink[i] : brinkLanding[i];
+					if (!(f.width > 0.0f))
+						continue;
+					const int link = kind == 0 ? landingBrink[i] : brinkCounter[i];
 					logger::info("[Fluid Field]   {} {} at ({:.0f}, {:.0f}), water {:.0f}, {:.0f} wide, {:.0f} {}, toward ({:.2f}, {:.2f}), {}{}", kind == 0 ? "landing" : "brink", i, f.plunge[0], f.plunge[1], f.plunge[2],
 						f.width, f.height, kind == 0 ? "tall" : "over its water", f.direction[0], f.direction[1],
-						link >= 0 ? (kind == 0 ? "from brink " : "feeds landing ") : (kind == 0 ? "spring (brink not loaded)" : "outflow (landing not loaded)"), link >= 0 ? std::to_string(link) : "");
+						link >= 0 ? (kind == 0 ? "pours the counter of brink " : "drains into the counter of brink ") : (kind == 0 ? "spring (brink not loaded)" : "outflow (landing not loaded)"), link >= 0 ? std::to_string(link) : "");
 				}
 			}
 			if (globals::state->IsDeveloperMode()) {
@@ -386,7 +416,8 @@ namespace FluidFieldSim
 			}
 		}
 		phantomCount = phantoms.size();
-		falls.assign(landings.begin(), landings.begin() + std::min(landings.size(), MAX_FALLS));
+		droppedCount = dropped;
+		falls.assign(merged[0].begin(), merged[0].begin() + std::min(merged[0].size(), MAX_FALLS));
 
 		// Forget bodies that unloaded
 		for (auto it = bodies.begin(); it != bodies.end();) {
@@ -399,53 +430,80 @@ namespace FluidFieldSim
 		}
 	}
 
+	std::size_t WaterfallSources::BrinkEntries() const
+	{
+		std::size_t count = brinks.size();
+		while (count > 0 && !(brinks[count - 1].width > 0.0f))
+			count--;
+		return count;
+	}
+
+	std::size_t WaterfallSources::LandingEntries(float a_strength) const
+	{
+		if (!HasLandingEntries(a_strength))
+			return 0;
+		if (BrinkEntries() > 0)
+			return landings.size();
+		std::size_t count = landings.size();
+		while (count > 0 && !(landings[count - 1].width > 0.0f))
+			count--;
+		return count;
+	}
+
 	void WaterfallSources::AppendCurrents(std::vector<WaterFallCurrent>& a_currents, float a_strength) const
 	{
-		// The brinks whatever the strength: they are also where the water's plane ends at a crest (WaterOutputCS)
-		for (int kind = a_strength > 0.0f ? 0 : 1; kind < 2; kind++) {
-			for (const auto& f : kind == 0 ? landings : brinks)
+		// The brinks whatever the strength: they are also where the water's plane ends at a crest (WaterOutputCS). An empty
+		// slot is a zero-width brink with no direction, which no pass acts on
+		for (int kind = 0; kind < 2; kind++) {
+			const auto& ends = kind == 0 ? landings : brinks;
+			for (std::size_t i = 0; i < (kind == 0 ? LandingEntries(a_strength) : BrinkEntries()); i++) {
+				const auto& f = ends[i];
+				if (!(f.width > 0.0f)) {
+					a_currents.push_back({ .kind = -1.0f });
+					continue;
+				}
 				a_currents.push_back({ .position = { f.plunge[0], f.plunge[1] },
 					.direction = { f.direction[0], f.direction[1] },
 					.halfWidth = 0.5f * f.width,
 					.strength = a_strength * (kind == 0 ? LandingSize(f.width, f.height) : 1.0f),
 					.level = f.plunge[2],
 					.kind = kind == 0 ? 1.0f : -1.0f });
+			}
 		}
 	}
 
 	void WaterfallSources::AppendLinks(std::vector<FallLink>& a_links, float a_strength) const
 	{
-		const int firstBrink = a_strength > 0.0f ? static_cast<int>(landings.size()) : 0;
-		if (a_strength > 0.0f) {
-			for (std::size_t l = 0; l < landings.size(); l++) {
-				const int b = landingBrink[l];
-				float fed = 0.0f;
-				for (std::size_t o = 0; o < landings.size(); o++)
-					fed += landingBrink[o] == b ? landings[o].width : 0.0f;
-				a_links.push_back(b >= 0 ? FallLink{ .feeds = firstBrink + b, .share = landings[l].width / fed } : FallLink{});
-			}
+		const std::size_t landingEntries = LandingEntries(a_strength);
+		const int firstBrink = static_cast<int>(landingEntries);
+		for (std::size_t l = 0; l < landingEntries; l++) {
+			const int b = landingBrink[l];
+			float fed = 0.0f;
+			for (std::size_t o = 0; o < landingEntries; o++)
+				fed += landingBrink[o] == b ? landings[o].width : 0.0f;
+			a_links.push_back(b >= 0 ? FallLink{ .feeds = firstBrink + b, .share = landings[l].width / fed } : FallLink{});
 		}
-		for (std::size_t b = 0; b < brinks.size(); b++)
-			a_links.push_back({ .feeds = a_strength > 0.0f && brinkLanding[b] >= 0 ? brinkLanding[b] : FallChains::OUTFLOW });
+		for (std::size_t b = 0; b < BrinkEntries(); b++)
+			a_links.push_back({ .feeds = landingEntries > 0 && brinkCounter[b] >= 0 ? firstBrink + brinkCounter[b] : FallChains::OUTFLOW });
 	}
 
 	void WaterfallSources::AppendFallEnds(std::vector<ReachDischarge::FallEnds>& a_ends) const
 	{
-		std::vector<bool> paired(brinks.size(), false);
 		for (std::size_t l = 0; l < landings.size(); l++) {
 			const auto& landing = landings[l];
+			if (!(landing.width > 0.0f))
+				continue;
 			ReachDischarge::FallEnds ends{ .landing = { landing.plunge[0], landing.plunge[1] }, .landingLevel = landing.plunge[2], .halfWidth = 0.5f * landing.width, .hasLanding = true };
-			if (const int b = l < landingBrink.size() ? landingBrink[l] : -1; b >= 0) {
+			if (const int b = landingBrink[l]; b >= 0) {
 				ends.brink[0] = brinks[b].plunge[0];
 				ends.brink[1] = brinks[b].plunge[1];
 				ends.brinkLevel = brinks[b].plunge[2];
 				ends.hasBrink = true;
-				paired[b] = true;
 			}
 			a_ends.push_back(ends);
 		}
 		for (std::size_t b = 0; b < brinks.size(); b++)
-			if (!paired[b])
+			if (brinks[b].width > 0.0f && brinkCounter[b] < 0)
 				a_ends.push_back({ .brink = { brinks[b].plunge[0], brinks[b].plunge[1] }, .brinkLevel = brinks[b].plunge[2], .halfWidth = 0.5f * brinks[b].width, .hasBrink = true });
 	}
 
@@ -456,21 +514,26 @@ namespace FluidFieldSim
 			const float w = a_width * 0.01428f / 4.75f;
 			return w * w;
 		};
+		// a_fallQ follows AppendFallEnds: the landings in use, then the lone brinks
+		std::vector<std::size_t> endOf(landings.size());
+		std::size_t lone = 0;
+		for (std::size_t l = 0; l < landings.size(); l++)
+			endOf[l] = landings[l].width > 0.0f ? lone++ : a_fallQ.size();
 		const auto fallQ = [&](std::size_t a_end) { return a_end < a_fallQ.size() ? a_fallQ[a_end] : 0.0f; };
-		if (a_strength > 0.0f) {
-			for (std::size_t l = 0; l < landings.size(); l++)
-				a_discharges.push_back(fallQ(l) > 0.0f ? fallQ(l) : widthRule(landings[l].width));
-		}
-		std::size_t lone = landings.size();
-		for (std::size_t b = 0; b < brinks.size(); b++) {
+		for (std::size_t l = 0; l < LandingEntries(a_strength); l++)
+			a_discharges.push_back(!(landings[l].width > 0.0f) ? 0.0f : fallQ(endOf[l]) > 0.0f ? fallQ(endOf[l]) :
+																								 widthRule(landings[l].width));
+		for (std::size_t b = 0; b < BrinkEntries(); b++) {
+			if (!(brinks[b].width > 0.0f)) {
+				a_discharges.push_back(0.0f);
+				continue;
+			}
 			float q = 0.0f;
-			bool paired = false;
-			for (std::size_t l = 0; l < landings.size(); l++)
-				if (l < landingBrink.size() && landingBrink[l] == static_cast<int>(b)) {
-					q += fallQ(l);
-					paired = true;
-				}
-			if (!paired)
+			if (brinkCounter[b] >= 0) {
+				for (std::size_t l = 0; l < landings.size(); l++)
+					if (landingBrink[l] == brinkCounter[b])
+						q += fallQ(endOf[l]);
+			} else
 				q = fallQ(lone++);
 			a_discharges.push_back(q > 0.0f ? q : widthRule(brinks[b].width));
 		}

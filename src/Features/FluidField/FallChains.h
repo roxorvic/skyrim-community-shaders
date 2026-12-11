@@ -4,6 +4,7 @@
 
 #include "WaterSurfaces.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <span>
@@ -49,19 +50,29 @@ namespace FluidFieldSim::FallChains
 	/**
 	 * @brief Pairs each landing with the brink at the top of its chain of bodies, at any distance: up from the landing's
 	 * bodies through the ones they continue, never past a body that lands itself (its falls ended in a pool, which has its
-	 * own brink). The brink must drain another water body, higher than the one the landing lands in.
-	 * @param a_landingBrink Per landing, the brink feeding it, or SPRING.
-	 * @param a_brinkLanding Per brink, the first landing it feeds, or OUTFLOW.
+	 * own brink). The brink must drain another water body, higher than the one the landing lands in. Every body counts, so
+	 * a landing merged from bodies under two brinks takes both. Pairs that share a landing or a brink form one group: all
+	 * its brinks drain into one counter, its lowest brink's, which all its landings pour.
+	 * @param a_landingBrink Per landing, its group's counter brink, or SPRING.
+	 * @param a_brinkCounter Per brink, its group's counter brink, or OUTFLOW.
 	 */
-	inline void Link(std::span<const Body> a_bodies, std::size_t a_landings, std::size_t a_brinks, std::vector<int>& a_landingBrink, std::vector<int>& a_brinkLanding)
+	inline void Link(std::span<const Body> a_bodies, std::size_t a_landings, std::size_t a_brinks, std::vector<int>& a_landingBrink, std::vector<int>& a_brinkCounter)
 	{
-		a_landingBrink.assign(a_landings, SPRING);
-		a_brinkLanding.assign(a_brinks, OUTFLOW);
+		std::vector<int> pairedBrink(a_landings, SPRING);
+		std::vector<int> root(a_brinks);
+		std::vector<bool> paired(a_brinks, false);
+		for (std::size_t b = 0; b < a_brinks; b++)
+			root[b] = static_cast<int>(b);
+		const auto find = [&](int a_b) {
+			while (root[a_b] != a_b)
+				a_b = root[a_b] = root[root[a_b]];
+			return a_b;
+		};
 		std::vector<std::size_t> open;
 		std::vector<bool> seen;
 		for (std::size_t start = 0; start < a_bodies.size(); start++) {
 			const Body& from = a_bodies[start];
-			if (from.landing < 0 || a_landingBrink[from.landing] != SPRING)
+			if (from.landing < 0)
 				continue;
 			open.assign(1, start);
 			seen.assign(a_bodies.size(), false);
@@ -70,9 +81,12 @@ namespace FluidFieldSim::FallChains
 			for (std::size_t next = 0; next < open.size(); next++) {
 				const Body& body = a_bodies[open[next]];
 				if (body.brink >= 0 && body.brinkKey != from.landingKey && body.brinkLevel > from.landingLevel + MIN_DROP) {
-					a_landingBrink[from.landing] = body.brink;
-					if (a_brinkLanding[body.brink] == OUTFLOW)
-						a_brinkLanding[body.brink] = from.landing;
+					paired[body.brink] = true;
+					int& first = pairedBrink[from.landing];
+					if (first < 0)
+						first = body.brink;
+					else if (const int a = find(first), b = find(body.brink); a != b)
+						root[std::max(a, b)] = std::min(a, b);
 					break;
 				}
 				for (std::size_t up = 0; up < a_bodies.size(); up++) {
@@ -83,6 +97,55 @@ namespace FluidFieldSim::FallChains
 				}
 			}
 		}
+		a_landingBrink.assign(a_landings, SPRING);
+		for (std::size_t l = 0; l < a_landings; l++)
+			if (pairedBrink[l] >= 0)
+				a_landingBrink[l] = find(pairedBrink[l]);
+		a_brinkCounter.assign(a_brinks, OUTFLOW);
+		for (std::size_t b = 0; b < a_brinks; b++)
+			if (paired[b])
+				a_brinkCounter[b] = find(static_cast<int>(b));
+	}
+
+	/**
+	 * @brief Gives each falls end a slot it keeps across rescans, so counters and drives indexed by slot follow the end and
+	 * not the distance order the ends come in: the slot whose last end shares the most bodies with it, else one that was
+	 * empty, else any left.
+	 * @param a_ends Each end's bodies (form IDs).
+	 * @param a_slots Per slot, its end's bodies at the last scan (empty: unused); updated.
+	 * @return Per end its slot, or -1 when none is left.
+	 */
+	inline std::vector<int> AssignSlots(std::span<const std::vector<uint32_t>> a_ends, std::vector<std::vector<uint32_t>>& a_slots)
+	{
+		std::vector<int> slotOf(a_ends.size(), -1);
+		std::vector<bool> taken(a_slots.size(), false);
+		for (std::size_t e = 0; e < a_ends.size(); e++) {
+			std::size_t most = 0;
+			for (std::size_t s = 0; s < a_slots.size(); s++) {
+				std::size_t shared = 0;
+				for (const uint32_t id : a_ends[e])
+					shared += std::count(a_slots[s].begin(), a_slots[s].end(), id);
+				if (!taken[s] && shared > most) {
+					most = shared;
+					slotOf[e] = static_cast<int>(s);
+				}
+			}
+			if (slotOf[e] >= 0)
+				taken[slotOf[e]] = true;
+		}
+		for (const bool wasEmpty : { true, false })
+			for (std::size_t e = 0; e < a_ends.size(); e++)
+				for (std::size_t s = 0; s < a_slots.size() && slotOf[e] < 0; s++)
+					if (!taken[s] && a_slots[s].empty() == wasEmpty) {
+						taken[s] = true;
+						slotOf[e] = static_cast<int>(s);
+					}
+		for (std::size_t s = 0; s < a_slots.size(); s++)
+			a_slots[s].clear();
+		for (std::size_t e = 0; e < a_ends.size(); e++)
+			if (slotOf[e] >= 0)
+				a_slots[slotOf[e]] = a_ends[e];
+		return slotOf;
 	}
 
 	/** @brief Synthetic cascades for each case the pairing must handle; appends PASS/FAIL lines. */
@@ -137,22 +200,39 @@ namespace FluidFieldSim::FallChains
 		};
 		check(phantomDropped, "a landing on ground 500 u over its plane is not flowable");
 		check(Flowable(-2080.0f, -2100.0f) && Flowable(std::nanf(""), -2100.0f), "a landing on ground under level + 64 (or unknown ground) is flowable");
-		std::vector<int> landingBrink, brinkLanding;
-		Link(bodies, 4, 4, landingBrink, brinkLanding);
+		std::vector<int> landingBrink, brinkCounter;
+		Link(bodies, 4, 4, landingBrink, brinkCounter);
 		check(landingBrink.size() == 4 && landingBrink[0] == 0 && landingBrink[1] == 1, "falls 1 and 2: each landing 1200 u from its brink pairs with it");
 		check(landingBrink.size() == 4 && landingBrink[2] == 2, "falls 3: the landing pairs through the phantom body, 1800 u from its brink");
-		check(brinkLanding.size() == 4 && brinkLanding[0] == 0 && brinkLanding[1] == 1 && brinkLanding[2] == 2, "each cascade brink feeds its own landing");
-		check(brinkLanding.size() == 4 && brinkLanding[3] == OUTFLOW, "a brink with no landing below is an outflow");
+		check(brinkCounter.size() == 4 && brinkCounter[0] == 0 && brinkCounter[1] == 1 && brinkCounter[2] == 2, "each cascade brink is its own landing's counter");
+		check(brinkCounter.size() == 4 && brinkCounter[3] == OUTFLOW, "a brink with no landing below is an outflow");
 		check(landingBrink.size() == 4 && landingBrink[3] == SPRING, "a landing with no brink loaded is a spring");
 
 		// A chain never runs back past a pool: falls 2's top body without its brink makes falls 2's landing a spring
 		bodies[2].brink = -1;
-		Link(bodies, 4, 4, landingBrink, brinkLanding);
-		check(landingBrink[1] == SPRING && brinkLanding[0] == 0, "a falls whose brink is missing does not take the brink of the falls above its pool");
+		Link(bodies, 4, 4, landingBrink, brinkCounter);
+		check(landingBrink[1] == SPRING && brinkCounter[0] == 0, "a falls whose brink is missing does not take the brink of the falls above its pool");
 		// A brink draining the pool it lands in is no falls
 		bodies[2] = brink(bodies[2], 1, -1400, 3);
-		Link(bodies, 4, 4, landingBrink, brinkLanding);
-		check(landingBrink[1] == SPRING && brinkLanding[1] == OUTFLOW, "a brink on the landing's own water body does not feed it");
+		Link(bodies, 4, 4, landingBrink, brinkCounter);
+		check(landingBrink[1] == SPRING && brinkCounter[1] == OUTFLOW, "a brink on the landing's own water body does not feed it");
+
+		// A wide falls of two bodies whose tops stayed two brinks (420 u apart) and whose feet merged into one landing
+		const std::vector<Body> wide{
+			landing(brink(body(0, 40, 600, -300), 1, 0, 1), 0, -700, 2),
+			landing(brink(body(0, 40, 600, -300), 0, 0, 1), 0, -700, 2),
+		};
+		Link(wide, 1, 2, landingBrink, brinkCounter);
+		check(landingBrink[0] == 0 && brinkCounter[0] == 0 && brinkCounter[1] == 0, "two brinks over one merged landing both drain into the counter it pours");
+
+		// Slots: ends keep theirs when the distance order flips, an end gone frees its slot, no slot left gives -1
+		std::vector<std::vector<uint32_t>> slots(2);
+		const std::vector<std::vector<uint32_t>> nearest{ { 10, 11 }, { 20 } }, flipped{ { 20, 21 }, { 11 } }, three{ { 30 }, { 11 }, { 40 } };
+		const auto first = AssignSlots(nearest, slots);
+		const auto second = AssignSlots(flipped, slots);
+		check(first[0] == second[1] && first[1] == second[0], "a rescan in another distance order keeps each end's slot");
+		const auto third = AssignSlots(three, slots);
+		check(third[1] == first[0] && third[0] == first[1] && third[2] == -1, "a new end takes a freed slot; past the cap it gets none");
 		return pass;
 	}
 }

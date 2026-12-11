@@ -1210,8 +1210,7 @@ void FluidFieldShallowWater::StepWater(ID3D11DeviceContext* a_context, WaterLeve
 	params.fallLinks = a_level.fallLinks;
 	if constexpr (FluidFieldSim::ShallowWaterSolver::FALL_EXACT) {
 		// A2: no impact noise in the sim; a landing's Strength is its drive (the churn's, look only)
-		if (fallDrive.size() != fallCurrents.size())
-			fallDrive.assign(fallCurrents.size(), 0.0f);
+		fallDrive.resize(fallCurrents.size(), 0.0f);  // Per slot: kept while the trailing slots come and go
 		for (std::size_t i = 0; i < fallCurrents.size(); i++)
 			if (fallCurrents[i].kind > 0.0f)
 				fallCurrents[i].strength = fallDrive[i];
@@ -1390,16 +1389,20 @@ void FluidFieldShallowWater::BuildFallLinks(WaterLevel& a_level, bool a_near)
 		const auto a3 = i < fallLinks.size() ? fallLinks[i] : FluidFieldSim::WaterfallSources::FallLink{};
 		auto& link = links[i];
 		link.share = a3.share;
-		if (!ownedHere(c)) {
+		if (!(c.halfWidth > 0.0f) || !ownedHere(c)) {  // An empty slot, or the other level's end
 			link.feeds = Solver::FALL_NOT_OWNED;
 			continue;
 		}
 		link.feeds = a3.feeds;
-		if (a3.feeds >= 0 && (static_cast<std::size_t>(a3.feeds) >= count || !ownedHere(fallCurrents[a3.feeds]))) {
+		// Across levels: a landing whose group's counter brink is the other level's, a brink with none of its group's landings here
+		bool across = a3.feeds >= 0 && (c.kind <= 0.0f || static_cast<std::size_t>(a3.feeds) >= count || !ownedHere(fallCurrents[a3.feeds]));
+		for (std::size_t j = 0; j < count && a3.feeds >= 0 && c.kind <= 0.0f && across; j++)
+			across = !(fallCurrents[j].kind > 0.0f && j < fallLinks.size() && fallLinks[j].feeds == a3.feeds && ownedHere(fallCurrents[j]));
+		if (across) {
 			link.feeds = c.kind > 0.0f ? Solver::FALL_SPRING : Solver::FALL_OUTFLOW;
 			hash = (hash ^ (2 * i + 1)) * 1099511628211ull;
 		}
-		if (c.kind > 0.0f && std::none_of(fallCurrents.begin(), fallCurrents.end(), [&](const auto& b) { return b.kind <= 0.0f && std::abs(b.level - c.level) <= LEVEL_MATCH; })) {
+		if (c.kind > 0.0f && std::none_of(fallCurrents.begin(), fallCurrents.end(), [&](const auto& b) { return b.kind <= 0.0f && b.halfWidth > 0.0f && std::abs(b.level - c.level) <= LEVEL_MATCH; })) {
 			link.sink = 1;
 			hash = (hash ^ (2 * i + 2)) * 1099511628211ull;
 		}
