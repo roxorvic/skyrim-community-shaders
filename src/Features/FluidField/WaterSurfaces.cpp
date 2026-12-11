@@ -9,8 +9,10 @@ namespace FluidFieldSim
 {
 	namespace
 	{
-		/** @brief Water objects whose bound is taller than this are sloped (rapids, waterfalls); Skin uses the same cut-off. */
+		/** @brief Water objects whose bound is taller than this are tilted (rapids, waterfalls); Skin uses the same cut-off. */
 		constexpr float MAX_FLAT_BOUND_HALF_HEIGHT = 10.0f;
+		/** @brief Planes with a smaller normal Z than this (steeper than 60 degrees) have no usable height field. */
+		constexpr float MIN_TILTED_NORMAL_Z = 0.5f;
 		/** @brief Cell water heights at or above this mean "unset" (as CommonLib's GetExteriorWaterHeight treats them). */
 		constexpr float UNSET_WATER_HEIGHT = 2147483600.0f;
 
@@ -31,6 +33,7 @@ namespace FluidFieldSim
 		surfaces.clear();
 		cellWater.clear();
 		slopedCount = 0;
+		tiltedTaken = 0;
 		hasInteriorWater = false;
 		updatesUntilRebuild = 0;
 		lastSignature = 0;
@@ -53,6 +56,7 @@ namespace FluidFieldSim
 		surfaces.clear();
 		cellWater.clear();
 		slopedCount = 0;
+		tiltedTaken = 0;
 		slopedFormID = 0;
 		hasInteriorWater = false;
 
@@ -122,7 +126,8 @@ namespace FluidFieldSim
 				for (const auto& bound : waterObject->multiBounds) {
 					if (!bound)
 						continue;
-					if (bound->size.z > MAX_FLAT_BOUND_HALF_HEIGHT) {
+					const bool tilted = bound->size.z > MAX_FLAT_BOUND_HALF_HEIGHT;
+					if (tilted && !(std::abs(plane.normal.z) >= MIN_TILTED_NORMAL_Z)) {
 						slopedCount++;
 						slopedFormID = formID;
 						continue;
@@ -134,6 +139,8 @@ namespace FluidFieldSim
 						continue;
 					}
 					keptPlanes++;
+					if (tilted)
+						tiltedTaken++;
 					Surface surface{ .minX = bound->center.x - bound->size.x,
 						.minY = bound->center.y - bound->size.y,
 						.maxX = bound->center.x + bound->size.x,
@@ -141,7 +148,13 @@ namespace FluidFieldSim
 						.height = bound->center.z,
 						.planeHeight = planeHeight,
 						.waterFormID = formID,
-						.flowScale = flowScale };
+						.flowScale = flowScale,
+						.centreX = bound->center.x,
+						.centreY = bound->center.y };
+					if (tilted) {
+						surface.slopeX = -plane.normal.x / plane.normal.z;
+						surface.slopeY = -plane.normal.y / plane.normal.z;
+					}
 					uint64_t key = 14695981039346656037ull;
 					for (const float edge : { surface.minX, surface.minY, surface.maxX, surface.maxY })
 						key = HashFloat(key, edge / 8.0f);
@@ -159,6 +172,10 @@ namespace FluidFieldSim
 		}
 		signature = HashFloat(signature, static_cast<float>(cellWater.size()));
 		lastSignature = signature;
+
+		if (tiltedTaken && globals::state->IsDeveloperMode() && tiltedTaken != lastTiltedLogged)
+			logger::info("[Fluid Field] Tilted vanilla planes taken in as sloped bodies: {} ({} near-vertical skipped)", tiltedTaken, slopedCount);
+		lastTiltedLogged = tiltedTaken;
 
 		const uint64_t counts = (uint64_t(seaPlanes) << 48) | (uint64_t(keptPlanes) << 32) | seaCells;
 		const bool listPlanes = globals::state->IsDeveloperMode() && planeLogHash != lastPlaneLogHash;
@@ -184,19 +201,19 @@ namespace FluidFieldSim
 
 	WaterSurfaces::Source WaterSurfaces::SampleHeight(float a_worldX, float a_worldY, float& a_height, float& a_flowScale, uint64_t& a_planeKey) const
 	{
-		// Highest water object covering the point wins
-		bool found = false;
+		return SampleHeight(a_worldX, a_worldY, a_height, a_flowScale, a_planeKey, std::numeric_limits<float>::quiet_NaN());
+	}
+
+	WaterSurfaces::Source WaterSurfaces::SampleHeight(float a_worldX, float a_worldY, float& a_height, float& a_flowScale, uint64_t& a_planeKey, float a_bed) const
+	{
 		a_flowScale = 0.0f;
 		a_planeKey = 0;
-		for (const auto& surface : surfaces) {
-			if (a_worldX < surface.minX || a_worldX > surface.maxX || a_worldY < surface.minY || a_worldY > surface.maxY)
-				continue;
-			if (!found || surface.height > a_height) {
-				a_height = surface.height;
-				a_flowScale = surface.flowScale;
-				a_planeKey = surface.key;
-			}
-			found = true;
+		const Surface* body = SelectBody(surfaces.begin(), surfaces.end(), a_worldX, a_worldY, a_bed);
+		const bool found = body != nullptr;
+		if (found) {
+			a_height = body->HeightAt(a_worldX, a_worldY);
+			a_flowScale = body->flowScale;
+			a_planeKey = body->key;
 		}
 		if (found)
 			return Source::WaterObject;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <cstdint>
 #include <unordered_map>
 #include <unordered_set>
@@ -11,7 +12,7 @@ namespace FluidFieldSim
 	 * @brief Where vanilla water is around the player, and at what height: the depth map's surface layer (D7).
 	 *
 	 * From the engine's water objects (`TESWaterSystem::waterObjects`), falling back to each loaded cell's water height.
-	 * Sloped bounds (rapids, waterfalls) are counted but skipped. So is the sea (SeaWater::Classify: cell water at the worldspace's
+	 * Sloped bounds (rapids) join with their height from the plane equation; near-vertical planes are counted and skipped. So is the sea (SeaWater::Classify: cell water at the worldspace's
 	 * default water height, and planes there with a sea water form): the sim does not run on the sea.
 	 */
 	class WaterSurfaces
@@ -29,7 +30,43 @@ namespace FluidFieldSim
 			uint32_t waterFormID = 0;  ///< The water object's water type, for the check's log
 			float flowScale = 0.0f;    ///< 1 when the water type uses the flowmap (rivers); 0 for lakes and the sea
 			uint64_t key = 0;          ///< Plane identity: a hash of the bound (8 units) and height (1 unit), stable across rebuilds
+			float centreX = 0.0f;      ///< Bound centre, where `height` holds
+			float centreY = 0.0f;
+			float slopeX = 0.0f;  ///< Height change per unit along X / Y; 0 for flat planes
+			float slopeY = 0.0f;
+
+			float HeightAt(float a_x, float a_y) const { return height + slopeX * (a_x - centreX) + slopeY * (a_y - centreY); }
 		};
+
+		/** @brief A body's water must reach within this of the ground to count as covering it (the sim's flowable depth). */
+		static constexpr float BODY_REACH = 64.0f;
+
+		/**
+		 * @brief Water body of a texel: the lowest covering surface whose level + BODY_REACH is above the bed, else the highest
+		 * covering one. A non-finite bed picks the highest. nullptr when none covers the point.
+		 */
+		template <class It>
+		static const Surface* SelectBody(It a_begin, It a_end, float a_x, float a_y, float a_bed)
+		{
+			const Surface* lowestReaching = nullptr;
+			const Surface* highest = nullptr;
+			float lowestLevel = 0.0f, highestLevel = 0.0f;
+			for (auto it = a_begin; it != a_end; ++it) {
+				const Surface& s = *it;
+				if (a_x < s.minX || a_x > s.maxX || a_y < s.minY || a_y > s.maxY)
+					continue;
+				const float level = s.HeightAt(a_x, a_y);
+				if (!highest || level > highestLevel) {
+					highest = &s;
+					highestLevel = level;
+				}
+				if (std::isfinite(a_bed) && level + BODY_REACH > a_bed && (!lowestReaching || level < lowestLevel)) {
+					lowestReaching = &s;
+					lowestLevel = level;
+				}
+			}
+			return lowestReaching ? lowestReaching : highest;
+		}
 
 		enum class Source : uint8_t
 		{
@@ -59,6 +96,8 @@ namespace FluidFieldSim
 		 * packed cell key with CELL_WATER_KEY set for cell water. 0 where there is no water.
 		 */
 		Source SampleHeight(float a_worldX, float a_worldY, float& a_height, float& a_flowScale, uint64_t& a_planeKey) const;
+		/** @brief As above, choosing the water body by the ground height there (SelectBody) instead of the highest plane. */
+		Source SampleHeight(float a_worldX, float a_worldY, float& a_height, float& a_flowScale, uint64_t& a_planeKey, float a_bed) const;
 
 		/** @brief Tag bit of a cell water plane key (SampleHeight); water object keys never have it. */
 		static constexpr uint64_t CELL_WATER_KEY = 1ull << 63;
@@ -76,6 +115,7 @@ namespace FluidFieldSim
 
 		std::size_t GetSurfaceCount() const { return surfaces.size(); }
 		uint32_t GetSlopedCount() const { return slopedCount; }
+		uint32_t GetTiltedTaken() const { return tiltedTaken; }
 		std::size_t GetCellWaterCount() const { return cellWater.size(); }
 		/** @brief Changes whenever the set of surfaces changes. */
 		uint64_t GetSignature() const { return lastSignature; }
@@ -87,7 +127,9 @@ namespace FluidFieldSim
 
 		std::vector<Surface> surfaces;
 		uint32_t slopedCount = 0;
-		uint32_t slopedFormID = 0;  ///< Water type of the last sloped bound skipped, for the check's log
+		uint32_t lastTiltedLogged = 0;
+		uint32_t tiltedTaken = 0;   ///< Tilted planes in the list (rapids)
+		uint32_t slopedFormID = 0;  ///< Water type of the last near-vertical bound skipped, for the check's log
 		/** @brief Water height of each loaded exterior cell with water, keyed by packed cell coordinates. */
 		std::unordered_map<uint64_t, float> cellWater;
 		/** @brief Water height of the current interior, when it has water. */

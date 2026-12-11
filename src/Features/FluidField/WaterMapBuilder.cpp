@@ -64,14 +64,14 @@ namespace FluidFieldSim
 				const float wx = static_cast<float>(lx) * MAP_SPACING;
 				const float wy = static_cast<float>(ly) * MAP_SPACING;
 
-				float surface = 0.0f;
-				float flowScale = 0.0f;
-				uint64_t planeKey = 0;
-				const bool hasWater = a_water.SampleHeight(wx, wy, surface, flowScale, planeKey) != WaterSurfaces::Source::None;
-
 				float bed = std::numeric_limits<float>::quiet_NaN();
 				if (!a_landscape.SampleHeight(wx, wy, bed))
 					bed = std::numeric_limits<float>::quiet_NaN();
+
+				float surface = 0.0f;
+				float flowScale = 0.0f;
+				uint64_t planeKey = 0;
+				const bool hasWater = a_water.SampleHeight(wx, wy, surface, flowScale, planeKey, bed) != WaterSurfaces::Source::None;
 				const bool landKnown = std::isfinite(bed);
 				if (!hasWater)
 					surface = ShallowWaterSolver::NO_WATER;

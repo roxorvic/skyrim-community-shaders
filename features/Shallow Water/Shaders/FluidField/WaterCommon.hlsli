@@ -419,4 +419,21 @@ float SampleV(Texture2D<float2> velocity, float2 position)
 	return SampleFace(velocity, position - float2(0.5, 0.0), 1);
 }
 
+/** @brief Water body level at a world position over ground `bed`: the lowest of the 4 map corners with bed < level + 64, else the highest (as WaterSurfaces::SelectBody). */
+float BodyLevel(float2 worldPos, float bed)
+{
+	int2 i = int2(floor(worldPos / MapSpacing));
+	float lowest = NO_WATER, highest = NO_WATER;
+	[unroll] for (int k = 0; k < 4; k++)
+	{
+		float level = LoadMapLattice(i + int2(k & 1, k >> 1)).y;
+		if (!HasWater(level))
+			continue;
+		highest = max(highest, level);
+		if (bed < level + 64.0 && (!HasWater(lowest) || level < lowest))
+			lowest = level;
+	}
+	return HasWater(lowest) ? lowest : highest;
+}
+
 #endif  // FLUIDFIELD_WATERCOMMON_HLSLI
