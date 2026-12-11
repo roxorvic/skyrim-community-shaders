@@ -14,12 +14,22 @@ namespace PBRWater
 		return FluidField::AreaWeight(absXY) * LoadedGridFade(absXY);
 	}
 
+#if SWE_SHEET_REACH
+	/// The particles' sheet share on the sim surface `surfaceZ` it rises from (the detail pass keeps a sheet within that
+	/// water's run-up), not on one above it: their detail is 2D, so a lower body's sheet is not an upper plane's. Fades over
+	/// two sheet thicknesses (WaterParticles.hlsli SHEET_THICKNESS)
+	float SheetShare(FluidField::Detail detail, float surfaceZ)
+	{
+		return detail.sheet * (1.0 - smoothstep(0.0, 9.0, surfaceZ - detail.sheetLevel));
+	}
+#else
 	/// The particles' sheet share where its level is this plane's: their detail is 2D, so a sheet on a rock top or
 	/// overhang above the river is not the river's (the same rule as SplineHeight's for the sim's cells)
 	float SheetShare(FluidField::Detail detail, float planeZ)
 	{
 		return detail.sheet * (1.0 - smoothstep(FluidField::LEVEL_MATCH.x, FluidField::LEVEL_MATCH.y, abs(detail.sheetLevel - planeZ)));
 	}
+#endif
 
 	/// Fluid Field's water surface: its height above this draw's own still plane at the (undisplaced) position (units), and
 	/// its slope; 0 outside the simulation.
@@ -40,7 +50,11 @@ namespace PBRWater
 	{
 		const float3 absPos = positionWS + FrameBuffer::CameraPosAdjust.xyz;
 		const FluidField::Detail detail = FluidField::SampleDetail(absPos.xy, shading);
+#if SWE_SHEET_REACH
+		height = lerp(height, clamp(detail.sheetLevel - absPos.z, -FluidHeightLimit, FluidHeightLimit), SheetShare(detail, absPos.z + height)) + detail.ripple * ripples;
+#else
 		height = lerp(height, clamp(detail.sheetLevel - absPos.z, -FluidHeightLimit, FluidHeightLimit), SheetShare(detail, absPos.z)) + detail.ripple * ripples;
+#endif
 		slope += detail.slope;
 	}
 

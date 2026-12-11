@@ -210,6 +210,13 @@ bool HasLevel(float a_coverage) { return a_coverage > 0.5 * (PAST_CREST + NO_LEV
 #	define SWE_SLOPE_FOOTPRINT 1
 #endif
 
+// A particle sheet stands only as high as the water beside it can run up (WaterParticleDetailCS), and PBR water takes one
+// on the sim surface it rises from (SheetShare), not by a level window round the plane. 0: sheets wherever particles are
+// wet, taken within LEVEL_MATCH of the plane
+#ifndef SWE_SHEET_REACH
+#	define SWE_SHEET_REACH 1
+#endif
+
 // Falls churn, look only: WaterOutputCS adds boils, lumps and rings to the near level's surface and foam on each landing's
 // footprint (never its depth or velocity); PBRWaterSimShading keeps detail normals and roughens where the foam covers. 0: off
 #ifndef SWE_CHURN

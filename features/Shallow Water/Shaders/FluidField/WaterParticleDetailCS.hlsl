@@ -45,6 +45,11 @@ static const float WET_RISE = 20.0;
 static const float WET_FALL = 1.0;
 /** @brief Bed span (world units) over which a sheet fades out: across a bank or rock step the bilinear bed ramp would carry it. From the 1207 dumps (no knee): untouched below 12 (76% of sheet texels), gone from 32 (the clip plateaus' steps). */
 static const float2 STEP_SHEET = float2(12.0, 32.0);
+#if SWE_SHEET_REACH
+/** @brief The run-up a sheet needs: the climb of a spill particle (WaterParticlesCS SPILL_CLIMB x the velocity head, + STEP_UP). */
+static const float RUN_UP_CLIMB = 4.0;
+static const float RUN_UP_STEP = 1.5;
+#endif
 
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
 	if (any(id.xy >= DetailRes))
@@ -79,7 +84,22 @@ static const float2 STEP_SHEET = float2(12.0, 32.0);
 	const float wetBefore = all(before >= 0) && all(before < int(DetailRes)) ? PreviousDetail[before].w : wetNow;
 	const float wet = lerp(wetBefore, wetNow, saturate((wetNow > wetBefore ? WET_RISE : WET_FALL) * DeltaTime));
 	// A sheet only where the level's own water is thinner than one: elsewhere the surface is the level's
+#if SWE_SHEET_REACH
+	// ...and only as high as the water beside it can run up (its level and the climb of the fastest water a cell round, as
+	// a spill particle climbs): above that a sheet is spray on a rock top, and it lifted the pool's mesh into spikes
+	float head = dot(flow.xy, flow.xy);
+	[unroll] for (int k = 0; k < 4; k++)
+	{
+		float4 around;
+		SampleGrid(FlowTex, world + CellSize * float2(k < 2 ? k * 2 - 1 : 0, k < 2 ? 0 : k * 2 - 5), around);
+		head = max(head, dot(around.xy, around.xy));
+	}
+	const float runUp = level + head / (2.0 * Gravity) * RUN_UP_CLIMB + RUN_UP_STEP;
+	const float reached = known ? 1.0 - smoothstep(0.0, SHEET_THICKNESS, bed - runUp) : 1.0;
+	const float sheet = wet * (1.0 - saturate(flow.w / SHEET_THICKNESS)) * (1.0 - smoothstep(STEP_SHEET.x, STEP_SHEET.y, bedSpan)) * reached;
+#else
 	const float sheet = wet * (1.0 - saturate(flow.w / SHEET_THICKNESS)) * (1.0 - smoothstep(STEP_SHEET.x, STEP_SHEET.y, bedSpan));
+#endif
 	const float sheetLevel = known ? max(bed + SHEET_THICKNESS, level) : level;
 	Detail[id.xy] = float4(ripple, sheet, sheetLevel - RefZ, wet);
 }

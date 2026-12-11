@@ -132,7 +132,14 @@ namespace PBRWater
 			const FluidField::Detail pbrDetail = FluidField::SampleDetail(pbrAbsXY, false);
 			// (a sheet's film is the pixel's own, its surface over the ground behind it: the sheet only lets it show, eased in)
 			const float simDepth = FluidField::SampleFlowOutput(pbrAbsXY).w;
+#if SWE_SHEET_REACH
+			float simHeight;
+			float2 simSlope;
+			FluidSurface(waveParamXYZ, simHeight, simSlope);
+			const float simFilm = max(simDepth, SheetShare(pbrDetail, waveParamXYZ.z + FrameBuffer::CameraPosAdjust.z + simHeight) * 0.3 * UnitsPerMetre);
+#else
 			const float simFilm = max(simDepth, SheetShare(pbrDetail, waveParamXYZ.z + FrameBuffer::CameraPosAdjust.z) * 0.3 * UnitsPerMetre);
+#endif
 			// Raised to the sim's depth only where the ground stood over the plane (dry flecks), never thickening a film the pixel already has
 			const float bounded = film <= 0.0 ? clamp(film, simDepth - FilmUnder, simFilm + FilmSlack) : min(film, simFilm + FilmSlack);
 #if SWE_OBSTACLE_FILM
