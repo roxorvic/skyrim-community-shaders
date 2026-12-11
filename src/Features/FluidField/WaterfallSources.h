@@ -1,5 +1,6 @@
 #pragma once
 
+#include "FallChains.h"
 #include "ReachDischarge.h"
 #include "ShallowWaterSolver.h"
 
@@ -9,6 +10,7 @@
 
 namespace FluidFieldSim
 {
+	class LandscapeCache;
 	class WaterSurfaces;
 
 	/**
@@ -30,8 +32,22 @@ namespace FluidFieldSim
 			float height = 0.0f;   ///< A landing: how far the water falls onto it; a brink: how far the body's top stands over its water (world units)
 		};
 
-		/** @brief Rescans the loaded waterfalls around a point every few updates. */
-		void Update(const WaterSurfaces& a_water, float a_centreX, float a_centreY, float a_halfSize);
+		/**
+		 * @brief Which top feeds which bottom, per AppendCurrents entry and in its order (A3). Indices count from the first
+		 * entry AppendCurrents appended.
+		 */
+		struct FallLink
+		{
+			int32_t feeds = FallChains::SPRING;  ///< A landing: its brink's entry, or SPRING. A brink: the first landing entry it feeds, or OUTFLOW (always without landing entries, a_strength 0)
+			float share = 1.0f;                  ///< A landing: its part of its brink's drained water (by width, 1 over the brink's landings); 1 otherwise
+		};
+		static_assert(sizeof(FallLink) == 8);
+
+		/**
+		 * @brief Rescans the loaded waterfalls around a point every few updates.
+		 * @param a_landscape Ground for the flowable test of each end; null or an uncached cell counts as flowable.
+		 */
+		void Update(const WaterSurfaces& a_water, float a_centreX, float a_centreY, float a_halfSize, const LandscapeCache* a_landscape = nullptr);
 
 		/**
 		 * @brief This step's emitters for one water level, in its logical texel coordinates.
@@ -42,6 +58,8 @@ namespace FluidFieldSim
 
 		/** @brief The landings and brinks as the solver's sources and sinks of water (WaterParams::fallCurrents). */
 		void AppendCurrents(std::vector<WaterFallCurrent>& a_currents, float a_strength) const;
+		/** @brief One FallLink per AppendCurrents entry, same a_strength. */
+		void AppendLinks(std::vector<FallLink>& a_links, float a_strength) const;
 
 		/** @brief Each landing with the brink it falls from (if any), then each brink that feeds no landing, for ReachDischarge. */
 		void AppendFallEnds(std::vector<ReachDischarge::FallEnds>& a_ends) const;
@@ -82,7 +100,9 @@ namespace FluidFieldSim
 		std::vector<Fall> falls;
 		std::vector<Fall> landings;  ///< Every landing kept for the currents (falls holds the nearest few)
 		std::vector<Fall> brinks;
-		std::vector<int> landingBrink;  ///< Per landing, the brink it falls from (index into brinks), or -1
+		std::vector<int> landingBrink;  ///< Per landing, the brink it falls from (index into brinks), or FallChains::SPRING
+		std::vector<int> brinkLanding;  ///< Per brink, the first landing it feeds, or FallChains::OUTFLOW
+		std::size_t phantomCount = 0;   ///< Landings dropped on dry ground at the last scan, for the change log
 		uint32_t updatesUntilScan = 0;
 	};
 }
