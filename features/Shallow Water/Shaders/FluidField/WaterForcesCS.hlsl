@@ -124,6 +124,15 @@ static const float DRY_LEVEL_CAP = 24.0;
 static const float BODY_PULL = 30.0;
 
 static const float BED_CHANGE_THRESHOLD = 2.0;  // World units
+// A cell whose bed changes keeps the water's surface: its own if wet, else its wet same-body neighbours' mean (none: vanilla's
+// depth, as before). 0: water standing over vanilla, or a dry cell, restarted at vanilla depth, a step under live water
+#ifndef SWE_BED_KEEP
+#	define SWE_BED_KEEP 1
+#endif
+#if !SWE_FLOWABLE
+#	undef SWE_BED_KEEP
+#	define SWE_BED_KEEP 0
+#endif
 // Overshoot reduction: a front this many cells high over one neighbour, eased this much per step (C&M: 2, 0.1 to 0.5)
 static const float OVERSHOOT_EDGE = 2.0;
 static const float OVERSHOOT_EASE = 0.25;
@@ -400,6 +409,26 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 	if (kept) {
 		float oldBed = CellMapIn[id].x;
 		if (abs(bed - oldBed) > BED_CHANGE_THRESHOLD) {
+#if SWE_BED_KEEP
+			if (depth > WetThreshold) {
+				depth = max(oldBed + depth - bed, 0.0);
+			} else {
+				float sum = 0.0, wet = 0.0;
+				const int2 steps[4] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1) };
+				[unroll] for (int k = 0; k < 4; k++)
+				{
+					const int2 c = logical + steps[k];
+					const float d = LoadDepth(DepthIn, c);
+					if (d > WetThreshold && abs(BakedLevel(c) - baked.w) <= FALL_LEVEL_MATCH) {
+						sum += CellMapIn[LogicalToStorage(clamp(c, 0, int(GridRes) - 1))].x + d;
+						wet += 1.0;
+					}
+				}
+				depth = wet > 0.0 ? max(sum / wet - bed, 0.0) : vanillaDepth;
+				if (wet == 0.0)
+					velocity = restVelocity;
+			}
+#else
 			bool wasWet = depth > WetThreshold;
 			float keptDepth = oldBed + depth - bed;
 			if (wasWet && keptDepth > WetThreshold && vanillaWet) {
@@ -408,6 +437,7 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 				depth = vanillaDepth;
 				velocity = restVelocity;
 			}
+#endif
 		}
 	}
 
