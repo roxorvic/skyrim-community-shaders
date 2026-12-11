@@ -124,6 +124,9 @@ namespace FluidFieldSim
 		/// Mirrors SWE_FALL_BANK (Switches.hlsli), passed to the shaders like FALL_EXACT: falls groups share a counter, and banks carry their drain across levels
 		static constexpr bool FALL_BANK = true;
 		static_assert(FALL_EXACT || !FALL_BANK);
+		/// Mirrors SWE_BRINK_RIM (Switches.hlsli), passed to the shaders like FALL_EXACT: the bed bake cuts each brink's crest and a brink drains only its rim
+		static constexpr bool BRINK_RIM = true;
+		static_assert(FALL_EXACT || !BRINK_RIM);
 		static constexpr std::uint32_t FALL_COVER_ALL = 0;  ///< WaterFallLink::cover (WaterFalls.hlsli FallCovers)
 		static constexpr std::uint32_t FALL_COVER_INSIDE = 1;
 		static constexpr std::uint32_t FALL_COVER_OUTSIDE = 2;
@@ -365,7 +368,9 @@ namespace FluidFieldSim
 		Layer obstacles;
 		Layer planeMap;  ///< Station per map texel (FluidField/Reach.hlsli PlaneMap)
 		Layer bedBake;   ///< WaterBedBakeCS: per cell bed, map bed, vanilla surface, body level
+		Layer brinkRim;  ///< BRINK_RIM, WaterBedBakeCS: per cell its rim brink's slot + 1
 		bool bedBakeDirty = true;
+		std::vector<WaterFallCurrent> bakedBrinks;  ///< BRINK_RIM: the brinks the bake cut (landings zeroed)
 		std::int32_t bedBakeGridMin[2]{};
 		bool reachesUploaded = false;
 		std::uint32_t reachCount = 0;

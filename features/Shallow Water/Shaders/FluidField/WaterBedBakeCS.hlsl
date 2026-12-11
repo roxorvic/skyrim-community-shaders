@@ -9,15 +9,86 @@ static const float FLOW_CEILING = 64.0;
 // x the cell's bed, y the map's bed, z vanilla's surface, w its body's level where it is flowable (A1), else NO_WATER
 RWTexture2D<float4> BedBakeOut : register(u0);
 
+float4 Bake(float2 a_worldPos)
+{
+	const float2 map = SampleWaterMap(a_worldPos);
+	float bed = map.x;
+	float detailBed;
+	if (ObstacleRes > 0 && LoadObstacle(a_worldPos, detailBed))
+		bed = detailBed;
+	const float level = BodyLevel(a_worldPos, bed);
+	return float4(bed, map, HasWater(level) && bed < level + FLOW_CEILING ? level : NO_WATER);
+}
+
+#if SWE_BRINK_RIM
+// The cell's rim brink, its FallCurrents slot + 1 (0: none), read by Forces
+RWTexture2D<uint> BrinkRimOut : register(u1);
+// How far past its crest line a brink cuts its body: the plane's overhang (30-67 u in game) with margin. Mirrored by
+// FluidFieldShallowWater::BuildFallLinks
+static const float CUT_REACH = 256.0;
+// How far across its sheet, in half-widths, the cut follows the lip (in game the lip runs 2-3 sheets wide). Mirrored there too
+static const float LIP_REACH = 4.0;
+
+/**
+ * @brief A cell of the brink's body past its crest line: within its half-width, or further out along the lip, where the
+ * body runs unbroken along the cell's row from the sheet's edge. The falls' face, never its pool.
+ */
+bool Cut(FallCurrent c, float2 a_worldPos, float a_level)
+{
+	const float2 d = a_worldPos - c.Position;
+	const float2 side = float2(-c.Direction.y, c.Direction.x);
+	const float along = dot(d, c.Direction);
+	const float across = dot(d, side);
+	if (!(c.Kind <= 0.0 && c.HalfWidth > 0.0 && HasWater(a_level) && abs(a_level - c.Level) <= FALL_LEVEL_MATCH && along > 0.0 && along <= CUT_REACH &&
+			abs(across) <= LIP_REACH * c.HalfWidth))
+		return false;
+	for (float t = c.HalfWidth; t < abs(across); t += CellSize) {
+		const float level = Bake(c.Position + along * c.Direction + sign(across) * t * side).w;
+		if (!HasWater(level) || abs(level - c.Level) > FALL_LEVEL_MATCH)
+			return false;
+	}
+	return true;
+}
+#endif
+
 [numthreads(FLUIDFIELD_GROUP_SIZE, FLUIDFIELD_GROUP_SIZE, 1)] void main(uint2 id : SV_DispatchThreadID) {
 	if (any(id >= GridRes))
 		return;
 	const float2 worldPos = CellWorldPos(StorageToLogical(id));
-	const float2 map = SampleWaterMap(worldPos);
-	float bed = map.x;
-	float detailBed;
-	if (ObstacleRes > 0 && LoadObstacle(worldPos, detailBed))
-		bed = detailBed;
-	const float level = BodyLevel(worldPos, bed);
-	BedBakeOut[id] = float4(bed, map, HasWater(level) && bed < level + FLOW_CEILING ? level : NO_WATER);
+	float4 baked = Bake(worldPos);
+#if SWE_BRINK_RIM
+	bool cut = false;
+	for (uint i = 0; i < FallCurrentCount && !cut; i++)
+		cut = Cut(FallCurrents[i], worldPos, baked.w);
+	// A body cell beside a brink's cut is its rim; beside two brinks' cuts, the nearer crest's
+	uint rim = 0;
+	if (cut) {
+		baked.w = NO_WATER;
+	} else if (HasWater(baked.w)) {
+		const int2 logical = StorageToLogical(id);
+		const int2 steps[4] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1) };
+		float2 positions[4];
+		float levels[4];
+		[unroll] for (int k = 0; k < 4; k++)
+		{
+			positions[k] = CellWorldPos(logical + steps[k]);
+			levels[k] = Bake(positions[k]).w;
+		}
+		float nearest = 1e30;
+		for (uint i = 0; i < FallCurrentCount; i++) {
+			const FallCurrent c = FallCurrents[i];
+			const float2 d = worldPos - c.Position;
+			if (abs(baked.w - c.Level) > FALL_LEVEL_MATCH || dot(d, d) >= nearest)
+				continue;
+			bool beside = false;
+			[unroll] for (int k = 0; k < 4; k++) beside = beside || Cut(c, positions[k], levels[k]);
+			if (beside) {
+				nearest = dot(d, d);
+				rim = i + 1;
+			}
+		}
+	}
+	BrinkRimOut[id] = rim;
+#endif
+	BedBakeOut[id] = baked;
 }

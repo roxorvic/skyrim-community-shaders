@@ -20,7 +20,7 @@ namespace FluidFieldSim
 		constexpr std::uint32_t GROUP_SIZE = 8;  // FLUIDFIELD_GROUP_SIZE in Common.hlsli
 		constexpr std::uint32_t MAX_SRVS = 4;    // t0..t3; the map sits at t4, fine detail at t5, the flowmap at t6
 		constexpr std::uint32_t MAP_SLOT = 4;
-		constexpr std::uint32_t BOUND_SRVS = 23;         // Slots t0..t22, up to what the falls took from the bank
+		constexpr std::uint32_t BOUND_SRVS = 24;         // Slots t0..t23, up to the brinks' rims
 		constexpr std::uint32_t NOISE_SLOT = 9;          // The slow-water noise's two tiles (t9, t10), read by the output pass
 		constexpr std::uint32_t FALL_CURRENT_SLOT = 11;  // The falls' landings and brinks, read by the forces and output passes
 		constexpr std::uint32_t FOAM_SLOT = 7;           // The foam pass reads last step's foam here
@@ -37,6 +37,7 @@ namespace FluidFieldSim
 		constexpr std::uint32_t FALL_COUNTER_UAV = 3;   // FALL_EXACT: the counters Forces adds to
 		constexpr std::uint32_t FALL_TAKEN_SLOT = 22;   // FALL_BANK: what Forces' landings pour from this level's bank
 		constexpr std::uint32_t FALL_BANK_UAV = 4;      // FALL_BANK: the other level's bank, which Forces' brinks add to
+		constexpr std::uint32_t BRINK_RIM_SLOT = 23;    // BRINK_RIM: the bake's rim brinks, read by Forces
 		constexpr std::uint32_t FALL_SUM_STRIDE = ShallowWaterSolver::FALL_EXACT ? sizeof(std::uint32_t) : 2 * sizeof(float);
 		constexpr std::uint32_t FALL_SUM_COUNT = (ShallowWaterSolver::FALL_EXACT ? 4 : 1) * ShallowWaterSolver::MAX_FALL_CURRENTS;
 		// Private data on a compute shader: the SRV slots it declares (bit per slot, t0..t63), cleared once reported null
@@ -183,6 +184,8 @@ namespace FluidFieldSim
 		obstacles = CreateLayer(device, a_obstacleResolution, DXGI_FORMAT_R32G32B32A32_FLOAT, name, "WaterObstacles");
 		planeMap = CreateLayer(device, a_mapResolution, DXGI_FORMAT_R16_UINT, name, "WaterPlaneMap", false);
 		bedBake = CreateLayer(device, a_resolution, DXGI_FORMAT_R32G32B32A32_FLOAT, name, "WaterBedBake");
+		if constexpr (BRINK_RIM)
+			brinkRim = CreateLayer(device, a_resolution, DXGI_FORMAT_R16_UINT, name, "WaterBrinkRim");
 
 		D3D11_BUFFER_DESC cbDesc{
 			.ByteWidth = sizeof(GridConstants),
@@ -417,6 +420,7 @@ namespace FluidFieldSim
 		fallStaging = {};
 		planeMap = {};
 		bedBake = {};
+		brinkRim = {};
 		reachBuffer = nullptr;
 		reachSRV = nullptr;
 		stationBuffer = nullptr;
@@ -606,6 +610,17 @@ namespace FluidFieldSim
 				fallSumsDirty = true;
 			}
 			fallSink = std::any_of(links.begin(), links.end(), [](const WaterFallLink& a_link) { return a_link.sink != 0; });
+			if constexpr (BRINK_RIM) {
+				// The bake cuts the brinks' crests: baked again when one moves, comes or goes
+				std::vector<WaterFallCurrent> brinks(currents.begin(), currents.end());
+				for (auto& current : brinks)
+					if (current.kind > 0.0f)
+						current = {};
+				if (!same(std::span<const WaterFallCurrent>(brinks), bakedBrinks)) {
+					bakedBrinks = std::move(brinks);
+					bedBakeDirty = true;
+				}
+			}
 			if (fallCountersNeedClear && fallCounterUAV[0]) {
 				const UINT zero[4] = {};
 				for (auto& uav : fallCounterUAV)
@@ -639,6 +654,10 @@ namespace FluidFieldSim
 		context->CSSetShaderResources(BED_BAKE_SLOT, 1, &baked);
 		ID3D11ShaderResourceView* links = fallLinkSRV.get();
 		context->CSSetShaderResources(FALL_LINK_SLOT, 1, &links);
+		if constexpr (BRINK_RIM) {
+			ID3D11ShaderResourceView* rim = brinkRim.srv.get();
+			context->CSSetShaderResources(BRINK_RIM_SLOT, 1, &rim);
+		}
 	}
 
 	void ShallowWaterSolver::EndStep(ID3D11DeviceContext* context)
@@ -677,11 +696,17 @@ namespace FluidFieldSim
 		// Unbound while it is the UAV (D3D11 nulls an SRV that is still a UAV), bound again for the step's passes
 		ID3D11ShaderResourceView* baked = nullptr;
 		context->CSSetShaderResources(BED_BAKE_SLOT, 1, &baked);
-		ID3D11UnorderedAccessView* uavs[] = { bedBake.uav.get() };
+		if constexpr (BRINK_RIM)
+			context->CSSetShaderResources(BRINK_RIM_SLOT, 1, &baked);
+		ID3D11UnorderedAccessView* uavs[] = { bedBake.uav.get(), brinkRim.uav.get() };
 		Dispatch(context, bedBakeCS.get(), {}, uavs);
 		context->CSSetUnorderedAccessViews(0, MAX_UAVS, NULL_UAVS, nullptr);
 		baked = bedBake.srv.get();
 		context->CSSetShaderResources(BED_BAKE_SLOT, 1, &baked);
+		if constexpr (BRINK_RIM) {
+			ID3D11ShaderResourceView* rim = brinkRim.srv.get();
+			context->CSSetShaderResources(BRINK_RIM_SLOT, 1, &rim);
+		}
 		bedBakeGridMin[0] = prevGridMin[0];
 		bedBakeGridMin[1] = prevGridMin[1];
 		bedBakeDirty = false;

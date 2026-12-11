@@ -164,17 +164,26 @@ RWStructuredBuffer<uint> FallDrained : register(u3);  // This sub-step's counter
 StructuredBuffer<uint> FallTaken : register(t22);     // What the other level banked for this level's landings, taken for this sub-step
 RWStructuredBuffer<uint> FallBankOut : register(u4);  // The other level's bank
 #	endif
+#	if SWE_BRINK_RIM
+Texture2D<uint> BrinkRim : register(t23);  // WaterBedBakeCS: the cell's rim brink, its slot + 1 (0: none)
+#	endif
 
 /**
- * @brief A2/A4 at one flowable cell of body level a_level: the first brink whose foot holds it takes all that stands over
- * that level into its counter (floored to whole units, so counter and water agree); each landing of its body pours its
- * share of its brink's last counter (a spring: its discharge) by its weight over its weight sum, momentum mixed exactly;
+ * @brief A2/A4 at one flowable cell of body level a_level: the first brink whose foot holds it (SWE_BRINK_RIM: a_rim, the
+ * brink whose rim it is) takes all that stands over that level into its counter (floored to whole units, so counter and
+ * water agree); each landing of its body pours its share of its brink's last counter (a spring: its discharge) by its weight over its weight sum, momentum mixed exactly;
  * a landing that may sink takes its pour back evenly from its body's wet cells unless the body reaches the sponge.
  */
-void FallExact(float2 a_worldPos, float a_level, float a_bed, bool a_sinkCell, inout float a_depth, inout float2 a_velocity)
+void FallExact(float2 a_worldPos, float a_level, float a_bed, bool a_sinkCell,
+#	if SWE_BRINK_RIM
+	uint a_rim,
+#	endif
+	inout float a_depth, inout float2 a_velocity)
 {
 	const float area = CellSize * CellSize;
+#	if !SWE_BRINK_RIM
 	bool owned = false;
+#	endif
 	float added = 0.0;
 	float2 momentum = 0.0;
 	float sink = 0.0;
@@ -188,10 +197,15 @@ void FallExact(float2 a_worldPos, float a_level, float a_bed, bool a_sinkCell, i
 			continue;
 #	endif
 		if (c.Kind <= 0.0) {
+#	if SWE_BRINK_RIM
+			if (a_rim != i + 1)
+				continue;
+#	else
 			float foot;
 			if (owned || !FallFoot(c, a_worldPos, BRINK_COVER, foot))
 				continue;
 			owned = true;
+#	endif
 #	if SWE_FALL_BANK
 			// Into its group's counter, less the share its group's landings on the other level pour (float(units) may round up)
 			const uint units = uint(floor(min(max(a_bed + a_depth - a_level, 0.0), a_depth) * area / FallUnit * FALL_SCALE));
@@ -425,7 +439,11 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 
 	// The falls pour water onto their landings and take it at their brinks
 #if SWE_FALL_EXACT
+#	if SWE_BRINK_RIM
+	FallExact(worldPos, baked.w, bed, SinkCell(logical, DepthIn[id]), BrinkRim[id], depth, velocity);
+#	else
 	FallExact(worldPos, baked.w, bed, SinkCell(logical, DepthIn[id]), depth, velocity);
+#	endif
 #else
 #	if SWE_FLOWABLE
 	// Every cell here is flowable; FallPour matches its body's level

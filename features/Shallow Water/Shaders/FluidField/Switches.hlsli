@@ -164,6 +164,21 @@ bool HasLevel(float a_coverage) { return a_coverage > 0.5 * (PAST_CREST + NO_LEV
 #	define SWE_FALL_BANK 0
 #endif
 
+// Rim outlet: the bed bake cuts the cells past a brink's crest line within its half-width out of its body (vanilla's plane
+// overhangs the lip, and water stood on the falls' face there); the body cells beside them are that brink's rim (one brink
+// per cell, the nearest), the only cells it drains. Needs SWE_FALL_EXACT (0: a brink drains a disc of three half-widths, the
+// first in the list owning a cell). ShallowWaterSolver::BRINK_RIM mirrors it the same way. Read by WaterBedBakeCS and WaterForcesCS
+#if defined(SWE_BRINK_RIM) && SWE_BRINK_RIM && !SWE_FALL_EXACT
+#	error SWE_BRINK_RIM needs SWE_FALL_EXACT: set ShallowWaterSolver::BRINK_RIM to false with it
+#endif
+#ifndef SWE_BRINK_RIM
+#	define SWE_BRINK_RIM 1
+#endif
+#if !SWE_FALL_EXACT
+#	undef SWE_BRINK_RIM
+#	define SWE_BRINK_RIM 0
+#endif
+
 // D1: davo's surf/swash waterline (ShoreSurf ComposeSurf) fades inside the simulation on every water type, not only rivers
 // (the lake seam). 0: rivers only
 #ifndef SWE_SURF_SIM_FADE

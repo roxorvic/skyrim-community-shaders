@@ -387,7 +387,8 @@ namespace
 		const auto path = std::filesystem::path("Data\\Shaders\\FluidField") / a_fileName;
 		// The switches the solver mirrors come from it, so the two cannot disagree (Switches.hlsli fails the compile instead)
 		using Solver = FluidFieldSim::ShallowWaterSolver;
-		const std::vector<std::pair<const char*, const char*>> defines{ { "SWE_FALL_EXACT", Solver::FALL_EXACT ? "1" : "0" }, { "SWE_FALL_BANK", Solver::FALL_BANK ? "1" : "0" } };
+		const std::vector<std::pair<const char*, const char*>> defines{ { "SWE_FALL_EXACT", Solver::FALL_EXACT ? "1" : "0" }, { "SWE_FALL_BANK", Solver::FALL_BANK ? "1" : "0" },
+			{ "SWE_BRINK_RIM", Solver::BRINK_RIM ? "1" : "0" } };
 		if (!globals::state->IsDeveloperMode())
 			return reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(path.c_str(), defines, "cs_5_0"));
 		winrt::com_ptr<ID3DBlob> blob;
@@ -1394,9 +1395,19 @@ void FluidFieldShallowWater::BuildFallLinks(WaterLevel& a_level, bool a_near)
 		(nearWater.gridMin[1] + static_cast<float>(settings.WaterResolution)) * nearCell - NEAR_SPONGE_WIDTH };
 	const auto ownedHere = [&](const FluidFieldSim::WaterFallCurrent& a_current) {
 		// The foot's reach (WaterFalls.hlsli): FOOT_COVER = 9 radii² of the half-width or FALL_FOOT = 48, past FOOT_AHEAD of FALL_FOOT
-		const float r = 3.0f * std::max(a_current.halfWidth, 48.0f) + 24.0f;
-		const bool inNear = !settings.FarWater || (a_current.position[0] - r >= lo[0] && a_current.position[0] + r <= hi[0] &&
-													  a_current.position[1] - r >= lo[1] && a_current.position[1] + r <= hi[1]);
+		float centre[2] = { a_current.position[0], a_current.position[1] };
+		float r[2];
+		r[0] = r[1] = 3.0f * std::max(a_current.halfWidth, 48.0f) + 24.0f;
+		if (Solver::BRINK_RIM && a_current.kind <= 0.0f) {
+			// A brink's rim (WaterBedBakeCS): a cell either side of its cut, CUT_REACH = 256 past its crest, out to LIP_REACH = 4 half-widths
+			const float along = 128.0f + nearCell, across = 4.0f * a_current.halfWidth + nearCell;
+			const float dx = std::abs(a_current.direction[0]), dy = std::abs(a_current.direction[1]);
+			for (int k = 0; k < 2; k++)
+				centre[k] += a_current.direction[k] * 128.0f;
+			r[0] = dx * along + dy * across;
+			r[1] = dy * along + dx * across;
+		}
+		const bool inNear = !settings.FarWater || (centre[0] - r[0] >= lo[0] && centre[0] + r[0] <= hi[0] && centre[1] - r[1] >= lo[1] && centre[1] + r[1] <= hi[1]);
 		return inNear == a_near;
 	};
 	constexpr float LEVEL_MATCH = 64.0f;  // FALL_LEVEL_MATCH: one body
