@@ -494,6 +494,12 @@ void Churn(float2 p, float eta, float depth, float2 flow, float a_cover, inout f
 	if (noLevel)
 		coverage = NO_LEVEL;
 #endif
+#if SWE_NOT_SIMS
+	// No body in the map here (sea, a too-steep plane), or outside the data box (the map wraps there): not the sim's water
+	const float2 worldPos = CellWorldPos(logical);
+	if (noLevel && (any(worldPos < DataMin) || any(worldPos > DataMax) || !HasWater(NearbyVanillaLevel(worldPos))))
+		coverage = NOT_SIMS;
+#endif
 
 	SurfaceOut[id] = float4(slope, height, coverage);
 	// Foam blurred with its four neighbours so single cells do not sparkle

@@ -159,8 +159,32 @@ namespace FluidField
 			[unroll] for (int i = 0; i < 2; i++)
 			{
 				const float w = (i ? t.x : 1.0 - t.x) * (j ? t.y : 1.0 - t.y);
+#	if SWE_NOT_SIMS
+				// A NOT_SIMS cell keeps the plane: that water is PBR Water's
+				const float coverage = a_tex.Load(int3((c + int2(i, j)) & mask, 0)).w;
+				share += coverage > 0.5 * (PAST_CREST - 1.0) || coverage < 0.5 * (NO_LEVEL + NOT_SIMS) ? w : 0.0;
+#	else
 				share += a_tex.Load(int3((c + int2(i, j)) & mask, 0)).w > 0.5 * (PAST_CREST - 1.0) ? w : 0.0;
+#	endif
 			}
+		}
+		return share;
+	}
+#endif
+
+#if SWE_NOT_SIMS
+	/** The share (0 to 1) of a level's cells round a cell position that are the sim's (WaterOutputCS: coverage not NOT_SIMS). */
+	float SimsCells(Texture2D<float4> a_tex, Level a_level, float2 a_cellPosition)
+	{
+		const int mask = a_level.GridRes - 1;
+		const int2 c = int2(floor(a_cellPosition));
+		const float2 t = a_cellPosition - float2(c);
+		float share = 0.0;
+		[unroll] for (int k = 0; k < 4; k++)
+		{
+			const int2 o = int2(k & 1, k >> 1);
+			const float w = (o.x ? t.x : 1.0 - t.x) * (o.y ? t.y : 1.0 - t.y);
+			share += a_tex.Load(int3((c + o) & mask, 0)).w > 0.5 * (NO_LEVEL + NOT_SIMS) ? w : 0.0;
 		}
 		return share;
 	}
@@ -403,7 +427,20 @@ namespace FluidField
 	 * shores or rocks, where the sim's surface is what the water must follow. */
 	float AreaWeight(float2 a_worldXY)
 	{
+#if SWE_NOT_SIMS
+		// Only over the sim's own cells (NOT_SIMS water is PBR Water's), near cross-faded into far as SampleSurface
+		const Level nearLevel = NearLevel();
+		const Level farLevel = FarLevel();
+		float2 nearCell, farCell;
+		const bool inNear = ToCell(nearLevel, a_worldXY, nearCell);
+		const bool inFar = ToCell(farLevel, a_worldXY, farCell);
+		const float nearShare = inNear ? SimsCells(WaterSurfaceTex, nearLevel, nearCell) : 0.0;
+		const float farShare = inFar ? SimsCells(FarSurfaceTex, farLevel, farCell) : 0.0;
+		const float sims = lerp(farShare, nearShare, inNear ? (inFar ? NearWeight(nearLevel, a_worldXY) : 1.0) : 0.0);
+		return max(LevelInside(nearLevel, a_worldXY), LevelInside(farLevel, a_worldXY)) * SharedData::fluidFieldSettings.Fade * sims;
+#else
 		return max(LevelInside(NearLevel(), a_worldXY), LevelInside(FarLevel(), a_worldXY)) * SharedData::fluidFieldSettings.Fade;
+#endif
 	}
 }
 

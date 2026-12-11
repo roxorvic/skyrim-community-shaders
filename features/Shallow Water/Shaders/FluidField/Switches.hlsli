@@ -60,6 +60,19 @@ static const float NO_LEVEL_HEIGHT = -30000.0;
 bool HasLevel(float a_coverage) { return a_coverage > 0.5 * (PAST_CREST + NO_LEVEL); }
 #endif
 
+// With SWE_NO_LEVEL: NO_LEVEL only where the water map has a body (the sim ended its own water); a cell without one (sea
+// planes left out of the map, too-steep tilted planes) is coverage NOT_SIMS, whose water is left to PBR Water alone
+// (FluidShare 0 there). Read by WaterOutputCS and WaterSurface
+#ifndef SWE_NOT_SIMS
+#	define SWE_NOT_SIMS 1
+#endif
+#if !SWE_NO_LEVEL
+#	undef SWE_NOT_SIMS
+#	define SWE_NOT_SIMS 0
+#endif
+// (a macro, not a static: a shared static changes unrelated shaders' bytecode)
+#define NOT_SIMS -8.0
+
 // The sim's plane end (past a falls' crest, beyond FluidHeightLimit, with SWE_NO_LEVEL where it has no water) is a discard in
 // both water passes, beside PBR Water's AboveWaterline, so the stencil's depth never hides the water behind a plane the
 // colour pass leaves empty (0: SimFilm cuts the film in the colour pass only). Read by PBRWaterSim, PBRWaterSimShading and Water.hlsl
