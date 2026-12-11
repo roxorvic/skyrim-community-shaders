@@ -2,6 +2,11 @@
 
 RWTexture2D<uint> Below : register(u0);
 RWTexture2D<uint> Above : register(u1);
+#if SWE_BED_TWO_PLANE
+RWTexture2D<uint> BelowHi : register(u4);  // The keys round the upper plane (waterline + HI_MARGIN)
+RWTexture2D<uint> AboveHi : register(u5);
+RWTexture2D<uint> Land : register(u6);  // The landscape's key (its highest fragment)
+#endif
 
 struct VSOut
 {
@@ -27,8 +32,22 @@ void PSMain(VSOut a_in, bool a_front : SV_IsFrontFace)
 	const bool up = (a_front != ((DrawFlags & DRAW_MIRRORED) != 0)) == FRONT_IS_UP;
 	const uint key = HeightKey(a_in.world.z, (up ? KEY_UP : 0) | ((DrawFlags & DRAW_MESH) ? KEY_MESH : 0));
 	const uint2 p = uint2(a_in.position.xy);
+#if SWE_BED_TWO_PLANE
+	const float level = clip - ClipMargin;
+	if (a_in.world.z <= level)
+		InterlockedMax(Below[p], key);
+	else
+		InterlockedMin(Above[p], key);
+	if (a_in.world.z <= level + HI_MARGIN)
+		InterlockedMax(BelowHi[p], key);
+	else
+		InterlockedMin(AboveHi[p], key);
+	if (!(DrawFlags & DRAW_MESH))
+		InterlockedMax(Land[p], key);
+#else
 	if (a_in.world.z <= clip)
 		InterlockedMax(Below[p], key);
 	else
 		InterlockedMin(Above[p], key);
+#endif
 }

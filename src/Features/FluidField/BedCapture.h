@@ -199,6 +199,8 @@ namespace FluidFieldSim
 
 		winrt::com_ptr<ID3D11Texture2D> belowTexture, aboveTexture;
 		winrt::com_ptr<ID3D11UnorderedAccessView> belowUAV, aboveUAV;
+		winrt::com_ptr<ID3D11Texture2D> belowHiTexture, aboveHiTexture, landTexture;  ///< R9: keys round the upper plane, landscape key
+		winrt::com_ptr<ID3D11UnorderedAccessView> belowHiUAV, aboveHiUAV, landUAV;
 		winrt::com_ptr<ID3D11Buffer> drawCB, tileCB, feedbackBuffer;
 		winrt::com_ptr<ID3D11UnorderedAccessView> feedbackUAV;
 		winrt::com_ptr<ID3D11VertexShader> vertexShader;

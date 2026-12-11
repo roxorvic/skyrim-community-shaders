@@ -4,6 +4,11 @@ RWTexture2D<uint> Below : register(u0);
 RWTexture2D<uint> Above : register(u1);
 RWTexture2D<float4> Obstacles : register(u2);  // The solver's bed lattice (WaterCommon.hlsli ObstacleMap layout)
 RWByteAddressBuffer Feedback : register(u3);   // The tile's lattice points with water, and of them those left unknown
+#if SWE_BED_TWO_PLANE
+RWTexture2D<uint> BelowHi : register(u4);  // BedCaptureDraw's keys round the upper plane and the landscape key
+RWTexture2D<uint> AboveHi : register(u5);
+RWTexture2D<uint> Land : register(u6);
+#endif
 
 // One lattice point: the upper median of its valid samples (holes and single-sample spikes vanish), kind 0 under half valid
 [numthreads(8, 8, 1)] void main(uint2 id : SV_DispatchThreadID) {
@@ -19,8 +24,13 @@ RWByteAddressBuffer Feedback : register(u3);   // The tile's lattice points with
 			float height;
 			uint kind;
 			const float2 world = TileMin + (float2(p) + 0.5) * step;
+#if SWE_BED_TWO_PLANE
+			if (!ClassifyTwoPlane(Below[p], Above[p], BelowHi[p], AboveHi[p], Land[p], ClipLevel(world) - ClipMargin, height, kind))
+				continue;
+#else
 			if (!ClassifySample(Below[p], Above[p], ClipLevel(world), world, height, kind))
 				continue;
+#endif
 			// Insertion into the sorted list
 			uint at = count++;
 			[unroll] for (uint k = 8; k > 0; k--)

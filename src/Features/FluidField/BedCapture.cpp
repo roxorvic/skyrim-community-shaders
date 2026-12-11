@@ -126,7 +126,7 @@ namespace FluidFieldSim
 		/**
 		 * @brief Exactly the pipeline state CaptureTile and Update bind, saved before and put back after.
 		 * IA: layout, topology, VB0, IB. VS, GS, HS, DS, PS: shader; VS and PS CB0-1; PS SRV0. RS: state, viewports.
-		 * OM: RTVs, DSV, depth-stencil and blend state, UAVs (the capture unbinds all of them). CS: shader, CB1, SRV0, UAV0-3.
+		 * OM: RTVs, DSV, depth-stencil and blend state, UAVs (the capture unbinds all of them). CS: shader, CB1, SRV0, UAV0-6.
 		 * Keep in sync with CaptureTile's bindings.
 		 */
 		struct CaptureStateBackup
@@ -169,7 +169,7 @@ namespace FluidFieldSim
 			ID3D11ComputeShader* cs = nullptr;
 			ID3D11Buffer* csCB[1]{};
 			ID3D11ShaderResourceView* csSRV[1]{};
-			ID3D11UnorderedAccessView* csUAVs[4]{};
+			ID3D11UnorderedAccessView* csUAVs[7]{};
 
 			void Save(ID3D11DeviceContext* c)
 			{
@@ -194,7 +194,7 @@ namespace FluidFieldSim
 				c->CSGetShader(&cs, nullptr, nullptr);
 				c->CSGetConstantBuffers(1, 1, csCB);
 				c->CSGetShaderResources(0, 1, csSRV);
-				c->CSGetUnorderedAccessViews(0, 4, csUAVs);
+				c->CSGetUnorderedAccessViews(0, 7, csUAVs);
 			}
 
 			void Restore(ID3D11DeviceContext* c)
@@ -222,7 +222,7 @@ namespace FluidFieldSim
 				c->CSSetShader(cs, nullptr, 0);
 				c->CSSetConstantBuffers(1, 1, csCB);
 				c->CSSetShaderResources(0, 1, csSRV);
-				c->CSSetUnorderedAccessViews(0, 4, csUAVs, nullptr);
+				c->CSSetUnorderedAccessViews(0, 7, csUAVs, nullptr);
 			}
 		};
 
@@ -241,7 +241,7 @@ namespace FluidFieldSim
 
 	bool BedCapture::EnsureResources(ID3D11Device* a_device)
 	{
-		if (vertexShader && pixelShader && resolveShader && belowUAV && aboveUAV)
+		if (vertexShader && pixelShader && resolveShader && belowUAV && aboveUAV && belowHiUAV && aboveHiUAV && landUAV)
 			return true;
 		const std::filesystem::path root("Data\\Shaders\\FluidField");
 		const auto draw = (root / "BedCaptureDraw.hlsl").wstring();
@@ -262,6 +262,8 @@ namespace FluidFieldSim
 		const D3D11_UNORDERED_ACCESS_VIEW_DESC view{ .Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D };
 		bool ok = SUCCEEDED(a_device->CreateTexture2D(&texture, nullptr, belowTexture.put())) && SUCCEEDED(a_device->CreateTexture2D(&texture, nullptr, aboveTexture.put())) &&
 		          SUCCEEDED(a_device->CreateUnorderedAccessView(belowTexture.get(), &view, belowUAV.put())) && SUCCEEDED(a_device->CreateUnorderedAccessView(aboveTexture.get(), &view, aboveUAV.put()));
+		for (auto [tex, uav] : { std::pair{ &belowHiTexture, &belowHiUAV }, { &aboveHiTexture, &aboveHiUAV }, { &landTexture, &landUAV } })
+			ok = ok && SUCCEEDED(a_device->CreateTexture2D(&texture, nullptr, tex->put())) && SUCCEEDED(a_device->CreateUnorderedAccessView(tex->get(), &view, uav->put()));
 		const auto constants = [&](uint32_t a_size, winrt::com_ptr<ID3D11Buffer>& a_buffer) {
 			const D3D11_BUFFER_DESC desc{ .ByteWidth = a_size, .Usage = D3D11_USAGE_DYNAMIC, .BindFlags = D3D11_BIND_CONSTANT_BUFFER, .CPUAccessFlags = D3D11_CPU_ACCESS_WRITE };
 			return SUCCEEDED(a_device->CreateBuffer(&desc, nullptr, a_buffer.put()));
@@ -287,6 +289,12 @@ namespace FluidFieldSim
 		Name(aboveTexture.get(), "FluidField::BedCapture Above");
 		Name(belowUAV.get(), "FluidField::BedCapture Below UAV");
 		Name(aboveUAV.get(), "FluidField::BedCapture Above UAV");
+		Name(belowHiTexture.get(), "FluidField::BedCapture Below Hi");
+		Name(aboveHiTexture.get(), "FluidField::BedCapture Above Hi");
+		Name(landTexture.get(), "FluidField::BedCapture Land");
+		Name(belowHiUAV.get(), "FluidField::BedCapture Below Hi UAV");
+		Name(aboveHiUAV.get(), "FluidField::BedCapture Above Hi UAV");
+		Name(landUAV.get(), "FluidField::BedCapture Land UAV");
 		Name(drawCB.get(), "FluidField::BedCapture Draw CB");
 		Name(tileCB.get(), "FluidField::BedCapture Tile CB");
 		Name(feedbackBuffer.get(), "FluidField::BedCapture Feedback");
@@ -322,6 +330,8 @@ namespace FluidFieldSim
 		aboveTexture = nullptr;
 		belowUAV = nullptr;
 		aboveUAV = nullptr;
+		belowHiTexture = aboveHiTexture = landTexture = nullptr;
+		belowHiUAV = aboveHiUAV = landUAV = nullptr;
 		drawCB = nullptr;
 		tileCB = nullptr;
 		feedbackBuffer = nullptr;
@@ -703,6 +713,9 @@ namespace FluidFieldSim
 		const UINT all[4]{ ~0u, ~0u, ~0u, ~0u };
 		a_context->ClearUnorderedAccessViewUint(belowUAV.get(), none);
 		a_context->ClearUnorderedAccessViewUint(aboveUAV.get(), all);
+		a_context->ClearUnorderedAccessViewUint(belowHiUAV.get(), none);
+		a_context->ClearUnorderedAccessViewUint(aboveHiUAV.get(), all);
+		a_context->ClearUnorderedAccessViewUint(landUAV.get(), none);
 		a_context->ClearUnorderedAccessViewUint(feedbackUAV.get(), none);
 
 		a_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -717,8 +730,9 @@ namespace FluidFieldSim
 		a_context->RSSetViewports(1, &viewport);
 		a_context->OMSetDepthStencilState(depthOff.get(), 0);
 		a_context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
-		ID3D11UnorderedAccessView* capture[2]{ belowUAV.get(), aboveUAV.get() };
-		a_context->OMSetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 0, 2, capture, nullptr);
+		// Slots as BedCaptureDraw.hlsl / BedResolveCS.hlsl (2-3 are the resolve's own)
+		ID3D11UnorderedAccessView* capture[7]{ belowUAV.get(), aboveUAV.get(), nullptr, nullptr, belowHiUAV.get(), aboveHiUAV.get(), landUAV.get() };
+		a_context->OMSetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 0, 7, capture, nullptr);
 
 		lastDraws = 0;
 		lastTile = a_tile;
@@ -760,12 +774,12 @@ namespace FluidFieldSim
 		a_context->CSSetShader(resolveShader.get(), nullptr, 0);
 		a_context->CSSetConstantBuffers(1, 1, &buffers[1]);
 		a_context->CSSetShaderResources(0, 1, &a_in.waterMap);
-		ID3D11UnorderedAccessView* resolve[4]{ belowUAV.get(), aboveUAV.get(), a_obstacles, feedbackUAV.get() };
-		a_context->CSSetUnorderedAccessViews(0, 4, resolve, nullptr);
+		ID3D11UnorderedAccessView* resolve[7]{ belowUAV.get(), aboveUAV.get(), a_obstacles, feedbackUAV.get(), belowHiUAV.get(), aboveHiUAV.get(), landUAV.get() };
+		a_context->CSSetUnorderedAccessViews(0, 7, resolve, nullptr);
 		a_context->Dispatch(TILE / 8, TILE / 8, 1);
-		ID3D11UnorderedAccessView* noUAVs[4]{};
+		ID3D11UnorderedAccessView* noUAVs[7]{};
 		ID3D11ShaderResourceView* noSRV = nullptr;
-		a_context->CSSetUnorderedAccessViews(0, 4, noUAVs, nullptr);
+		a_context->CSSetUnorderedAccessViews(0, 7, noUAVs, nullptr);
 		// A slot still in flight is skipped: that tile just goes unmeasured
 		if (auto& slot = feedback[feedbackNext]; !slot.used) {
 			a_context->CopyResource(slot.staging.get(), feedbackBuffer.get());

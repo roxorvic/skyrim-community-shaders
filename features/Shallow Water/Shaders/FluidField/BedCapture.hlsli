@@ -110,7 +110,6 @@ bool ClassifySample(uint a_below, uint a_above, float a_clip, float2 a_world, ou
 		a_kind = 1;
 		return true;
 	}
-#if SWE_BED_LAND_ABOVE
 	// shortcut: the map's bed is bilinear at 64 u (+-3.3 u vs the drawn land), so land within that of the clip may read either side; both are dry ground at the water's level, upgrade with an exact landscape key (R9)
 	float landBed;
 	if (MapBed(a_world, landBed) && landBed > a_clip) {
@@ -118,7 +117,6 @@ bool ClassifySample(uint a_below, uint a_above, float a_clip, float2 a_world, ou
 		a_kind = 1;
 		return true;
 	}
-#endif
 #if SWE_BED_FLOOR
 	float mapBed;
 	if (a_below != KEY_NONE_BELOW && (a_below & KEY_MESH) && MapBed(a_world, mapBed) && KeyHeight(a_below) < mapBed)
@@ -151,5 +149,47 @@ bool ClassifySample(uint a_below, uint a_above, float a_clip, float2 a_world, ou
 	a_kind = (a_below & KEY_MESH) ? 2 : 1;
 	return true;
 }
+
+#if SWE_BED_TWO_PLANE
+static const float HI_MARGIN = 64.0;  // The upper plane over the waterline (the falls level match): a solid reaching it is a wall
+
+/** Inside a solid at a plane: the nearest face above faces up, the nearest below faces down, or the landscape is above it */
+bool InsideAt(uint a_below, uint a_above, uint a_land, float a_plane)
+{
+	return (a_above != KEY_NONE_ABOVE && (a_above & KEY_UP)) || (a_below != KEY_NONE_BELOW && !(a_below & KEY_UP)) ||
+	       (a_land != KEY_NONE_BELOW && KeyHeight(a_land) > a_plane);
+}
+
+/**
+ * @brief R9: one sample's bed from its keys at the waterline (lo) and at lo + HI_MARGIN (hi). Solid at both: a wall (kind 3).
+ * Solid at lo only: the solid's real top, the nearest surface under hi. Solid at neither (docks, bridges, overhang lips,
+ * anything wholly above the water): ignored, the bed is the nearest surface under lo, where a mesh face under the landscape
+ * is buried and gives the land's (SWE_BED_FLOOR). False where there is no water near or nothing was drawn.
+ */
+bool ClassifyTwoPlane(uint a_below, uint a_above, uint a_belowHi, uint a_aboveHi, uint a_land, float a_level, out float a_height, out uint a_kind)
+{
+	a_height = 0.0;
+	a_kind = 0;
+	if (!HasWater(a_level))
+		return false;
+	const float hi = a_level + HI_MARGIN;
+	const bool solidLo = InsideAt(a_below, a_above, a_land, a_level);
+	if (solidLo && (InsideAt(a_belowHi, a_aboveHi, a_land, hi) || a_belowHi == KEY_NONE_BELOW)) {
+		a_height = hi;
+		a_kind = SWE_BED_INSIDE ? 3 : 2;
+		return true;
+	}
+	uint bed = solidLo ? a_belowHi : a_below;
+#	if SWE_BED_FLOOR
+	if (bed != KEY_NONE_BELOW && (bed & KEY_MESH) && a_land != KEY_NONE_BELOW && KeyHeight(bed) < KeyHeight(a_land))
+		bed = a_land;
+#	endif
+	if (bed == KEY_NONE_BELOW)
+		return false;
+	a_height = KeyHeight(bed);
+	a_kind = (bed & KEY_MESH) ? 2 : 1;
+	return true;
+}
+#endif
 
 #endif
