@@ -31,6 +31,63 @@ static const float FOOT_AHEAD = 0.5;
 // R3: the cells WaterFallSumsCS sums: all of a foot that FallPour pours on (a narrower cut left a landing 1.3 % short of its Q)
 static const float FOOT_COVER = 9.0;
 
+#if SWE_FALL_EXACT
+// Counter units per u³, floored per cell so counter and water agree exactly (harness: 4096; 256 keeps a uint at 1.7e7 u³,
+// 49 m³, per falls and sub-step, with under 2e-5 u of depth left per cell)
+static const float FALL_SCALE = 256.0;
+// Footprints in foot radii² (FOOT_COVER: the whole pour foot), and shape (1 even, 0 the foot's Gaussian)
+static const float BRINK_COVER = FOOT_COVER;
+static const float LANDING_COVER = FOOT_COVER;
+static const float LANDING_EVEN = 0.0;
+static const float SPRING_COVER = FOOT_COVER;
+static const float SPRING_EVEN = 0.0;
+// Landing weights in fixed point, so FallSums can add them atomically
+static const float WEIGHT_SCALE = 4096.0;
+// FallLink.Feeds beside a brink's entry (FallChains): a spring, an outflow, or an end the other level owns
+static const int FALL_SPRING = -1;
+static const int FALL_OUTFLOW = -2;
+static const int FALL_NOT_OWNED = -3;
+
+struct FallLink
+{
+	int Feeds;    // A landing: the brink entry it pours from, or FALL_SPRING. A brink: its first landing, or FALL_OUTFLOW
+	float Share;  // A landing: its part of its brink's counter
+	uint Sink;    // A landing whose body has no brink (A4)
+	float Pad;
+};
+StructuredBuffer<FallLink> FallLinks : register(t20);
+
+/** @brief An entry's foot at a point in its radii²; false outside a_cover or behind a landing's sheet. */
+bool FallFoot(FallCurrent c, float2 a_worldPos, float a_cover, out float a_foot)
+{
+	const float2 d = a_worldPos - c.Position;
+	const float along = dot(d, c.Direction);
+	const float2 across = d - along * c.Direction;
+	const bool ahead = c.Kind > 0.0 && dot(c.Direction, c.Direction) > 0.5;
+	const float reach = c.Kind > 0.0 ? FALL_FOOT : c.HalfWidth;
+	const float out_ = ahead ? along - FOOT_AHEAD * FALL_FOOT : along;
+	a_foot = dot(across, across) / max(c.HalfWidth * c.HalfWidth, 1.0) + out_ * out_ / max(reach * reach, 1.0);
+	return a_foot <= a_cover && !(ahead && along < 0.0);
+}
+
+/** @brief A landing's fixed-point weight at a cell of its body (0 outside its footprint). */
+uint LandingWeight(FallCurrent c, int a_feeds, float2 a_worldPos)
+{
+	const bool spring = a_feeds == FALL_SPRING;
+	float foot;
+	if (!FallFoot(c, a_worldPos, spring ? SPRING_COVER : LANDING_COVER, foot))
+		return 0;
+	return uint(round(WEIGHT_SCALE * ((spring ? SPRING_EVEN : LANDING_EVEN) > 0.5 ? 1.0 : exp(-foot))));
+}
+
+/** @brief A4: a cell counted in its body's wet cells, the same in FallSums and Forces (both read DepthIn). */
+bool SinkCell(int2 a_logical, float a_depthIn)
+{
+	const int2 cell = GridMin + a_logical;
+	return HistoryValid != 0 && all(cell >= PrevGridMin) && all(cell < PrevGridMin + int(GridRes)) && a_depthIn > WetThreshold;
+}
+#endif
+
 /** @brief A landing's impact noise (depth per second) at a position, before its Strength; one-sided in shallow water. */
 float ImpactNoise(float2 a_worldPos, float a_depth)
 {

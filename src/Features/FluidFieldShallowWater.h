@@ -216,6 +216,9 @@ private:
 		uint64_t reachRebuild = 0;           ///< ReachDischarge rebuild the uploaded station index is from
 		uint64_t reachChange = 0;            ///< ReachDischarge change the uploaded reaches are from
 		bool resourceFailed = false;
+		std::vector<FluidFieldSim::WaterFallLink> fallLinks;  ///< A2: this level's links to the falls, as last stepped
+		float fallLogTime = 0.0f;                             ///< Seconds to the next falls balance log (developer mode)
+		uint64_t loggedFallLinks = 0;                         ///< Hash of the cross-level and A4 links last logged
 	};
 	/**
 	 * @brief R8 spin-up (false: the WARMUP_SECONDS warm-up). After a (re)start each level, far first, waits for the reach
@@ -281,11 +284,21 @@ private:
 	std::vector<float> reachFlow;   ///< The flowmap's flow per map texel (ReachDischarge::FlowFromFlowmap)
 	uint64_t reachFlowVersion = 0;  ///< Reach input version reachFlow belongs to
 	FluidFieldSim::VanillaFoam vanillaFoam;
-	std::vector<FluidFieldSim::WaterFallCurrent> fallCurrents;      ///< This step's landings and brinks
-	std::vector<float> fallDischarges;                              ///< Their discharges, m³/s (B4.5)
-	std::vector<FluidFieldSim::ReachDischarge::FallEnds> fallEnds;  ///< The falls' ends, for the reaches
-	std::vector<FluidFieldSim::WaterEmitter> levelEmitters;         ///< This level's emitters: wakes and waterfalls
+	std::vector<FluidFieldSim::WaterFallCurrent> fallCurrents;         ///< This step's landings and brinks
+	std::vector<float> fallDischarges;                                 ///< Their discharges, m³/s (B4.5)
+	std::vector<FluidFieldSim::WaterfallSources::FallLink> fallLinks;  ///< Which top feeds which bottom (A3)
+	std::vector<float> fallDrive;                                      ///< A2: each landing's smoothed pour over its discharge, its Strength (churn)
+	std::vector<FluidFieldSim::ReachDischarge::FallEnds> fallEnds;     ///< The falls' ends, for the reaches
+	std::vector<FluidFieldSim::WaterEmitter> levelEmitters;            ///< This level's emitters: wakes and waterfalls
 
+	/**
+	 * @brief A2/A4: a_level's links to this step's falls. An end belongs to the near level where its whole foot lies inside it
+	 * clear of its sponge, else to the far level (the near level alone owns all without one). A link across levels becomes an
+	 * outflow (brink) and a spring (landing), logged; a landing whose body has no brink may sink.
+	 */
+	void BuildFallLinks(WaterLevel& a_level, bool a_near);
+	/** @brief A2: the level's falls counters as read back: each owned landing's drive, and in developer mode its balance log. */
+	void ReadFallCounters(ID3D11DeviceContext* a_context, WaterLevel& a_level, bool a_near, float a_step, float a_deltaTime);
 	/** @brief Creates a level's GPU resources and shaders as needed; false if it cannot run. */
 	bool EnsureWater(WaterLevel& a_level, uint32_t a_resolution, float a_size, bool a_obstacles);
 	/** @brief Updates one level's water map, then steps it centred on the player. */

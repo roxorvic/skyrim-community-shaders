@@ -120,6 +120,18 @@ bool HasLevel(float a_coverage) { return a_coverage > 0.5 * (PAST_CREST + NO_LEV
 #	define SWE_FLOWABLE 0
 #endif
 
+// A2/A4: each brink cell drains what stands over its body's level into one integer counter per falls; a landing pours the
+// sub-step before's counter over fixed weights (sum 1); no impact noise in the sim; a body with inflow and no brink or sponge
+// in it loses that inflow evenly (0: weir brinks, Q landings, impact noise). Needs SWE_FLOWABLE. ShallowWaterSolver::FALL_EXACT
+// mirrors it: flip both. Read by WaterFallSumsCS and WaterForcesCS
+#ifndef SWE_FALL_EXACT
+#	define SWE_FALL_EXACT 1
+#endif
+#if !SWE_FLOWABLE
+#	undef SWE_FALL_EXACT
+#	define SWE_FALL_EXACT 0
+#endif
+
 // D1: davo's surf/swash waterline (ShoreSurf ComposeSurf) fades inside the simulation on every water type, not only rivers
 // (the lake seam). 0: rivers only
 #ifndef SWE_SURF_SIM_FADE

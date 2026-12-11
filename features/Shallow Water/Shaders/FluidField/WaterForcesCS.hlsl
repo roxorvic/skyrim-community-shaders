@@ -156,9 +156,63 @@ RWTexture2D<float> DepthOut : register(u0);
 RWTexture2D<float2> VelocityOut : register(u1);
 RWTexture2D<float2> CellMapOut : register(u2);
 
-#if SWE_FALL_Q && (SWE_BRINK_COVERAGE || SWE_IMPACT_NEUTRAL)
+#if SWE_FALL_EXACT
+StructuredBuffer<uint> FallSums : register(t18);      // WaterFallSumsCS: per entry, landing weight sum, body wet cells, of them in the sponge
+StructuredBuffer<uint> FallPoured : register(t21);    // The sub-step before's counters: what the landings pour now
+RWStructuredBuffer<uint> FallDrained : register(u3);  // This sub-step's counters (cleared before)
+
+/**
+ * @brief A2/A4 at one flowable cell of body level a_level: the first brink whose foot holds it takes all that stands over
+ * that level into its counter (floored to whole units, so counter and water agree); each landing of its body pours its
+ * share of its brink's last counter (a spring: its discharge) by its weight over its weight sum, momentum mixed exactly;
+ * a landing that may sink takes its pour back evenly from its body's wet cells unless the body reaches the sponge.
+ */
+void FallExact(float2 a_worldPos, float a_level, float a_bed, bool a_sinkCell, inout float a_depth, inout float2 a_velocity)
+{
+	const float area = CellSize * CellSize;
+	bool owned = false;
+	float added = 0.0;
+	float2 momentum = 0.0;
+	float sink = 0.0;
+	for (uint i = 0; i < FallCurrentCount; i++) {
+		const FallCurrent c = FallCurrents[i];
+		const FallLink link = FallLinks[i];
+		if (link.Feeds == FALL_NOT_OWNED || abs(a_level - c.Level) > FALL_LEVEL_MATCH)
+			continue;
+		if (c.Kind <= 0.0) {
+			float foot;
+			if (owned || !FallFoot(c, a_worldPos, BRINK_COVER, foot))
+				continue;
+			owned = true;
+			const uint units = uint(floor(min(max(a_bed + a_depth - a_level, 0.0), a_depth) * area * FALL_SCALE));
+			if (units > 0) {
+				InterlockedAdd(FallDrained[i], units);
+				a_depth -= float(units) / (FALL_SCALE * area);
+			}
+			continue;
+		}
+		const uint weightSum = FallSums[4 * i];
+		if (weightSum == 0)
+			continue;
+		const float volume = link.Feeds >= 0 ? link.Share * float(FallPoured[link.Feeds]) / FALL_SCALE :
+		                                       FallDischarges[i] / (METRES_PER_UNIT * METRES_PER_UNIT * METRES_PER_UNIT) * DeltaTime;
+		const float a = volume * float(LandingWeight(c, link.Feeds, a_worldPos)) / float(weightSum) / area;
+		added += a;
+		momentum += a * c.Direction * (c.Kind * 100.0);
+		const uint wet = FallSums[4 * i + 1];
+		if (link.Sink != 0 && a_sinkCell && wet > 0 && FallSums[4 * i + 2] == 0)
+			sink += volume / (float(wet) * area);
+	}
+	if (added > 0.0) {
+		a_velocity += (momentum - added * a_velocity) / max(a_depth + added, 1e-6);
+		a_depth += added;
+	}
+	a_depth = max(a_depth - sink, 0.0);
+}
+#else
+#	if SWE_FALL_Q && (SWE_BRINK_COVERAGE || SWE_IMPACT_NEUTRAL)
 StructuredBuffer<float2> FallSums : register(t18);  // WaterFallSumsCS: per FallCurrents entry, the foot's weight and weighted noise
-#endif
+#	endif
 
 /**
  * @brief The depth the falls add to (landings) or take from (brinks) a cell per second; a_eta its surface, a_level
@@ -191,42 +245,43 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 			const float force = 1.0 + 0.6 * ValueNoise(float3(a_worldPos / 300.0 - 11.3, SimTime * 0.5));
 			const float push = FALL_IMPACT * force * clamp(hit, -1.0, 1.0);
 			const float w = c.Strength * exp(-foot);
-#if SWE_FALL_Q
+#	if SWE_FALL_Q
 			// Q in units³/s over the foot's Gaussian (its integral π · HalfWidth · FALL_FOOT, the part ahead of the sheet)
 			const float rate = FallDischarges[i] / (METRES_PER_UNIT * METRES_PER_UNIT * METRES_PER_UNIT) * exp(-foot) /
 			                   (PI * max(c.HalfWidth, 1.0) * FALL_FOOT * (ahead ? FOOT_KEPT : 1.0));
-#	if SWE_IMPACT_NEUTRAL
+#		if SWE_IMPACT_NEUTRAL
 			pour += rate + w * (ImpactNoise(a_worldPos, a_depth) - FallSums[i].y / max(FallSums[i].x, 1e-6));
-#	else
+#		else
 			pour += rate + w * (push < 0.0 ? push * saturate(a_depth / IMPACT_DEEP) : push);
-#	endif
+#		endif
 			a_carry += c.Direction * (c.Kind * 100.0) * rate;
 			a_carryWeight += rate;
-#else
+#	else
 			pour += w * (FALL_POUR + (push < 0.0 ? push * saturate(a_depth / IMPACT_DEEP) : push));
 			a_carry += c.Direction * (c.Kind * 100.0 * FALL_CARRY) * w;
 			a_carryWeight += w;
-#endif
+#	endif
 		} else {
-#if SWE_FALL_Q
+#	if SWE_FALL_Q
 			// Weir over its width 2 · HalfWidth, spread over the brink's disc (integral π HalfWidth²), all in metres
 			const float width = 2.0 * max(c.HalfWidth, 1.0) * METRES_PER_UNIT;
 			const float q = FallDischarges[i] / width;
 			const float criticalDepth = pow(q * q / GRAVITY_SI, 1.0 / 3.0);
 			const float head = max(a_eta - (c.Level - 1.5 * criticalDepth / METRES_PER_UNIT), 0.0) * METRES_PER_UNIT;
 			const float drain = 0.5443311 * sqrt(GRAVITY_SI) * pow(head, 1.5) * width;  // (2/3)^{3/2} √g H^{3/2} · width, m³/s
-#	if SWE_BRINK_COVERAGE
+#		if SWE_BRINK_COVERAGE
 			pour -= drain / (METRES_PER_UNIT * METRES_PER_UNIT * METRES_PER_UNIT) * exp(-foot) / max(FallSums[i].x * CellSize * CellSize, 1.0);
-#	else
+#		else
 			pour -= drain / (METRES_PER_UNIT * METRES_PER_UNIT * METRES_PER_UNIT) * exp(-foot) / (PI * max(c.HalfWidth * c.HalfWidth, 1.0));
-#	endif
-#else
+#		endif
+#	else
 			pour -= FALL_DRAIN * exp(-foot) * max(a_eta - (a_level - BRINK_DROP), 0.0);
-#endif
+#	endif
 		}
 	}
 	return pour;
 }
+#endif
 
 [numthreads(FLUIDFIELD_GROUP_SIZE, FLUIDFIELD_GROUP_SIZE, 1)] void main(uint2 id : SV_DispatchThreadID) {
 	if (any(id >= GridRes))
@@ -344,28 +399,32 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 #endif
 
 	// The falls pour water onto their landings and take it at their brinks
-#if SWE_FLOWABLE
+#if SWE_FALL_EXACT
+	FallExact(worldPos, baked.w, bed, SinkCell(logical, DepthIn[id]), depth, velocity);
+#else
+#	if SWE_FLOWABLE
 	// Every cell here is flowable; FallPour matches its body's level
 	const float fallLevel = baked.w;
 	{
-#else
+#	else
 	const float fallLevel = map.y;
 	if (vanillaWet) {
-#endif
+#	endif
 		float2 fallCarry;
 		float fallCarryWeight;
 		const float before = depth;
 		depth = max(depth + FallPour(worldPos, fallLevel, bed + depth, depth, fallCarry, fallCarryWeight) * DeltaTime, 0.0);
-#if SWE_FALL_Q
+#	if SWE_FALL_Q
 		// The poured water's momentum, mixed exactly: v += dm / (m + dm) · (V_in − v)
 		const float added = fallCarryWeight * DeltaTime;
 		if (added > 0.0)
 			velocity += added / max(before + added, 1e-6) * (fallCarry / fallCarryWeight - velocity);
-#else
+#	else
 		if (fallCarryWeight > 1e-3)
 			velocity = lerp(velocity, fallCarry / fallCarryWeight, saturate(FALL_CARRY_RATE * min(fallCarryWeight, 1.0) * DeltaTime));
-#endif
+#	endif
 	}
+#endif
 
 #if !SPONGE_ONLY
 	if (kept)

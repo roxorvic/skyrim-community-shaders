@@ -1,9 +1,47 @@
-// Fluid Field water, before Forces each sub-step: per falls entry (one group each), over the grid's cells that its foot
+// Fluid Field water, before Forces each sub-step (SWE_FALL_EXACT 0): per falls entry (one group each), over the grid's cells that its foot
 // covers (up to FOOT_COVER) and that are vanilla-wet at its level, the sum of the foot's Gaussian (x) and, for a landing,
 // of that weight times its impact noise on vanilla's depth (y). Forces normalises the brink's drain and centres the
 // landing's noise with them; the noise moves with SimTime, so this runs every sub-step.
 
 #include "FluidField/WaterFalls.hlsli"
+
+#if SWE_FALL_EXACT
+// A2/A4 (SWE_FALL_EXACT), over the grid: per landing (4 uints per entry), x its weight sum over the flowable cells of its
+// body in its footprint (WEIGHT_SCALE), y its body's wet cells (SinkCell) when it may sink (FallLink.Sink), z of those
+// the ones in the sponge (the body has an outlet there). Cleared before; Forces reads it in the same sub-step
+Texture2D<float> DepthIn : register(t0);
+RWStructuredBuffer<uint> FallSums : register(u3);
+
+[numthreads(FLUIDFIELD_GROUP_SIZE, FLUIDFIELD_GROUP_SIZE, 1)] void main(uint2 id : SV_DispatchThreadID) {
+	if (any(id >= GridRes))
+		return;
+	const int2 logical = StorageToLogical(id);
+	const float2 p = CellWorldPos(logical);
+#	if SWE_RUNTIME_Q
+	if (any(p < DataMin) || any(p > DataMax))
+		return;
+#	endif
+	const float level = BedBake[id].w;
+	if (!HasWater(level))
+		return;
+	const bool wet = SinkCell(logical, DepthIn[id]);
+	const bool edge = EdgeWeight(logical) > 0.0;
+	for (uint i = 0; i < FallCurrentCount; i++) {
+		const FallCurrent c = FallCurrents[i];
+		const FallLink link = FallLinks[i];
+		if (c.Kind <= 0.0 || link.Feeds == FALL_NOT_OWNED || abs(level - c.Level) > FALL_LEVEL_MATCH)
+			continue;
+		const uint w = LandingWeight(c, link.Feeds, p);
+		if (w > 0)
+			InterlockedAdd(FallSums[4 * i], w);
+		if (link.Sink != 0 && wet) {
+			InterlockedAdd(FallSums[4 * i + 1], 1);
+			if (edge)
+				InterlockedAdd(FallSums[4 * i + 2], 1);
+		}
+	}
+}
+#else
 
 RWStructuredBuffer<float2> FallSums : register(u3);
 
@@ -31,10 +69,10 @@ groupshared float2 Partial[64];
 			const float foot = dot(across, across) / max(c.HalfWidth * c.HalfWidth, 1.0) + out_ * out_ / (reach * reach);
 			if (foot > FOOT_COVER)
 				continue;
-#if SWE_RUNTIME_Q
+#	if SWE_RUNTIME_Q
 			if (any(p < DataMin) || any(p > DataMax))
 				continue;
-#endif
+#	endif
 			const float2 map = SampleWaterMap(p);
 			float bed = map.x;
 			float detailBed;
@@ -57,3 +95,4 @@ groupshared float2 Partial[64];
 	if (index == 0 && i < FallCurrentCount)
 		FallSums[i] = Partial[0];
 }
+#endif

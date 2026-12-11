@@ -363,7 +363,7 @@ void FluidFieldShallowWater::Prepass()
 	{
 		// D22: the falls over the whole simulated area, far level included
 		const float simulated = 0.5f * (settings.FarWater ? settings.WaterSize * settings.FarWaterScale : settings.WaterSize);
-		fallSources.Update(water, playerPos.x, playerPos.y, simulated);
+		fallSources.Update(water, playerPos.x, playerPos.y, simulated, &field.GetLandscape());
 	}
 	if (settings.ReplaceVanillaFoam) {
 		// The simulated area, less the fade toward vanilla at its edge
@@ -1204,6 +1204,18 @@ void FluidFieldShallowWater::StepWater(ID3D11DeviceContext* a_context, WaterLeve
 	fallDischarges.clear();
 	fallSources.AppendDischarges(fallDischarges, settings.FallPush, reaches.GetFallDischarges());
 	params.fallDischarges = fallDischarges;
+	fallLinks.clear();
+	fallSources.AppendLinks(fallLinks, settings.FallPush);
+	BuildFallLinks(a_level, a_near);
+	params.fallLinks = a_level.fallLinks;
+	if constexpr (FluidFieldSim::ShallowWaterSolver::FALL_EXACT) {
+		// A2: no impact noise in the sim; a landing's Strength is its drive (the churn's, look only)
+		if (fallDrive.size() != fallCurrents.size())
+			fallDrive.assign(fallCurrents.size(), 0.0f);
+		for (std::size_t i = 0; i < fallCurrents.size(); i++)
+			if (fallCurrents[i].kind > 0.0f)
+				fallCurrents[i].strength = fallDrive[i];
+	}
 	// Snapped, so it changes rarely: last frame's copies are read against the RefZ they were written with
 	const float refZ = 256.0f * std::round(a_playerPos.z / 256.0f);
 	params.refZ = refZ;
@@ -1322,6 +1334,8 @@ void FluidFieldShallowWater::StepWater(ID3D11DeviceContext* a_context, WaterLeve
 		wrap("Water Reach", [&] { levelSolver.Reach(a_context); });  // Once a frame, before the sub-steps
 	for (uint i = 0; i < substeps; i++)
 		levelSolver.Step(a_context, grid, params, emitters, wrap);
+	if (FluidFieldSim::ShallowWaterSolver::FALL_EXACT && substeps > 0)
+		ReadFallCounters(a_context, a_level, a_near, step, a_deltaTime);
 
 	globals::profiler->BeginPass(a_near ? "FluidFieldShallowWater::Water Output" : "FluidFieldShallowWater::Far Water Output");
 	const bool wrote = levelSolver.WriteOutputs(a_context);
@@ -1350,4 +1364,109 @@ void FluidFieldShallowWater::StepWater(ID3D11DeviceContext* a_context, WaterLeve
 		waterShaderData.FarEnabled = levelSolver.HasMap() ? 1u : 0u;
 	}
 	globals::profiler->EndPass();
+}
+
+void FluidFieldShallowWater::BuildFallLinks(WaterLevel& a_level, bool a_near)
+{
+	using Solver = FluidFieldSim::ShallowWaterSolver;
+	const float nearCell = settings.WaterSize / static_cast<float>(settings.WaterResolution);
+	const float lo[2] = { nearWater.gridMin[0] * nearCell + NEAR_SPONGE_WIDTH, nearWater.gridMin[1] * nearCell + NEAR_SPONGE_WIDTH };
+	const float hi[2] = { (nearWater.gridMin[0] + static_cast<float>(settings.WaterResolution)) * nearCell - NEAR_SPONGE_WIDTH,
+		(nearWater.gridMin[1] + static_cast<float>(settings.WaterResolution)) * nearCell - NEAR_SPONGE_WIDTH };
+	const auto ownedHere = [&](const FluidFieldSim::WaterFallCurrent& a_current) {
+		// The foot's reach (WaterFalls.hlsli): FOOT_COVER = 9 radii² of the half-width or FALL_FOOT = 48, past FOOT_AHEAD of FALL_FOOT
+		const float r = 3.0f * std::max(a_current.halfWidth, 48.0f) + 24.0f;
+		const bool inNear = !settings.FarWater || (a_current.position[0] - r >= lo[0] && a_current.position[0] + r <= hi[0] &&
+													  a_current.position[1] - r >= lo[1] && a_current.position[1] + r <= hi[1]);
+		return inNear == a_near;
+	};
+	constexpr float LEVEL_MATCH = 64.0f;  // FALL_LEVEL_MATCH: one body
+	const auto count = fallCurrents.size();
+	auto& links = a_level.fallLinks;
+	links.assign(count, {});
+	uint64_t hash = 1469598103934665603ull;  // Of the cross-level and sink links, so each change is logged once
+	for (std::size_t i = 0; i < count; i++) {
+		const auto& c = fallCurrents[i];
+		const auto a3 = i < fallLinks.size() ? fallLinks[i] : FluidFieldSim::WaterfallSources::FallLink{};
+		auto& link = links[i];
+		link.share = a3.share;
+		if (!ownedHere(c)) {
+			link.feeds = Solver::FALL_NOT_OWNED;
+			continue;
+		}
+		link.feeds = a3.feeds;
+		if (a3.feeds >= 0 && (static_cast<std::size_t>(a3.feeds) >= count || !ownedHere(fallCurrents[a3.feeds]))) {
+			link.feeds = c.kind > 0.0f ? Solver::FALL_SPRING : Solver::FALL_OUTFLOW;
+			hash = (hash ^ (2 * i + 1)) * 1099511628211ull;
+		}
+		if (c.kind > 0.0f && std::none_of(fallCurrents.begin(), fallCurrents.end(), [&](const auto& b) { return b.kind <= 0.0f && std::abs(b.level - c.level) <= LEVEL_MATCH; })) {
+			link.sink = 1;
+			hash = (hash ^ (2 * i + 2)) * 1099511628211ull;
+		}
+	}
+	if (hash == a_level.loggedFallLinks)
+		return;
+	a_level.loggedFallLinks = hash;
+	const char* levelName = a_near ? "near" : "far";
+	for (std::size_t i = 0; i < count; i++) {
+		const auto& c = fallCurrents[i];
+		const auto a3 = i < fallLinks.size() ? fallLinks[i] : FluidFieldSim::WaterfallSources::FallLink{};
+		if (links[i].feeds != Solver::FALL_NOT_OWNED && a3.feeds >= 0 && links[i].feeds < 0)
+			logger::info("[Fluid Field] Falls ({}): {} {} at ({:.0f}, {:.0f}) links to an end on the other level: it is an {} here (not banked across levels)",
+				levelName, c.kind > 0.0f ? "landing" : "brink", i, c.position[0], c.position[1], c.kind > 0.0f ? "spring" : "outflow");
+		if (links[i].sink && globals::state->IsDeveloperMode())
+			logger::info("[Fluid Field] Falls ({}): landing {} at ({:.0f}, {:.0f}) level {:.0f} has no brink in its body (A4: its body loses its inflow unless it reaches the sponge)",
+				levelName, i, c.position[0], c.position[1], c.level);
+	}
+}
+
+void FluidFieldShallowWater::ReadFallCounters(ID3D11DeviceContext* a_context, WaterLevel& a_level, bool a_near, float a_step, float a_deltaTime)
+{
+	using Solver = FluidFieldSim::ShallowWaterSolver;
+	a_level.solver.QueueFallReadback(a_context);
+	Solver::FallReadback readback;
+	if (!a_level.solver.ReadFalls(a_context, readback))
+		return;
+	constexpr double M3_PER_U3 = 0.01428 * 0.01428 * 0.01428;
+	constexpr float DRIVE_SECONDS = 0.5f;  // The drive's smoothing
+	const auto& links = a_level.fallLinks;
+	const std::size_t count = std::min({ links.size(), fallCurrents.size(), fallDischarges.size(), fallDrive.size(), static_cast<std::size_t>(Solver::MAX_FALL_CURRENTS) });
+	const float ease = 1.0f - std::exp(-a_deltaTime / DRIVE_SECONDS);
+	double drained = 0.0, banked = 0.0, poured = 0.0, springs = 0.0;
+	uint32_t peak = 0;
+	for (std::size_t i = 0; i < count; i++) {
+		const auto& link = links[i];
+		if (link.feeds == Solver::FALL_NOT_OWNED)
+			continue;
+		if (fallCurrents[i].kind <= 0.0f) {
+			drained += readback.drained[i] / Solver::FALL_SCALE;
+			banked += readback.before[i] / Solver::FALL_SCALE;
+			peak = std::max(peak, readback.drained[i]);
+			continue;
+		}
+		// What it poured in the last sub-step (the copy's counters are a frame or two old)
+		const bool pours = readback.tally[4 * i] > 0;
+		const bool linked = link.feeds >= 0 && link.feeds < static_cast<int32_t>(Solver::MAX_FALL_CURRENTS);
+		const double volume = linked ? link.share * readback.before[link.feeds] / Solver::FALL_SCALE : fallDischarges[i] / M3_PER_U3 * a_step;
+		if (pours)
+			(linked ? poured : springs) += volume;
+		const float target = pours && fallDischarges[i] > 0.0f ? std::min(1.5f, static_cast<float>(volume * M3_PER_U3 / a_step / fallDischarges[i])) : 0.0f;
+		fallDrive[i] += (target - fallDrive[i]) * ease;
+	}
+	if (!globals::state->IsDeveloperMode() || (a_level.fallLogTime -= a_deltaTime) > 0.0f)
+		return;
+	a_level.fallLogTime = 5.0f;
+	const char* levelName = a_near ? "near" : "far";
+	logger::info("[Fluid Field] Falls ({}), last sub-step: brinks drained {:.0f} u³; landings poured {:.0f} u³ of the {:.0f} banked the sub-step before (the rest left at outflows or landings with no cells); springs {:.0f} u³",
+		levelName, drained, poured, banked, springs);
+	if (peak >= 1u << 31)
+		logger::warn("[Fluid Field] Falls ({}): a counter at {} units, over half a uint: FALL_SCALE leaves too little headroom", levelName, peak);
+	for (std::size_t i = 0; i < count; i++)
+		if (links[i].feeds != Solver::FALL_NOT_OWNED && links[i].sink && readback.tally[4 * i] > 0) {
+			const uint32_t wet = readback.tally[4 * i + 1], sponge = readback.tally[4 * i + 2];
+			if (sponge > 0)
+				logger::info("[Fluid Field] Falls ({}): landing {}'s body reaches the sponge ({} of {} wet cells): no A4 sink", levelName, i, sponge, wet);
+			else
+				logger::info("[Fluid Field] Falls ({}): landing {}'s body has no outlet: A4 sinks its inflow over {} wet cells", levelName, i, wet);
+		}
 }

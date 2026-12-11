@@ -45,6 +45,16 @@ namespace FluidFieldSim
 	};
 	static_assert(sizeof(WaterFallCurrent) == 32);
 
+	/** @brief Per WaterFallCurrent (A2/A4), matching `FallLink` in WaterFalls.hlsli. */
+	struct WaterFallLink
+	{
+		std::int32_t feeds = -1;  ///< A landing: the brink entry whose counter it pours, -1 a spring (its discharge). A brink: its first landing, -2 an outflow. -3: the other level's end
+		float share = 1.0f;       ///< A landing: its part of its brink's counter
+		std::uint32_t sink = 0;   ///< A landing whose body has no brink (A4)
+		float pad = 0.0f;
+	};
+	static_assert(sizeof(WaterFallLink) == 16);
+
 	/** @brief Physical and blending parameters, matching `WaterCB` in WaterCommon.hlsli. */
 	struct WaterParams
 	{
@@ -71,6 +81,8 @@ namespace FluidFieldSim
 		std::span<const WaterFallCurrent> fallCurrents;
 		/// Each fall current's discharge, m³/s (WaterForcesCS FallDischarges, under SWE_FALL_Q)
 		std::span<const float> fallDischarges;
+		/// Each fall current's link (A2/A4), same order; read under SWE_FALL_EXACT
+		std::span<const WaterFallLink> fallLinks;
 		float refZ = 0.0f;  ///< World height the surface output's height is stored against (FluidFieldSettings::RefZ)
 		/// The still-water noise on the surface handed over (WaterOutputCS): world units at full strength (0: none), the shares
 		/// of it on a still and on a lively surface, and the rates (world units per second its depth changes by) between them
@@ -102,6 +114,20 @@ namespace FluidFieldSim
 		static constexpr std::uint32_t MAX_FALL_CURRENTS = 96;
 		static constexpr float NO_WATER = -1.0e8f;       ///< Map surface value meaning "no vanilla water here"
 		static constexpr float MAX_FLOW_SPEED = 300.0f;  ///< Fastest the water flows (units/s, about 4.3 m/s): it and the fastest wave size the step
+		/// Mirrors SWE_FALL_EXACT (Switches.hlsli): flip both. Exact falls counters, FallSums as their tally, landing drive in Strength
+		static constexpr bool FALL_EXACT = true;
+		static constexpr float FALL_SCALE = 256.0f;      ///< WaterFalls.hlsli: counter units per u³
+		static constexpr std::int32_t FALL_SPRING = -1;  ///< WaterFallLink::feeds values (WaterFalls.hlsli)
+		static constexpr std::int32_t FALL_OUTFLOW = -2;
+		static constexpr std::int32_t FALL_NOT_OWNED = -3;
+
+		/** @brief The falls' counters as read back (A2): drained in the last sub-step, in the one before (what the last poured), and the FallSums tally (landing weight sum, body wet cells, of them in the sponge, unused) per entry. */
+		struct FallReadback
+		{
+			std::array<std::uint32_t, MAX_FALL_CURRENTS> drained{};
+			std::array<std::uint32_t, MAX_FALL_CURRENTS> before{};
+			std::array<std::uint32_t, 4 * MAX_FALL_CURRENTS> tally{};
+		};
 
 		using NameFn = std::function<void(ID3D11DeviceChild*, const char*)>;
 		using CompileFn = std::function<ID3D11ComputeShader*(const wchar_t* fileName)>;
@@ -198,6 +224,10 @@ namespace FluidFieldSim
 		ID3D11UnorderedAccessView* GetObstacleUAV(ID3D11DeviceContext* context, float a_spacing);
 		/** @brief The falls' landings and brinks as last stepped (WaterFallCurrent). */
 		ID3D11ShaderResourceView* GetFallCurrentSRV() const { return fallCurrentSRV.get(); }
+		/** @brief Copies the falls' counters and tally for ReadFalls (once a frame, after the sub-steps; FALL_EXACT). */
+		void QueueFallReadback(ID3D11DeviceContext* context);
+		/** @brief The oldest queued copy that is ready, without waiting; false if none. */
+		bool ReadFalls(ID3D11DeviceContext* context, FallReadback& a_out);
 		/** @brief The surface output as it was before the last WriteOutputs (motion vectors). */
 		ID3D11ShaderResourceView* GetPreviousSurfaceSRV() const { return previousSurface.srv.get(); }
 
@@ -340,6 +370,21 @@ namespace FluidFieldSim
 		winrt::com_ptr<ID3D11Buffer> fallSumBuffer;  ///< float2 × MAX_FALL_CURRENTS (WaterFallSumsCS)
 		winrt::com_ptr<ID3D11ShaderResourceView> fallSumSRV;
 		winrt::com_ptr<ID3D11UnorderedAccessView> fallSumUAV;
+		bool fallSumsDirty = true;                      ///< FALL_EXACT: the tally's weights need summing (bake, currents or links changed)
+		bool fallSink = false;                          ///< FALL_EXACT: a landing may sink (A4), so the tally runs every sub-step
+		std::vector<WaterFallCurrent> fallSumCurrents;  ///< The currents and links the tally was summed for
+		std::vector<WaterFallLink> fallSumLinks;
+		winrt::com_ptr<ID3D11Buffer> fallLinkBuffer;  ///< WaterFallLink × MAX_FALL_CURRENTS
+		winrt::com_ptr<ID3D11ShaderResourceView> fallLinkSRV;
+		/// The falls' counters (uint × MAX_FALL_CURRENTS): Forces adds to one and the landings pour the other, swapped each sub-step
+		std::array<winrt::com_ptr<ID3D11Buffer>, 2> fallCounterBuffer;
+		std::array<winrt::com_ptr<ID3D11ShaderResourceView>, 2> fallCounterSRV;
+		std::array<winrt::com_ptr<ID3D11UnorderedAccessView>, 2> fallCounterUAV;
+		std::uint32_t drainedCounter = 0;  ///< The counter the last Forces added to
+		bool fallCountersNeedClear = true;
+		std::array<winrt::com_ptr<ID3D11Buffer>, 3> fallStaging;  ///< FallReadback copies in flight
+		std::uint32_t fallStagingWrite = 0;
+		std::uint32_t fallStagingRead = 0;
 		winrt::com_ptr<ID3D11Buffer> reachBuffer;  ///< WaterReach × MAX_REACHES
 		winrt::com_ptr<ID3D11ShaderResourceView> reachSRV;
 		winrt::com_ptr<ID3D11Buffer> stationBuffer;  ///< WaterStation × MAX_STATIONS
