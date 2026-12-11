@@ -132,4 +132,10 @@ bool HasLevel(float a_coverage) { return a_coverage > 0.5 * (PAST_CREST + NO_LEV
 #	define SWE_REFRACT_DEPTH_WEIGHTS 1
 #endif
 
+// Falls churn, look only: WaterOutputCS adds boils, lumps and rings to the near level's surface and foam on each landing's
+// footprint (never its depth or velocity); PBRWaterSimShading keeps detail normals and roughens where the foam covers. 0: off
+#ifndef SWE_CHURN
+#	define SWE_CHURN 1
+#endif
+
 #endif

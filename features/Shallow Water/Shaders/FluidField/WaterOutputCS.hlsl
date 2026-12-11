@@ -176,6 +176,100 @@ float LowestVanillaLevel(float2 worldPos)
 }
 #endif
 
+#if SWE_CHURN
+// Falls churn (CHURN-DESIGN.md): world units, seconds. The footprint's centre is the pour foot's, CHURN_AHEAD past the sheet
+static const float CHURN_AHEAD = 24.0;
+static const float CHURN_CORE = 70.0;    // boil radius
+static const float CHURN_REACH = 150.0;  // rings fall to 1/e over this
+static const float CHURN_END = 2.5;      // footprint ends at core + CHURN_END reach
+static const float CHURN_ELONG = 1.5;    // longer downstream...
+static const float CHURN_BACK = 2.5;     // ...shorter toward the cliff
+// A landing farther than this (plus its half width) cannot reach the cell
+static const float CHURN_BOUND = CHURN_AHEAD + CHURN_ELONG * (CHURN_CORE + CHURN_END * CHURN_REACH);
+static const float CHURN_BIG_TILE = 900.0;
+static const float CHURN_BIG_HEIGHT = 4.0;  // the only part in the mesh height
+static const float CHURN_SMALL_TILE = 330.0;
+static const float CHURN_SMALL_HEIGHT = 1.8;
+// Each pair's two reads slide apart (a pure shift: no stretch, no reset, no pulse); lumps last ~1 s and ~0.3 s
+static const float2 CHURN_SLIDE_BIG = float2(45.0, 25.0);
+static const float2 CHURN_SLIDE_SMALL = float2(-60.0, 80.0);
+static const float CHURN_SURGE = 0.5;  // the big lumps swing the small ones and the ring foam
+static const float CHURN_RING_TILE = 480.0;
+static const float CHURN_RING_ALONG = 0.35;  // fronts ~3 times longer than their spacing
+static const float CHURN_RING_SPEED = 75.0;  // a 0.7 m gravity wave
+static const float CHURN_RING_HEIGHT = 1.5;
+static const float CHURN_RING_WARP = 40.0;
+static const float CHURN_WARP_TILE = 700.0;
+static const float CHURN_FOAM_CORE = 0.75;  // on the sim foam's scale (0.17 shows, 0.67 full)
+static const float CHURN_FOAM_RING = 0.45;
+static const float2 CHURN_FOAM_LUMP = float2(0.55, 1.45);  // the sim's own foam, trough to lump
+
+/** @brief Two reads of a tile sliding apart, averaged: value and gradient in world axes. */
+float3 ChurnSlide(Texture2D<float> a_tex, float2 a_p, float a_tile, float2 a_slide, float2x2 a_turn)
+{
+	const float3 a = LoadNoise(a_tex, a_p - a_slide * SimTime, a_tile);
+	const float3 b = LoadNoise(a_tex, mul(a_turn, a_p) + a_slide.yx * SimTime + 311.0, a_tile);
+	return 0.5 * float3(a.x + b.x, a.yz + mul(b.yz, a_turn));
+}
+
+/**
+ * @brief The landings' churn at a wet near cell: height and slope added in place; a_core (boil weight), a_lump (0..1) and
+ * a_churnFoam for the foam. Strength is each landing's drive (FallCurrent.Strength); a_cover fades it with the cell's coverage.
+ */
+void Churn(float2 p, float eta, float depth, float2 flow, float a_cover, inout float height, inout float2 slope, out float a_core, out float a_lump,
+	out float a_churnFoam)
+{
+	float core = 0.0, ringFoam = 0.0;
+	float2 ringSlope = 0.0;
+	a_core = 0.0;
+	a_lump = 0.5;
+	a_churnFoam = 0.0;
+	for (uint i = 0; i < FallCurrentCount; i++) {
+		const FallCurrent c = FallCurrents[i];
+		const float2 toFoot = p - c.Position;
+		const float bound = CHURN_BOUND + c.HalfWidth;
+		if (c.Kind <= 0.0 || c.Strength <= 0.0 || dot(toFoot, toFoot) > bound * bound || abs(eta - c.Level) > FALL_LEVEL_MATCH)
+			continue;
+		const bool lined = dot(c.Direction, c.Direction) > 0.5;
+		const float2 dir = lined ? c.Direction : float2(1.0, 0.0), side = float2(-dir.y, dir.x);
+		const float2 rel = toFoot - dir * (lined ? CHURN_AHEAD : 0.0);
+		const float s = dot(rel, side), along = dot(rel, dir);
+		const float a = lined ? along * (along > 0.0 ? 1.0 / CHURN_ELONG : CHURN_BACK) : along;
+		const float e = lined ? sign(s) * max(abs(s) - c.HalfWidth, 0.0) : s;
+		const float d = length(float2(e, a));
+		const float drive = c.Strength;
+		const float coreR = CHURN_CORE + (lined ? 0.0 : c.HalfWidth);
+		const float reach = CHURN_REACH * lerp(0.6, 1.0, saturate(drive));
+		const float end = coreR + CHURN_END * reach;
+		if (d >= end)
+			continue;
+		const float fade = 1.0 - smoothstep(0.7 * end, end, d);
+		core += drive * exp(-d * d / (coreR * coreR)) * fade;
+		// Rings scroll outward along d only; a fixed warp bends the fronts (and breaks a disc's mirror image). Damped where
+		// the current runs against them
+		const float2 outward = (side * e + dir * a) / max(d, 1e-3);
+		const float w = drive * smoothstep(0.4 * coreR, coreR, d) * exp(-(d - coreR) / reach) * fade * saturate(1.0 + dot(flow, outward) / CHURN_RING_SPEED);
+		const float warp = CHURN_RING_WARP * LoadNoise(NoiseBig, p, CHURN_WARP_TILE).x;
+		const float3 r = LoadNoise(NoiseSmall, float2(d + warp - CHURN_RING_SPEED * SimTime, s * CHURN_RING_ALONG) + 173.0 * float(i), CHURN_RING_TILE);
+		ringSlope += w * CHURN_RING_HEIGHT * (r.y * outward + r.z * CHURN_RING_ALONG * side);
+		ringFoam += w * smoothstep(0.1, 0.6, r.x);
+	}
+	if (core <= 0.0 && ringFoam <= 0.0 && dot(ringSlope, ringSlope) <= 0.0)
+		return;
+	core *= a_cover;
+	static const float2x2 TURN = float2x2(0.8, -0.6, 0.6, 0.8);  // 37 degrees
+	const float3 big = ChurnSlide(NoiseBig, p, CHURN_BIG_TILE, CHURN_SLIDE_BIG, TURN);
+	const float3 small = ChurnSlide(NoiseSmall, p, CHURN_SMALL_TILE, CHURN_SLIDE_SMALL, TURN);
+	const float surge = 1.0 + CHURN_SURGE * big.x;
+	const float room = min(1.0, 0.5 * depth / CHURN_BIG_HEIGHT);  // never bares the bed
+	height += core * room * CHURN_BIG_HEIGHT * big.x;
+	slope += core * (room * CHURN_BIG_HEIGHT * big.yz + surge * CHURN_SMALL_HEIGHT * small.yz) + a_cover * ringSlope;
+	a_core = core;
+	a_lump = saturate(0.5 + 0.8 * (0.6 * big.x + 0.4 * small.x));
+	a_churnFoam = CHURN_FOAM_CORE * core * lerp(0.6, 1.0, a_lump) + CHURN_FOAM_RING * a_cover * ringFoam * surge;
+}
+#endif
+
 [numthreads(FLUIDFIELD_GROUP_SIZE, FLUIDFIELD_GROUP_SIZE, 1)] void main(uint2 id : SV_DispatchThreadID) {
 	if (any(id >= GridRes))
 		return;
@@ -318,6 +412,12 @@ float LowestVanillaLevel(float2 worldPos)
 		height += amplitude * noise.x;
 		slope += amplitude * noise.yz;
 	}
+#if SWE_CHURN
+	// Near level only (the one a far level seeds): the far level's outputs feed the near level's sponge and foam
+	float churnCore = 0.0, churnLump = 0.5, churnFoam = 0.0;
+	if (wet && SeedRes != 0)
+		Churn(CellWorldPos(logical), eta, depth, flow, coverage, height, slope, churnCore, churnLump, churnFoam);
+#endif
 	float slopeLength = length(slope);
 	if (slopeLength > MAX_SLOPE)
 		slope *= MAX_SLOPE / slopeLength;
@@ -358,6 +458,10 @@ float LowestVanillaLevel(float2 worldPos)
 		foam += 0.125 * Foam[LogicalToStorage(clamp(logical + int2(0, 1), 0, int(GridRes) - 1))];
 		foam += 0.125 * Foam[LogicalToStorage(clamp(logical + int2(0, -1), 0, int(GridRes) - 1))];
 	}
+#if SWE_CHURN
+	// The sim's own landing foam is a smooth Gaussian near full: the lumps modulate it, or a plain max leaves a flat disc
+	foam = max(foam * lerp(1.0, lerp(CHURN_FOAM_LUMP.x, CHURN_FOAM_LUMP.y, churnLump), saturate(churnCore)), churnFoam);
+#endif
 	// With a far level, foam is not edge-faded: the water shader cross-fades it, and fading here too leaves a seam.
 	FlowOut[id] = float4(flow, SeedRes != 0 ? foam : foam * edgeFade, wet ? depth : 0.0);
 }
