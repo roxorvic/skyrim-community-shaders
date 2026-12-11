@@ -864,6 +864,8 @@ namespace FluidFieldSim
 		context->CSSetShaderResources(FALL_CURRENT_SLOT, 1, &fallCurrents);
 		ID3D11ShaderResourceView* noiseSRVs[] = { noise[0].srv.get(), noise[1].srv.get() };
 		context->CSSetShaderResources(NOISE_SLOT, 2, noiseSRVs);
+		ID3D11ShaderResourceView* baked = bedBake.srv.get();  // A6: the cells' body levels
+		context->CSSetShaderResources(BED_BAKE_SLOT, 1, &baked);
 		Dispatch(context, outputCS.get(), srvs, uavs);
 		EndStep(context);
 		return true;
