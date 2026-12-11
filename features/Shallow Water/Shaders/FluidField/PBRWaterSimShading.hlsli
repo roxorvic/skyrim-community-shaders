@@ -58,7 +58,13 @@ namespace PBRWater
 		FluidDetail(waveParam.xyz, 1.0, true, fluidHeight, fluidSlope);
 		// On a river none of his ripple simulation (lakes keep it); the sim's slope by his Ripple Normal Strength: it stands in for his ripples here
 		const float fluidRiver = fluidShare * waveParam.w;
-		o.ripple = o.ripple * (1.0 - fluidRiver) + fluidSlope * (fluidShare * Ripple1.y);
+#if SWE_NEAR_HANDOVER
+		// ...where its near level resolves the surface: over the far level's cells (metres across) his ripples and detail stay
+		const float handOver = fluidRiver * FluidField::LevelInside(FluidField::NearLevel(), waveParam.xy + FrameBuffer::CameraPosAdjust.xy);
+#else
+		const float handOver = fluidRiver;
+#endif
+		o.ripple = o.ripple * (1.0 - handOver) + fluidSlope * (fluidShare * Ripple1.y);
 		// The sim's surface counts for the per-pixel waterline (Water.hlsl pbrFilm) and the crest
 		o.height += fluidHeight * fluidShare;
 		o.crest += fluidHeight * fluidShare;
@@ -68,10 +74,10 @@ namespace PBRWater
 #if SWE_CHURN
 		// ...and where its foam covers (a landing's churn, rapids), which also roughens it
 		const float churnCover = saturate((simFlow.z - SimFoamCover.x) / (SimFoamCover.y - SimFoamCover.x)) * fluidShare;
-		o.detailScale *= 1.0 - fluidRiver * (1.0 - max(smoothstep(SimDetailSpeed.x, SimDetailSpeed.y, length(simFlow.xy)), churnCover));
+		o.detailScale *= 1.0 - handOver * (1.0 - max(smoothstep(SimDetailSpeed.x, SimDetailSpeed.y, length(simFlow.xy)), churnCover));
 		o.baseVariance += SimChurnVariance * churnCover;
 #else
-		o.detailScale *= 1.0 - fluidRiver * (1.0 - smoothstep(SimDetailSpeed.x, SimDetailSpeed.y, length(simFlow.xy)));
+		o.detailScale *= 1.0 - handOver * (1.0 - smoothstep(SimDetailSpeed.x, SimDetailSpeed.y, length(simFlow.xy)));
 #endif
 		// No wind wave stirs a river's bed in the sim's area: his resuspension and stirred sediment take both from here
 		o.fetchRatio *= 1.0 - fluidRiver;

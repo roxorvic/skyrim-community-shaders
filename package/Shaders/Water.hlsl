@@ -1327,6 +1327,38 @@ WaterNormalData GetWaterNormal(PS_INPUT input, float distanceFactor, float norma
 			0);
 	flowmapNormal.z =
 		sqrt(1 - flowmapNormal.x * flowmapNormal.x - flowmapNormal.y * flowmapNormal.y);
+#				if defined(FLUID_FIELD) && SWE_NEAR_HANDOVER
+	// In the sim's area the running texture moves with the sim's current, not the vanilla flowmap's: the same texture at its
+	// unrotated uv, carried along in two phases half a cycle apart (never stretched past one), shown by the current's speed
+	static const float SimFlowCycle = 1.5;       // seconds
+	static const float SimFlowRunSpeed = 110.0;  // units/s at which it shows in full (sim wet cells' p75)
+	const float simFlowShare = PBRWater::FluidShare(input.WaveParam.xyz);
+	float simFlowStrength = 0.0;
+	const float2 posDx = ddx(input.WaveParam.xy), posDy = ddy(input.WaveParam.xy);
+	[branch] if (simFlowShare > 0.0)
+	{
+		const float2 flow = FluidField::SampleFlowOutput(input.WaveParam.xy + FrameBuffer::CameraPosAdjust.xy).xy;
+		// The current in uv per second, through the screen derivatives: flow = a posDx + b posDy -> a baseUV' + b baseUV'
+		const float det = posDx.x * posDy.y - posDy.x * posDx.y;
+		const float2 ab = float2(flow.x * posDy.y - posDy.x * flow.y, posDx.x * flow.y - flow.x * posDx.y) / (abs(det) > 1e-8 ? det : 1e-8);
+		const float2 uvFlow = ab.x * flowNormalDx + ab.y * flowNormalDy;
+		const float mipScale = exp2(SharedData::MipBias);
+		float2 simSlope = 0.0;
+		float weightSquares = 0.0;
+		[unroll] for (uint k = 0; k < 2; k++)
+		{
+			const float phase = frac(SharedData::Timer / SimFlowCycle + 0.5 * k);
+			const float w = 1.0 - abs(2.0 * phase - 1.0);
+			const float2 uv = baseUV + 0.5 * k - uvFlow * ((phase - 0.5) * SimFlowCycle);
+			simSlope += w * (FlowMapNormalsTex.SampleGrad(FlowMapNormalsSampler, uv, flowNormalDx * mipScale, flowNormalDy * mipScale).xy - 0.5);
+			weightSquares += w * w;
+		}
+		simSlope *= rsqrt(max(weightSquares, 1e-4)) * max(0.4, normalsDepthFactor);
+		flowmapNormal.xy = lerp(flowmapNormal.xy, simSlope, simFlowShare);
+		flowmapNormal.z = sqrt(saturate(1 - dot(flowmapNormal.xy, flowmapNormal.xy)));
+		simFlowStrength = saturate(length(flow) / SimFlowRunSpeed);
+	}
+#				endif
 	float2 baseNormalUv = input.TexCoord1.xy;
 #				if defined(WATER_PARALLAX)
 	// Use flowmap-derived parallax offset for base normals
@@ -1394,6 +1426,9 @@ WaterNormalData GetWaterNormal(PS_INPUT input, float distanceFactor, float norma
 	float normalBlendFactor =
 		normalMul.y * ((1 - normalMul.x) * flowmapNormal3.z + normalMul.x * flowmapNormal2.z) +
 		(1 - normalMul.y) * (normalMul.x * flowmapNormal1.z + (1 - normalMul.x) * flowmapNormal0.z);
+#					if defined(FLUID_FIELD) && SWE_NEAR_HANDOVER
+	normalBlendFactor = lerp(normalBlendFactor, simFlowStrength, simFlowShare);
+#					endif
 	finalNormal = normalize(lerp(normals1 + float3(0, 0, 1), normalize(lerp(finalNormal, flowmapNormal, normalBlendFactor)), distanceFactor));
 #					if defined(PBR_WATER)
 	result.detailVariance = lerp(ToksvigVariance(normals1 + float3(0, 0, 1), Normals01Tex, baseNormalUv), result.detailVariance * (1.0 - normalBlendFactor) * (1.0 - normalBlendFactor), distanceFactor);

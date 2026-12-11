@@ -197,6 +197,13 @@ bool HasLevel(float a_coverage) { return a_coverage > 0.5 * (PAST_CREST + NO_LEV
 #	define SWE_REFRACT_MARCH 1
 #endif
 
+// PBR water hands its ripples and detail normals over to the sim only by the near level's share (the far level's cells are
+// metres across: over them his ripples and detail stay), and in the sim's area a river's running texture moves with the
+// sim's current, not the vanilla flowmap. 0: by the whole area's share (mirror-flat far water), the flowmap's texture
+#ifndef SWE_NEAR_HANDOVER
+#	define SWE_NEAR_HANDOVER 1
+#endif
+
 // Falls churn, look only: WaterOutputCS adds boils, lumps and rings to the near level's surface and foam on each landing's
 // footprint (never its depth or velocity); PBRWaterSimShading keeps detail normals and roughens where the foam covers. 0: off
 #ifndef SWE_CHURN
