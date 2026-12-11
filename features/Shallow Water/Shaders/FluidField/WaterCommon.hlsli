@@ -63,6 +63,11 @@ cbuffer WaterCB : register(b1)
 #else
 	float4 NoisePad;
 #endif
+#if SWE_FALL_BANK
+	float4 FallCover;  // World box (min xy, max zw) of the far cells the near level covers: the near level's for the falls
+	float FallUnit;    // World units² per falls counter unit (times FALL_SCALE): a near cell's area
+	float3 FallPad;
+#endif
 };
 
 static const float NO_WATER = -1.0e8;

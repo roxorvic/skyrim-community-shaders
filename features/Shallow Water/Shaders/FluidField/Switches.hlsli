@@ -136,13 +136,32 @@ bool HasLevel(float a_coverage) { return a_coverage > 0.5 * (PAST_CREST + NO_LEV
 // A2/A4: each brink cell drains what stands over its body's level into one integer counter per falls; a landing pours the
 // sub-step before's counter over fixed weights (sum 1); no impact noise in the sim; a body with inflow and no brink or sponge
 // in it loses that inflow evenly (0: weir brinks, Q landings, impact noise). Needs SWE_FLOWABLE. ShallowWaterSolver::FALL_EXACT
-// mirrors it: flip both. Read by WaterFallSumsCS and WaterForcesCS
+// mirrors it and passes it to the solver's shaders, which fail to compile if the two disagree. Read by WaterFallSumsCS and WaterForcesCS
+#if defined(SWE_FALL_EXACT) && SWE_FALL_EXACT && !SWE_FLOWABLE
+#	error SWE_FALL_EXACT needs SWE_FLOWABLE: set ShallowWaterSolver::FALL_EXACT to false with it
+#endif
 #ifndef SWE_FALL_EXACT
 #	define SWE_FALL_EXACT 1
 #endif
 #if !SWE_FLOWABLE
 #	undef SWE_FALL_EXACT
 #	define SWE_FALL_EXACT 0
+#endif
+
+// A falls group's brinks drain into one counter (FallChains); a group with landings on the other level puts their share of
+// each brink cell's drain into that level's bank, which its landings take and pour at the next sub-step it runs (no
+// readback). Counter units are depth over a near cell (FallUnit), so a far level gets the same headroom. The far level
+// leaves the falls cells the near level covers to it (FallCover). Needs SWE_FALL_EXACT (0: an end whose partner is on the
+// other level is a spring or an outflow). ShallowWaterSolver::FALL_BANK mirrors it the same way as SWE_FALL_EXACT
+#if defined(SWE_FALL_BANK) && SWE_FALL_BANK && !SWE_FALL_EXACT
+#	error SWE_FALL_BANK needs SWE_FALL_EXACT: set ShallowWaterSolver::FALL_BANK to false with it
+#endif
+#ifndef SWE_FALL_BANK
+#	define SWE_FALL_BANK 1
+#endif
+#if !SWE_FALL_EXACT
+#	undef SWE_FALL_BANK
+#	define SWE_FALL_BANK 0
 #endif
 
 // D1: davo's surf/swash waterline (ShoreSurf ComposeSurf) fades inside the simulation on every water type, not only rivers

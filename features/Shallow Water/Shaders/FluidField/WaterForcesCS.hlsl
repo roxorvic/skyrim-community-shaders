@@ -160,6 +160,10 @@ RWTexture2D<float2> CellMapOut : register(u2);
 StructuredBuffer<uint> FallSums : register(t18);      // WaterFallSumsCS: per entry, landing weight sum, body wet cells, of them in the sponge
 StructuredBuffer<uint> FallPoured : register(t21);    // The sub-step before's counters: what the landings pour now
 RWStructuredBuffer<uint> FallDrained : register(u3);  // This sub-step's counters (cleared before)
+#	if SWE_FALL_BANK
+StructuredBuffer<uint> FallTaken : register(t22);     // What the other level banked for this level's landings, taken for this sub-step
+RWStructuredBuffer<uint> FallBankOut : register(u4);  // The other level's bank
+#	endif
 
 /**
  * @brief A2/A4 at one flowable cell of body level a_level: the first brink whose foot holds it takes all that stands over
@@ -179,23 +183,44 @@ void FallExact(float2 a_worldPos, float a_level, float a_bed, bool a_sinkCell, i
 		const FallLink link = FallLinks[i];
 		if (link.Feeds == FALL_NOT_OWNED || abs(a_level - c.Level) > FALL_LEVEL_MATCH)
 			continue;
+#	if SWE_FALL_BANK
+		if (!FallCovers(link, a_worldPos))
+			continue;
+#	endif
 		if (c.Kind <= 0.0) {
 			float foot;
 			if (owned || !FallFoot(c, a_worldPos, BRINK_COVER, foot))
 				continue;
 			owned = true;
+#	if SWE_FALL_BANK
+			// Into its group's counter, less the share its group's landings on the other level pour (float(units) may round up)
+			const uint units = uint(floor(min(max(a_bed + a_depth - a_level, 0.0), a_depth) * area / FallUnit * FALL_SCALE));
+			if (units > 0) {
+				const uint banked = min(uint(float(units) * link.Share), units);
+				InterlockedAdd(FallDrained[link.Feeds >= 0 ? link.Feeds : i], units - banked);
+				if (banked > 0)
+					InterlockedAdd(FallBankOut[link.Feeds], banked);
+				a_depth -= float(units) * FallUnit / (FALL_SCALE * area);
+			}
+#	else
 			const uint units = uint(floor(min(max(a_bed + a_depth - a_level, 0.0), a_depth) * area * FALL_SCALE));
 			if (units > 0) {
 				InterlockedAdd(FallDrained[i], units);
 				a_depth -= float(units) / (FALL_SCALE * area);
 			}
+#	endif
 			continue;
 		}
 		const uint weightSum = FallSums[4 * i];
 		if (weightSum == 0)
 			continue;
+#	if SWE_FALL_BANK
+		const float volume = link.Feeds >= 0 ? link.Share * float(FallPoured[link.Feeds] + FallTaken[link.Feeds]) * FallUnit / FALL_SCALE :
+		                                       FallDischarges[i] / (METRES_PER_UNIT * METRES_PER_UNIT * METRES_PER_UNIT) * DeltaTime;
+#	else
 		const float volume = link.Feeds >= 0 ? link.Share * float(FallPoured[link.Feeds]) / FALL_SCALE :
 		                                       FallDischarges[i] / (METRES_PER_UNIT * METRES_PER_UNIT * METRES_PER_UNIT) * DeltaTime;
+#	endif
 		const float a = volume * float(LandingWeight(c, link.Feeds, a_worldPos)) / float(weightSum) / area;
 		added += a;
 		momentum += a * c.Direction * (c.Kind * 100.0);

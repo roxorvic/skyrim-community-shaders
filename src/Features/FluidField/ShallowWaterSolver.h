@@ -48,10 +48,10 @@ namespace FluidFieldSim
 	/** @brief Per WaterFallCurrent (A2/A4), matching `FallLink` in WaterFalls.hlsli. */
 	struct WaterFallLink
 	{
-		std::int32_t feeds = -1;  ///< A landing: the brink entry whose counter it pours, -1 a spring (its discharge). A brink: its first landing, -2 an outflow. -3: the other level's end
-		float share = 1.0f;       ///< A landing: its part of its brink's counter
+		std::int32_t feeds = -1;  ///< Its group's counter (a brink entry); -1 a landing without one (a spring: its discharge), -2 a brink without one (an outflow). -3: not acted on here
+		float share = 1.0f;       ///< A landing: its part of its group's counter (and, FALL_BANK, bank). A brink (FALL_BANK): the part of its drain banked for the other level
 		std::uint32_t sink = 0;   ///< A landing whose body has no brink (A4)
-		float pad = 0.0f;
+		std::uint32_t cover = 0;  ///< FALL_BANK: the cells it acts on, FALL_COVER_*
 	};
 	static_assert(sizeof(WaterFallLink) == 16);
 
@@ -83,6 +83,11 @@ namespace FluidFieldSim
 		std::span<const float> fallDischarges;
 		/// Each fall current's link (A2/A4), same order; read under SWE_FALL_EXACT
 		std::span<const WaterFallLink> fallLinks;
+		/// FALL_BANK: the other level's bank (GetFallBankUAV; null without one), the world box (min xy, max xy) of the far cells
+		/// the near level covers, and the world units² of a counter unit (a near cell), the same on both levels
+		ID3D11UnorderedAccessView* fallBankOut = nullptr;
+		float fallCover[4]{};
+		float fallUnit = 1.0f;
 		float refZ = 0.0f;  ///< World height the surface output's height is stored against (FluidFieldSettings::RefZ)
 		/// The still-water noise on the surface handed over (WaterOutputCS): world units at full strength (0: none), the shares
 		/// of it on a still and on a lively surface, and the rates (world units per second its depth changes by) between them
@@ -114,9 +119,15 @@ namespace FluidFieldSim
 		static constexpr std::uint32_t MAX_FALL_CURRENTS = 96;
 		static constexpr float NO_WATER = -1.0e8f;       ///< Map surface value meaning "no vanilla water here"
 		static constexpr float MAX_FLOW_SPEED = 300.0f;  ///< Fastest the water flows (units/s, about 4.3 m/s): it and the fastest wave size the step
-		/// Mirrors SWE_FALL_EXACT (Switches.hlsli): flip both. Exact falls counters, FallSums as their tally, landing drive in Strength
+		/// Mirrors SWE_FALL_EXACT (Switches.hlsli), passed to the solver's shaders. Exact falls counters, FallSums as their tally, landing drive in Strength
 		static constexpr bool FALL_EXACT = true;
-		static constexpr float FALL_SCALE = 256.0f;      ///< WaterFalls.hlsli: counter units per u³
+		/// Mirrors SWE_FALL_BANK (Switches.hlsli), passed to the shaders like FALL_EXACT: falls groups share a counter, and banks carry their drain across levels
+		static constexpr bool FALL_BANK = true;
+		static_assert(FALL_EXACT || !FALL_BANK);
+		static constexpr std::uint32_t FALL_COVER_ALL = 0;  ///< WaterFallLink::cover (WaterFalls.hlsli FallCovers)
+		static constexpr std::uint32_t FALL_COVER_INSIDE = 1;
+		static constexpr std::uint32_t FALL_COVER_OUTSIDE = 2;
+		static constexpr float FALL_SCALE = 256.0f;      ///< WaterFalls.hlsli: counter units per u³ (FALL_BANK: per fallUnit u³)
 		static constexpr std::int32_t FALL_SPRING = -1;  ///< WaterFallLink::feeds values (WaterFalls.hlsli)
 		static constexpr std::int32_t FALL_OUTFLOW = -2;
 		static constexpr std::int32_t FALL_NOT_OWNED = -3;
@@ -127,6 +138,7 @@ namespace FluidFieldSim
 			std::array<std::uint32_t, MAX_FALL_CURRENTS> drained{};
 			std::array<std::uint32_t, MAX_FALL_CURRENTS> before{};
 			std::array<std::uint32_t, 4 * MAX_FALL_CURRENTS> tally{};
+			std::array<std::uint32_t, MAX_FALL_CURRENTS> taken{};  ///< FALL_BANK: what the last sub-step took from this level's bank
 		};
 
 		using NameFn = std::function<void(ID3D11DeviceChild*, const char*)>;
@@ -222,6 +234,8 @@ namespace FluidFieldSim
 		ID3D11ShaderResourceView* GetMapSRV() const { return map.srv.get(); }
 		/** @brief The bed lattice for a GPU producer (BedCapture): cleared first if a reset asked for it; a_spacing goes to its constants. */
 		ID3D11UnorderedAccessView* GetObstacleUAV(ID3D11DeviceContext* context, float a_spacing);
+		/** @brief FALL_BANK: this level's bank, which the other level's brinks add to (WaterParams::fallBankOut). */
+		ID3D11UnorderedAccessView* GetFallBankUAV() const { return fallCounterUAV[FALL_BANK_IN].get(); }
 		/** @brief The falls' landings and brinks as last stepped (WaterFallCurrent). */
 		ID3D11ShaderResourceView* GetFallCurrentSRV() const { return fallCurrentSRV.get(); }
 		/** @brief Copies the falls' counters and tally for ReadFalls (once a frame, after the sub-steps; FALL_EXACT). */
@@ -296,8 +310,11 @@ namespace FluidFieldSim
 			float nestEnabled;
 			float spongeWidth;
 			float spongeRelax;
+			float fallCover[4];
+			float fallUnit;
+			float fallPad[3];
 		};
-		static_assert(sizeof(WaterConstants) == 160);
+		static_assert(sizeof(WaterConstants) == 192);
 		// Matches RestrictCB in WaterRestrictCS.hlsl
 		struct alignas(16) RestrictConstants
 		{
@@ -374,13 +391,18 @@ namespace FluidFieldSim
 		bool fallSink = false;                          ///< FALL_EXACT: a landing may sink (A4), so the tally runs every sub-step
 		std::vector<WaterFallCurrent> fallSumCurrents;  ///< The currents and links the tally was summed for
 		std::vector<WaterFallLink> fallSumLinks;
+		std::array<float, 4> fallSumCover{};          ///< And the cover box (FALL_BANK)
 		winrt::com_ptr<ID3D11Buffer> fallLinkBuffer;  ///< WaterFallLink × MAX_FALL_CURRENTS
 		winrt::com_ptr<ID3D11ShaderResourceView> fallLinkSRV;
-		/// The falls' counters (uint × MAX_FALL_CURRENTS): Forces adds to one and the landings pour the other, swapped each sub-step
-		std::array<winrt::com_ptr<ID3D11Buffer>, 2> fallCounterBuffer;
-		std::array<winrt::com_ptr<ID3D11ShaderResourceView>, 2> fallCounterSRV;
-		std::array<winrt::com_ptr<ID3D11UnorderedAccessView>, 2> fallCounterUAV;
-		std::uint32_t drainedCounter = 0;  ///< The counter the last Forces added to
+		/// The falls' counters (uint × MAX_FALL_CURRENTS): Forces adds to one and the landings pour the other, swapped each sub-step;
+		/// then (FALL_BANK) this level's bank, and what Forces took from it for the sub-step
+		static constexpr std::size_t FALL_BANK_IN = 2;
+		static constexpr std::size_t FALL_TAKEN = 3;
+		std::array<winrt::com_ptr<ID3D11Buffer>, 4> fallCounterBuffer;
+		std::array<winrt::com_ptr<ID3D11ShaderResourceView>, 4> fallCounterSRV;
+		std::array<winrt::com_ptr<ID3D11UnorderedAccessView>, 4> fallCounterUAV;
+		ID3D11UnorderedAccessView* fallBankOut = nullptr;  ///< This step's WaterParams::fallBankOut (not owned)
+		std::uint32_t drainedCounter = 0;                  ///< The counter the last Forces added to
 		bool fallCountersNeedClear = true;
 		std::array<winrt::com_ptr<ID3D11Buffer>, 3> fallStaging;  ///< FallReadback copies in flight
 		std::uint32_t fallStagingWrite = 0;

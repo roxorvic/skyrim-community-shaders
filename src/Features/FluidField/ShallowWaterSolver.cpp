@@ -20,7 +20,7 @@ namespace FluidFieldSim
 		constexpr std::uint32_t GROUP_SIZE = 8;  // FLUIDFIELD_GROUP_SIZE in Common.hlsli
 		constexpr std::uint32_t MAX_SRVS = 4;    // t0..t3; the map sits at t4, fine detail at t5, the flowmap at t6
 		constexpr std::uint32_t MAP_SLOT = 4;
-		constexpr std::uint32_t BOUND_SRVS = 22;         // Slots t0..t21, up to the falls' poured counters
+		constexpr std::uint32_t BOUND_SRVS = 23;         // Slots t0..t22, up to what the falls took from the bank
 		constexpr std::uint32_t NOISE_SLOT = 9;          // The slow-water noise's two tiles (t9, t10), read by the output pass
 		constexpr std::uint32_t FALL_CURRENT_SLOT = 11;  // The falls' landings and brinks, read by the forces and output passes
 		constexpr std::uint32_t FOAM_SLOT = 7;           // The foam pass reads last step's foam here
@@ -35,6 +35,8 @@ namespace FluidFieldSim
 		constexpr std::uint32_t FALL_LINK_SLOT = 20;    // FALL_EXACT: the falls' links, read by FallSums and Forces
 		constexpr std::uint32_t FALL_POURED_SLOT = 21;  // FALL_EXACT: the counters the landings pour
 		constexpr std::uint32_t FALL_COUNTER_UAV = 3;   // FALL_EXACT: the counters Forces adds to
+		constexpr std::uint32_t FALL_TAKEN_SLOT = 22;   // FALL_BANK: what Forces' landings pour from this level's bank
+		constexpr std::uint32_t FALL_BANK_UAV = 4;      // FALL_BANK: the other level's bank, which Forces' brinks add to
 		constexpr std::uint32_t FALL_SUM_STRIDE = ShallowWaterSolver::FALL_EXACT ? sizeof(std::uint32_t) : 2 * sizeof(float);
 		constexpr std::uint32_t FALL_SUM_COUNT = (ShallowWaterSolver::FALL_EXACT ? 4 : 1) * ShallowWaterSolver::MAX_FALL_CURRENTS;
 		// Private data on a compute shader: the SRV slots it declares (bit per slot, t0..t63), cleared once reported null
@@ -253,8 +255,9 @@ namespace FluidFieldSim
 		emitterSRVDesc.Buffer.NumElements = MAX_FALL_CURRENTS;
 		D3D11_UNORDERED_ACCESS_VIEW_DESC counterUAVDesc = fallSumUAVDesc;
 		counterUAVDesc.Buffer.NumElements = MAX_FALL_CURRENTS;
-		for (std::size_t k = 0; k < 2; k++) {
-			const std::string label = "FluidField::WaterFallCounter" + std::to_string(k);
+		for (std::size_t k = 0; k < fallCounterBuffer.size(); k++) {
+			const std::string label = k == FALL_BANK_IN ? "FluidField::WaterFallBank" : k == FALL_TAKEN ? "FluidField::WaterFallTaken" :
+			                                                                                              "FluidField::WaterFallCounter" + std::to_string(k);
 			winrt::check_hresult(device->CreateBuffer(&emitterDesc, nullptr, fallCounterBuffer[k].put()));
 			name(fallCounterBuffer[k].get(), label.c_str());
 			winrt::check_hresult(device->CreateShaderResourceView(fallCounterBuffer[k].get(), &emitterSRVDesc, fallCounterSRV[k].put()));
@@ -575,9 +578,13 @@ namespace FluidFieldSim
 			.reachCount = reachCount,
 			.nestEnabled = params.seedFoam && params.nestSurface ? 1.0f : 0.0f,
 			.spongeWidth = params.spongeWidth,
-			.spongeRelax = params.spongeRelax
+			.spongeRelax = params.spongeRelax,
+			.fallCover = { params.fallCover[0], params.fallCover[1], params.fallCover[2], params.fallCover[3] },
+			.fallUnit = params.fallUnit,
+			.fallPad = {}
 		};
 		seedFoamSRV = params.seedFoam;
+		fallBankOut = params.fallBankOut;
 		UpdateBuffer(context, waterConstants.get(), &waterData, sizeof(waterData));
 
 		if (emitterCount > 0)
@@ -592,9 +599,10 @@ namespace FluidFieldSim
 				UpdateBuffer(context, fallLinkBuffer.get(), links.data(), links.size_bytes());
 			const auto currents = params.fallCurrents.first(fallCurrentCount);
 			const auto same = [](auto a_span, const auto& a_vector) { return a_span.size() == a_vector.size() && std::memcmp(a_span.data(), a_vector.data(), a_span.size_bytes()) == 0; };
-			if (!same(currents, fallSumCurrents) || !same(links, fallSumLinks)) {
+			if (!same(currents, fallSumCurrents) || !same(links, fallSumLinks) || !std::equal(fallSumCover.begin(), fallSumCover.end(), params.fallCover)) {
 				fallSumCurrents.assign(currents.begin(), currents.end());
 				fallSumLinks.assign(links.begin(), links.end());
+				std::copy_n(params.fallCover, fallSumCover.size(), fallSumCover.begin());
 				fallSumsDirty = true;
 			}
 			fallSink = std::any_of(links.begin(), links.end(), [](const WaterFallLink& a_link) { return a_link.sink != 0; });
@@ -721,10 +729,21 @@ namespace FluidFieldSim
 			context->ClearUnorderedAccessViewUint(counter, zero);
 			context->CSSetUnorderedAccessViews(FALL_COUNTER_UAV, 1, &counter, nullptr);
 		}
+		if constexpr (FALL_BANK) {
+			// Take all the other level banked since the last sub-step: each unit is poured exactly once
+			ID3D11ShaderResourceView* noTaken = nullptr;
+			context->CSSetShaderResources(FALL_TAKEN_SLOT, 1, &noTaken);
+			context->CopyResource(fallCounterBuffer[FALL_TAKEN].get(), fallCounterBuffer[FALL_BANK_IN].get());
+			const UINT zero[4] = {};
+			context->ClearUnorderedAccessViewUint(fallCounterUAV[FALL_BANK_IN].get(), zero);
+			ID3D11ShaderResourceView* taken = fallCounterSRV[FALL_TAKEN].get();
+			context->CSSetShaderResources(FALL_TAKEN_SLOT, 1, &taken);
+			context->CSSetUnorderedAccessViews(FALL_BANK_UAV, 1, &fallBankOut, nullptr);
+		}
 		Dispatch(context, forcesCS.get(), srvs, uavs);
 		if constexpr (FALL_EXACT) {
-			ID3D11UnorderedAccessView* noCounter = nullptr;
-			context->CSSetUnorderedAccessViews(FALL_COUNTER_UAV, 1, &noCounter, nullptr);
+			ID3D11UnorderedAccessView* noCounter[2] = {};
+			context->CSSetUnorderedAccessViews(FALL_COUNTER_UAV, FALL_BANK ? 2 : 1, noCounter, nullptr);
 		}
 		currentDepth ^= 1;
 		currentVelocity ^= 1;
@@ -739,6 +758,8 @@ namespace FluidFieldSim
 		context->CopySubresourceRegion(staging, 0, offsetof(FallReadback, drained), 0, 0, fallCounterBuffer[drainedCounter].get(), 0, nullptr);
 		context->CopySubresourceRegion(staging, 0, offsetof(FallReadback, before), 0, 0, fallCounterBuffer[drainedCounter ^ 1].get(), 0, nullptr);
 		context->CopySubresourceRegion(staging, 0, offsetof(FallReadback, tally), 0, 0, fallSumBuffer.get(), 0, nullptr);
+		if constexpr (FALL_BANK)
+			context->CopySubresourceRegion(staging, 0, offsetof(FallReadback, taken), 0, 0, fallCounterBuffer[FALL_TAKEN].get(), 0, nullptr);
 		fallStagingWrite++;
 	}
 

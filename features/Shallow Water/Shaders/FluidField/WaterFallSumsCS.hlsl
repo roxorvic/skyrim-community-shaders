@@ -31,6 +31,10 @@ RWStructuredBuffer<uint> FallSums : register(u3);
 		const FallLink link = FallLinks[i];
 		if (c.Kind <= 0.0 || link.Feeds == FALL_NOT_OWNED || abs(level - c.Level) > FALL_LEVEL_MATCH)
 			continue;
+#	if SWE_FALL_BANK
+		if (!FallCovers(link, p))
+			continue;
+#	endif
 		const uint w = LandingWeight(c, link.Feeds, p);
 		if (w > 0)
 			InterlockedAdd(FallSums[4 * i], w);

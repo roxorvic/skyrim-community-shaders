@@ -48,6 +48,15 @@ static const int FALL_SPRING = -1;
 static const int FALL_OUTFLOW = -2;
 static const int FALL_NOT_OWNED = -3;
 
+#	if SWE_FALL_BANK
+struct FallLink
+{
+	int Feeds;    // Its group's counter (a brink entry). A landing without one: FALL_SPRING; a brink: FALL_OUTFLOW
+	float Share;  // A landing: its part of what its group's counter and bank hold here. A brink: the part of its drain banked for the other level
+	uint Sink;    // A landing whose body has no brink (A4)
+	uint Cover;   // The cells it acts on: 0 all, 1 inside FallCover, 2 outside it
+};
+#	else
 struct FallLink
 {
 	int Feeds;    // A landing: the brink entry it pours from, or FALL_SPRING. A brink: its first landing, or FALL_OUTFLOW
@@ -55,7 +64,17 @@ struct FallLink
 	uint Sink;    // A landing whose body has no brink (A4)
 	float Pad;
 };
+#	endif
 StructuredBuffer<FallLink> FallLinks : register(t20);
+
+#	if SWE_FALL_BANK
+/** @brief The cell is this level's for the link: the far level leaves the cells the near level covers to it. */
+bool FallCovers(FallLink a_link, float2 a_worldPos)
+{
+	const bool inside = all(a_worldPos >= FallCover.xy) && all(a_worldPos < FallCover.zw);
+	return a_link.Cover == 0 || (a_link.Cover == 1) == inside;
+}
+#	endif
 
 /** @brief An entry's foot at a point in its radii²; false outside a_cover or behind a landing's sheet. */
 bool FallFoot(FallCurrent c, float2 a_worldPos, float a_cover, out float a_foot)
