@@ -217,9 +217,11 @@ private:
 		uint64_t reachRebuild = 0;           ///< ReachDischarge rebuild the uploaded station index is from
 		uint64_t reachChange = 0;            ///< ReachDischarge change the uploaded reaches are from
 		bool resourceFailed = false;
-		std::vector<FluidFieldSim::WaterFallLink> fallLinks;  ///< A2: this level's links to the falls, as last stepped
-		float fallLogTime = 0.0f;                             ///< Seconds to the next falls balance log (developer mode)
-		uint64_t loggedFallLinks = 0;                         ///< Hash of the cross-level and A4 links last logged
+		std::vector<FluidFieldSim::WaterFallLink> fallLinks;                                     ///< A2: this level's links to the falls, as last stepped
+		std::array<float, FluidFieldSim::ShallowWaterSolver::MAX_FALL_CURRENTS> bodyHighTime{};  ///< Seconds each falls entry's body median has stood over BODY_HIGH
+		std::array<float, FluidFieldSim::ShallowWaterSolver::MAX_FALL_CURRENTS> bodyWarnTime{};  ///< Seconds to its next warning
+		float fallLogTime = 0.0f;                                                                ///< Seconds to the next falls balance log (developer mode)
+		uint64_t loggedFallLinks = 0;                                                            ///< Hash of the cross-level and A4 links last logged
 	};
 	/**
 	 * @brief R8 spin-up (false: the WARMUP_SECONDS warm-up). After a (re)start each level, far first, waits for the reach

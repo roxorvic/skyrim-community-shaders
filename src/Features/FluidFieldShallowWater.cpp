@@ -1593,10 +1593,31 @@ void FluidFieldShallowWater::ReadFallCounters(ID3D11DeviceContext* a_context, Wa
 			fallSill[i] = static_cast<float>(std::cbrt(q * q / 9.81) / 0.01428);
 		}
 	}
-	if (!globals::state->IsDeveloperMode() || (a_level.fallLogTime -= a_deltaTime) > 0.0f)
+	if (!globals::state->IsDeveloperMode())
+		return;
+	const char* levelName = a_near ? "near" : "far";
+	if constexpr (Solver::LEVEL_WATCH) {
+		// A body whose median stays over vanilla's level by BODY_HIGH for BODY_HIGH_SECONDS: warned once per BODY_HIGH_SECONDS, by its first entry
+		constexpr float BODY_HIGH_SECONDS = 5.0f;
+		for (std::size_t i = 0; i < count; i++) {
+			const auto level = links[i].feeds == Solver::FALL_NOT_OWNED ? BodyLevel{} : BodyLevelOf(&readback.levelHist[Solver::LEVEL_BINS * i]);
+			a_level.bodyHighTime[i] = level.cells > 0 && level.median > BODY_HIGH ? a_level.bodyHighTime[i] + a_deltaTime : 0.0f;
+			a_level.bodyWarnTime[i] -= a_deltaTime;
+			const auto& c = fallCurrents[i];
+			bool first = true;
+			for (std::size_t j = 0; j < i && first; j++)
+				first = links[j].feeds == Solver::FALL_NOT_OWNED || std::abs(fallCurrents[j].level - c.level) > 64.0f;  // FALL_LEVEL_MATCH
+			if (a_level.bodyHighTime[i] >= BODY_HIGH_SECONDS && a_level.bodyWarnTime[i] <= 0.0f && first) {
+				a_level.bodyWarnTime[i] = BODY_HIGH_SECONDS;
+				logger::warn("[Fluid Field] Falls ({}): the body of {} {} (group {}) at ({:.0f}, {:.0f}) level {:.0f}: sim median {:+.0f} u over vanilla's for {:.0f} s ({} cells, {:.0f}% over {:+.0f} u)",
+					levelName, c.kind > 0.0f ? "landing" : "brink", i, links[i].feeds >= 0 ? links[i].feeds : static_cast<int32_t>(i), c.position[0], c.position[1], c.level,
+					level.median, a_level.bodyHighTime[i], level.cells, 100.0f * level.high, BODY_HIGH);
+			}
+		}
+	}
+	if ((a_level.fallLogTime -= a_deltaTime) > 0.0f)
 		return;
 	a_level.fallLogTime = 5.0f;
-	const char* levelName = a_near ? "near" : "far";
 	logger::info("[Fluid Field] Falls ({}), last sub-step: brinks drained {:.0f} u³ into this level's counters; landings poured {:.0f} u³ of the {:.0f} counted the sub-step before and {:.0f} taken from the other level's bank (the rest left at outflows or landings with no cells); springs {:.0f} u³",
 		levelName, drained, poured, banked, taken, springs);
 	// Per falls body, to read real data for falls-top detection: its brink's rim and flow, its landing's pour, the body's level
