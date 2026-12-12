@@ -211,6 +211,7 @@ private:
 		uint32_t spinUpLeft = 0;             ///< Its burst sub-steps still to run (0 before the seed)
 		float lastCellSize = 0.0f;           ///< A change invalidates the level's contents
 		float stepTime = 0.0f;               ///< Frame time not yet run as whole fixed steps (StepWater)
+		float outputRefZ = 0.0f;             ///< The refZ its surface output was last written against
 		int32_t gridMin[2]{};                ///< World cell of logical texel (0, 0) this step
 		std::vector<uint16_t> stationIndex;  ///< The map's texel→station (ReachDischarge::Index), as last uploaded
 		uint64_t reachRebuild = 0;           ///< ReachDischarge rebuild the uploaded station index is from

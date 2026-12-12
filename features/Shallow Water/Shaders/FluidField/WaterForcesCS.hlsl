@@ -72,6 +72,12 @@ StructuredBuffer<float> FallDischarges : register(t17);  // m³/s per FallCurren
 // first), on its grid (SeedGridMin, SeedRes, SeedCellSize): the near level's sponge target when NestEnabled
 Texture2D<float4> NestFlow : register(t8);
 Texture2D<float4> NestSurface : register(t15);
+// The RefZ NestSurface was written against (last frame's, as the surface itself)
+#	if SWE_FALL_BANK
+#		define NestRefZ FallPad.x
+#	else
+#		define NestRefZ RefZ
+#	endif
 
 float4 SampleNest(Texture2D<float4> a_texture, float2 a_worldPos)
 {
@@ -95,7 +101,7 @@ float4 SampleNest(Texture2D<float4> a_texture, float2 a_worldPos)
 bool NestState(float2 a_worldPos, float a_mapBed, float a_bed, out float a_depth, out float2 a_velocity)
 {
 	const float4 far = SampleNest(NestSurface, a_worldPos);
-	const float eta = RefZ + far.z;
+	const float eta = NestRefZ + far.z;
 	const float farDepth = max(eta - a_mapBed, 0.0);  // The far level's bed is the map's
 	a_depth = max(eta - a_bed, 0.0);
 	a_velocity = SampleNest(NestFlow, a_worldPos).xy * min(1.0, pow(abs(a_depth / max(farDepth, WetThreshold)), 2.0 / 3.0));
@@ -581,7 +587,7 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 	if (NestEnabled > 0.5 && edge > 0.0) {
 		const float4 far = SampleNest(NestSurface, worldPos);
 		if (far.w > 0.0) {
-			const float eta = RefZ + far.z;
+			const float eta = NestRefZ + far.z;
 			const float farDepth = max(eta - map.x, 0.0);  // The far level's bed is the map's
 			targetDepth = max(eta - bed, 0.0);
 			targetVelocity = SampleNest(NestFlow, worldPos).xy * min(1.0, pow(abs(targetDepth / max(farDepth, WetThreshold)), 2.0 / 3.0));

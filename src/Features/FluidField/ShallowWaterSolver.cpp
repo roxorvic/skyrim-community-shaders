@@ -613,7 +613,7 @@ namespace FluidFieldSim
 			.spongeRelax = params.spongeRelax,
 			.fallCover = { params.fallCover[0], params.fallCover[1], params.fallCover[2], params.fallCover[3] },
 			.fallUnit = params.fallUnit,
-			.fallPad = {}
+			.fallPad = { params.nestRefZ, 0.0f, 0.0f }
 		};
 		seedFoamSRV = params.seedFoam ? params.seedFoam : blank.srv.get();
 		nestSurfaceSRV = params.nestSurface ? params.nestSurface : blank.srv.get();

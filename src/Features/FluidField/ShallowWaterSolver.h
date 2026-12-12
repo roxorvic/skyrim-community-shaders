@@ -104,6 +104,7 @@ namespace FluidFieldSim
 		float spongeRelax = 4.0f;
 		/// The far level's surface output, which with seedFoam (its flow) is the near level's sponge target (nesting)
 		ID3D11ShaderResourceView* nestSurface = nullptr;
+		float nestRefZ = 0.0f;  ///< The refZ nestSurface was written against (it is last frame's)
 	};
 
 	/**

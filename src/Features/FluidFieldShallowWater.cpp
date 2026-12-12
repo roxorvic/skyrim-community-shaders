@@ -1268,6 +1268,7 @@ void FluidFieldShallowWater::StepWater(ID3D11DeviceContext* a_context, WaterLeve
 	// targets the far level's state (nesting)
 	if (a_near && settings.FarWater && farWater.solver.HasMap() && waterShaderData.FarEnabled) {
 		params.nestSurface = farWater.solver.GetSurfaceSRV();
+		params.nestRefZ = farWater.outputRefZ;
 		params.seedFoam = farWater.solver.GetFlowSRV();
 		params.seedGridMin[0] = farWater.gridMin[0];
 		params.seedGridMin[1] = farWater.gridMin[1];
@@ -1358,6 +1359,8 @@ void FluidFieldShallowWater::StepWater(ID3D11DeviceContext* a_context, WaterLeve
 
 	globals::profiler->BeginPass(a_near ? "FluidFieldShallowWater::Water Output" : "FluidFieldShallowWater::Far Water Output");
 	const bool wrote = levelSolver.WriteOutputs(a_context);
+	if (wrote)
+		a_level.outputRefZ = refZ;
 	// The copy holds last frame's surface where last frame's placement put it; without a new write it holds this frame's
 	int32_t* previous = a_near ? waterShaderData.PrevGridMin : waterShaderData.PrevFarGridMin;
 	const int32_t* placed = a_near ? waterShaderData.GridMin : waterShaderData.FarGridMin;
