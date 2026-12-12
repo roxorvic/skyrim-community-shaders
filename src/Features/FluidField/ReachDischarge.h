@@ -89,6 +89,7 @@ namespace FluidFieldSim
 			uint32_t flowDirected = 0;  ///< Links whose direction the flowmap gave (the rest: the bed trend)
 			uint32_t mergedLinks = 0;   ///< Links merged away: slivers into a neighbouring channel, links joined at a former junction
 			uint32_t sliverLinks = 0;   ///< Sliver networks kept as one link along their principal axis
+			uint32_t dryLandings = 0;   ///< Lone landings with no river-link estimate downstream: they pour nothing
 			float sSec = 0.0f;          ///< Pooled section scatter used
 			double massResidual = 0.0;  ///< max |A Q − b| / max Q after the reconciliation
 		};

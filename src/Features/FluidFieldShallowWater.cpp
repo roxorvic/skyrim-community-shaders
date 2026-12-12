@@ -1164,6 +1164,8 @@ void FluidFieldShallowWater::StepWater(ID3D11DeviceContext* a_context, WaterLeve
 	{
 		const bool reindex = !levelSolver.HasReaches() || mapCompleted || a_level.reachRebuild != reaches.GetRebuildCount();
 		if (reindex) {
+			if (a_level.reachRebuild != reaches.GetRebuildCount() && reaches.GetStats().dryLandings)
+				logger::info("[Fluid Field] {} lone landing(s) with no river-link estimate downstream pour nothing", reaches.GetStats().dryLandings);
 			reaches.Index(levelSolver.GetMapResolution(), map.GetOrigin(), a_level.stationIndex);
 			a_level.reachRebuild = reaches.GetRebuildCount();
 		}

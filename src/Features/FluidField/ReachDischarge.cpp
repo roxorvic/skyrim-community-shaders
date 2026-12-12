@@ -35,8 +35,11 @@ namespace FluidFieldSim
 		/// A link's flowmap gives its direction where the along-link part of its mean flow is at least this share of the mean
 		/// speed (below it a still pool: the bed trend decides)
 		constexpr double FLOW_DIRECTED = 0.3;
-		constexpr double NO_PRIOR = 1e3;           ///< σ of an unknown set by mass alone (swe-physical-v2 §1)
-		constexpr double INFLOW_SIGMA = 1e-3;      ///< σ of a lone landing's inflow: held, so its pool's node balance falls to the links
+		constexpr double NO_PRIOR = 1e3;       ///< σ of an unknown set by mass alone (swe-physical-v2 §1)
+		constexpr double INFLOW_SIGMA = 1e-3;  ///< σ of a lone landing's inflow: held, so its pool's node balance falls to the links
+		/// A lone landing pours the smallest river-link estimate downstream on its chain, as an estimate (not held); false: the
+		/// width rule at its sheet's width, held
+		constexpr bool SPRING_FROM_LINKS = true;
 		constexpr float MANNING_N = 0.04f;         ///< Mirrors MANNING_N in WaterCommon.hlsli
 		constexpr float FALL_LEVEL_MATCH = 64.0f;  ///< Mirrors FALL_LEVEL_MATCH in WaterCommon.hlsli
 		constexpr int FALL_SNAP = 2;               ///< Texels a fall's end may sit beside its water (H2: landings on a dry texel)
@@ -1278,6 +1281,7 @@ namespace FluidFieldSim
 			int32_t landing[2]{};
 		};
 		std::vector<FallPlace> fallPlaces(a_falls.size());
+		std::vector<std::size_t> loneLandings;  ///< SPRING_FROM_LINKS: falls whose column waits for every link, fall and contact
 		{
 			const auto findWater = [&](const float (&a_pos)[2], float a_level) -> std::ptrdiff_t {
 				const int ci = static_cast<int>(std::lround(a_pos[0] / SPACING)) - ox, cj = static_cast<int>(std::lround(a_pos[1] / SPACING)) - oy;
@@ -1328,11 +1332,15 @@ namespace FluidFieldSim
 					// inflow), and alone on a link's end it adds no row: that pool's own outlet settles it
 					Column column;
 					column.entries = { { nodeAt(landing), 1.0 } };
-					const double w = 2.0 * fall.halfWidth * METRES_PER_UNIT / LACEY;
-					column.qHat = w * w;
-					column.sigma = INFLOW_SIGMA;
-					if (const auto it = cache.find(LANDING_TAG ^ TileKey(0, place.landing[0], place.landing[1])); it != cache.end())
-						column.qHat = it->second.q;
+					if constexpr (SPRING_FROM_LINKS)
+						loneLandings.push_back(f);
+					else {
+						const double w = 2.0 * fall.halfWidth * METRES_PER_UNIT / LACEY;
+						column.qHat = w * w;
+						column.sigma = INFLOW_SIGMA;
+						if (const auto it = cache.find(LANDING_TAG ^ TileKey(0, place.landing[0], place.landing[1])); it != cache.end())
+							column.qHat = it->second.q;
+					}
 					place.group = static_cast<int>(columns.size());
 					place.share = 1.0;
 					columns.push_back(std::move(column));
@@ -1368,6 +1376,47 @@ namespace FluidFieldSim
 						columns.push_back(std::move(column));
 					}
 				}
+		}
+
+		// A lone landing's own sheet width says nothing of the river it feeds: it pours the smallest river-link estimate
+		// downstream on its chain (links, falls and contacts, out of each node), with that link's σ, so the reconciliation
+		// still weighs it against the other inflows. None downstream: it pours nothing
+		if (!loneLandings.empty()) {
+			std::vector<std::vector<std::size_t>> leaving(nodeCount);
+			for (std::size_t c = 0; c < columns.size(); c++)
+				for (const auto& [node, coefficient] : columns[c].entries)
+					if (coefficient < 0.0)
+						leaving[node].push_back(c);
+			for (const auto f : loneLandings) {
+				auto& column = columns[fallPlaces[f].group];
+				std::vector<uint8_t> seen(nodeCount);
+				std::vector<int> pending{ column.entries[0].first };
+				seen[pending[0]] = 1;
+				double best = std::numeric_limits<double>::infinity(), bestSigma = NO_PRIOR;
+				while (!pending.empty()) {
+					const int node = pending.back();
+					pending.pop_back();
+					for (const auto c : leaving[node]) {
+						if (columns[c].link >= 0 && columns[c].sigma < 0.5 * NO_PRIOR && columns[c].qHat < best) {
+							best = columns[c].qHat;
+							bestSigma = columns[c].sigma;
+						}
+						for (const auto& [next, coefficient] : columns[c].entries)
+							if (coefficient > 0.0 && !seen[next]) {
+								seen[next] = 1;
+								pending.push_back(next);
+							}
+					}
+				}
+				if (best < std::numeric_limits<double>::infinity()) {
+					column.qHat = best;
+					column.sigma = bestSigma;
+				} else {
+					column.entries.clear();
+					fallPlaces[f].group = -1;
+					stats.dryLandings++;
+				}
+			}
 		}
 
 		// 5. Reconcile: a row per node that conserves mass (not open, not a lake, a junction or with something attached)
@@ -1643,9 +1692,9 @@ namespace FluidFieldSim
 	{
 		std::string text;
 		char line[256];
-		std::snprintf(line, sizeof(line), "%u links, %u lakes, %u nodes, %u unknowns, GN %u it, %u flips, %u fallbacks, s_sec %.3f over %u sections, mass %.2e, dropped %u reaches %u stations\n",
+		std::snprintf(line, sizeof(line), "%u links, %u lakes, %u nodes, %u unknowns, GN %u it, %u flips, %u fallbacks, s_sec %.3f over %u sections, mass %.2e, dropped %u reaches %u stations, %u dry landings\n",
 			stats.links, stats.lakes, stats.constrainedNodes, stats.unknowns, stats.iterations, stats.flips, stats.fallbacks, stats.sSec, stats.pooledSections,
-			stats.massResidual, stats.droppedReaches, stats.droppedStations);
+			stats.massResidual, stats.droppedReaches, stats.droppedStations, stats.dryLandings);
 		text += line;
 		for (const auto& link : links) {
 			if (link.kind == 1)
@@ -2033,8 +2082,33 @@ namespace FluidFieldSim
 			std::snprintf(line, sizeof(line), "11 lone landing: pool Qhat %.4f -> %.4f, landing %.4f (width rule at 358 u %.4f)\n", pool ? pool->qHat : 0.0f, pool ? pool->q : 0.0f,
 				fallQ.empty() ? 0.0f : fallQ[0], expected);
 			a_report += line;
-			check(pool && fallQ.size() == 1 && relative(fallQ[0], expected) < 0.01 && pool->qHat > 10.0 * expected, "a lone landing pours the width rule at its width, not its wide pool's estimate");
+			if constexpr (SPRING_FROM_LINKS)
+				check(pool && fallQ.size() == 1 && relative(fallQ[0], pool->qHat) < 0.01, "a lone landing pours the one link's estimate downstream");
+			else
+				check(pool && fallQ.size() == 1 && relative(fallQ[0], expected) < 0.01 && pool->qHat > 10.0 * expected, "a lone landing pours the width rule at its width, not its wide pool's estimate");
 			check(reaches.GetStats().fallbacks == 0, "and leaves the pool's link alone (no direction fallback)");
+		}
+
+		// 12. A 2058 u sheet (c06's L8) lands on a 6 m river (7 texels), its brink not loaded: it pours the river's estimate,
+		// not the width rule at its sheet (38 m³/s)
+		if constexpr (SPRING_FROM_LINKS) {
+			Synthesize(N, origin, [](int32_t lx, int32_t ly, float& level, float& bed, float& flow, uint64_t& key) {
+				if (lx >= 70 && ly >= 60 && ly <= 66) {
+					level = 0.0f;
+					bed = -100.0f - 0.2f * static_cast<float>(lx);
+					flow = 1.0f;
+					key = 11;
+				} }, map, keys);
+			const FallEnds falls[1] = { { .landing = { 70 * SPACING, 63 * SPACING }, .landingLevel = 0.0f, .halfWidth = 1029.0f, .hasLanding = true } };
+			ReachDischarge reaches;
+			reaches.Update(map, keys, {}, N, origin, falls, 1, 0.0f);
+			const LinkInfo* river = LinkAt(reaches, N, origin, 80, 63);
+			const auto fallQ = reaches.GetFallDischarges();
+			const float sheet = Lacey(2058.0f / SPACING);
+			std::snprintf(line, sizeof(line), "12 lone landing on a narrow river: river Qhat %.4f, landing %.4f (width rule at 2058 u %.2f), dry %u\n", river ? river->qHat : 0.0f,
+				fallQ.empty() ? 0.0f : fallQ[0], sheet, reaches.GetStats().dryLandings);
+			a_report += line;
+			check(river && fallQ.size() == 1 && relative(fallQ[0], river->qHat) < 0.05 && fallQ[0] < 0.1f * sheet, "it pours the river's estimate, not its sheet's");
 		}
 		return pass;
 	}
