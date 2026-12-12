@@ -167,12 +167,14 @@ bool HasLevel(float a_coverage) { return a_coverage > 0.5 * (PAST_CREST + NO_LEV
 // Rim outlet: the bed bake cuts the cells past a brink's crest line within its half-width out of its body (vanilla's plane
 // overhangs the lip, and water stood on the falls' face there); the body cells beside them are that brink's rim (one brink
 // per cell, the nearest), the only cells it drains. Needs SWE_FALL_EXACT (0: a brink drains a disc of three half-widths, the
-// first in the list owning a cell). ShallowWaterSolver::BRINK_RIM mirrors it the same way. Read by WaterBedBakeCS and WaterForcesCS
+// first in the list owning a cell). 2: the rim is, per column along the falls' direction within CUT_REACH either side of the
+// crest, the last body cell with only cut or other cells ahead of it: within the half-width always, out along the lip
+// where the column holds a cut cell. ShallowWaterSolver::BRINK_RIM mirrors it the same way. Read by WaterBedBakeCS and WaterForcesCS
 #if defined(SWE_BRINK_RIM) && SWE_BRINK_RIM && !SWE_FALL_EXACT
 #	error SWE_BRINK_RIM needs SWE_FALL_EXACT: set ShallowWaterSolver::BRINK_RIM to false with it
 #endif
 #ifndef SWE_BRINK_RIM
-#	define SWE_BRINK_RIM 1
+#	define SWE_BRINK_RIM 2
 #endif
 #if !SWE_FALL_EXACT
 #	undef SWE_BRINK_RIM

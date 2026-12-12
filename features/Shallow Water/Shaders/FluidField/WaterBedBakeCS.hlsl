@@ -49,6 +49,37 @@ bool Cut(FallCurrent c, float2 a_worldPos, float a_level)
 	}
 	return true;
 }
+
+#	if SWE_BRINK_RIM == 2
+/**
+ * @brief A body cell (not cut) that is the last of the brink's body in its column along the falls' direction, within
+ * CUT_REACH either side of the crest line: every cell ahead of it, to CUT_REACH past the crest, is cut or not its body.
+ * Within the half-width always (a plane that ends before the crest still drains); further out along the lip only where
+ * the column holds a cut cell.
+ */
+bool Rim(FallCurrent c, float2 a_worldPos)
+{
+	const float2 d = a_worldPos - c.Position;
+	const float along = dot(d, c.Direction);
+	const float across = dot(d, float2(-c.Direction.y, c.Direction.x));
+	if (!(c.Kind <= 0.0 && c.HalfWidth > 0.0 && abs(along) <= CUT_REACH && abs(across) <= LIP_REACH * c.HalfWidth))
+		return false;
+	bool cut = false;
+	for (float t = CellSize; along + t <= CUT_REACH; t += CellSize) {
+		const float2 q = a_worldPos + t * c.Direction;
+		const float level = Bake(q).w;
+		const bool cutHere = Cut(c, q, level);
+		if (!cutHere && HasWater(level) && abs(level - c.Level) <= FALL_LEVEL_MATCH)
+			return false;
+		cut = cut || cutHere;
+	}
+	for (float back = CellSize; !cut && abs(across) > c.HalfWidth && along - back >= -CUT_REACH; back += CellSize) {
+		const float2 q = a_worldPos - back * c.Direction;
+		cut = Cut(c, q, Bake(q).w);
+	}
+	return cut || abs(across) <= c.HalfWidth;
+}
+#	endif
 #endif
 
 [numthreads(FLUIDFIELD_GROUP_SIZE, FLUIDFIELD_GROUP_SIZE, 1)] void main(uint2 id : SV_DispatchThreadID) {
@@ -65,6 +96,17 @@ bool Cut(FallCurrent c, float2 a_worldPos, float a_level)
 	if (cut) {
 		baked.w = NO_WATER;
 	} else if (HasWater(baked.w)) {
+#	if SWE_BRINK_RIM == 2
+		float nearest = 1e30;
+		for (uint i = 0; i < FallCurrentCount; i++) {
+			const FallCurrent c = FallCurrents[i];
+			const float2 d = worldPos - c.Position;
+			if (abs(baked.w - c.Level) <= FALL_LEVEL_MATCH && dot(d, d) < nearest && Rim(c, worldPos)) {
+				nearest = dot(d, d);
+				rim = i + 1;
+			}
+		}
+#	else
 		const int2 logical = StorageToLogical(id);
 		const int2 steps[4] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1) };
 		float2 positions[4];
@@ -87,6 +129,7 @@ bool Cut(FallCurrent c, float2 a_worldPos, float a_level)
 				rim = i + 1;
 			}
 		}
+#	endif
 	}
 	BrinkRimOut[id] = rim;
 #endif

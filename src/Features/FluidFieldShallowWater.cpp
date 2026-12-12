@@ -389,7 +389,9 @@ namespace
 		// The switches the solver mirrors come from it, so the two cannot disagree (Switches.hlsli fails the compile instead)
 		using Solver = FluidFieldSim::ShallowWaterSolver;
 		const std::vector<std::pair<const char*, const char*>> defines{ { "SWE_FALL_EXACT", Solver::FALL_EXACT ? "1" : "0" }, { "SWE_FALL_BANK", Solver::FALL_BANK ? "1" : "0" },
-			{ "SWE_BRINK_RIM", Solver::BRINK_RIM ? "1" : "0" }, { "SWE_FILM_SOAK", Solver::FILM_SOAK ? "1" : "0" } };
+			{ "SWE_BRINK_RIM", !Solver::BRINK_RIM ? "0" : Solver::BRINK_RIM_LAST ? "2" :
+																				   "1" },
+			{ "SWE_FILM_SOAK", Solver::FILM_SOAK ? "1" : "0" } };
 		winrt::com_ptr<ID3DBlob> blob;
 		auto* shader = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(path.c_str(), defines, "cs_5_0", "main", blob.put()));
 		FluidFieldSim::ShallowWaterSolver::RecordDeclaredSRVs(shader, blob.get());
@@ -1410,11 +1412,13 @@ void FluidFieldShallowWater::BuildFallLinks(WaterLevel& a_level, bool a_near)
 		float r[2];
 		r[0] = r[1] = 3.0f * std::max(a_current.halfWidth, 48.0f) + 24.0f;
 		if (Solver::BRINK_RIM && a_current.kind <= 0.0f) {
-			// A brink's rim (WaterBedBakeCS): a cell either side of its cut, CUT_REACH = 256 past its crest, out to LIP_REACH = 4 half-widths
-			const float along = 128.0f + nearCell, across = 4.0f * a_current.halfWidth + nearCell;
+			// A brink's rim (WaterBedBakeCS): a cell either side of its cut, CUT_REACH = 256 past its crest (BRINK_RIM_LAST: and
+			// up to CUT_REACH behind it), out to LIP_REACH = 4 half-widths
+			const float behind = Solver::BRINK_RIM_LAST ? 256.0f : 0.0f;
+			const float along = 128.0f + 0.5f * behind + nearCell, across = 4.0f * a_current.halfWidth + nearCell;
 			const float dx = std::abs(a_current.direction[0]), dy = std::abs(a_current.direction[1]);
 			for (int k = 0; k < 2; k++)
-				centre[k] += a_current.direction[k] * 128.0f;
+				centre[k] += a_current.direction[k] * (128.0f - 0.5f * behind);
 			r[0] = dx * along + dy * across;
 			r[1] = dy * along + dx * across;
 		}
