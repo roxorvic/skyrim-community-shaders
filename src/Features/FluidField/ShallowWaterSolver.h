@@ -135,6 +135,9 @@ namespace FluidFieldSim
 		/// measured flow, whose critical depth is the brink's Strength (FluidFieldShallowWater::ReadFallCounters)
 		static constexpr bool RIM_NOTCH = true;
 		static_assert(BRINK_RIM_LAST || !RIM_NOTCH);
+		/// Mirrors SWE_LANDING_WET (Switches.hlsli), passed to the shaders: landings pour only on vanilla-wet cells; FallSums w holds the weight over the whole footprint
+		static constexpr bool LANDING_WET = true;
+		static_assert(FALL_EXACT || !LANDING_WET);
 		/// Mirrors SWE_FILM_SOAK (WaterForcesCS), passed to the shaders like FALL_EXACT: Forces keeps a link distance per cell, and water on a bank cut off from vanilla's or settled soaks away
 		static constexpr bool FILM_SOAK = true;
 		static constexpr std::uint32_t FALL_COVER_ALL = 0;  ///< WaterFallLink::cover (WaterFalls.hlsli FallCovers)
@@ -145,7 +148,7 @@ namespace FluidFieldSim
 		static constexpr std::int32_t FALL_OUTFLOW = -2;
 		static constexpr std::int32_t FALL_NOT_OWNED = -3;
 
-		/** @brief The falls' counters as read back (A2): drained in the last sub-step, in the one before (what the last poured), and the FallSums tally (landing weight sum, body wet cells, of them in the sponge, unused) per entry. */
+		/** @brief The falls' counters as read back (A2): drained in the last sub-step, in the one before (what the last poured), and the FallSums tally (landing weight sum, body wet cells, of them in the sponge, LANDING_WET: weight sum over the whole footprint) per entry. */
 		struct FallReadback
 		{
 			std::array<std::uint32_t, MAX_FALL_CURRENTS> drained{};

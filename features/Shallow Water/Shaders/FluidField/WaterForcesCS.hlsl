@@ -232,7 +232,7 @@ Texture2D<uint> BrinkRim : register(t23);  // WaterBedBakeCS: the cell's rim bri
  * water agree); each landing of its body pours its share of its brink's last counter (a spring: its discharge) by its weight over its weight sum, momentum mixed exactly;
  * a landing that may sink takes its pour back evenly from its body's wet cells unless the body reaches the sponge.
  */
-void FallExact(float2 a_worldPos, float a_level, float a_bed, bool a_sinkCell,
+void FallExact(float2 a_worldPos, float a_level, float a_bed, bool a_sinkCell, bool a_vanillaWet,
 #	if SWE_BRINK_RIM
 	uint a_rim,
 #	endif
@@ -288,7 +288,13 @@ void FallExact(float2 a_worldPos, float a_level, float a_bed, bool a_sinkCell,
 #	endif
 			continue;
 		}
-		const uint weightSum = FallSums[4 * i];
+		uint weightSum = FallSums[4 * i];
+#	if SWE_LANDING_WET
+		// Poured over vanilla-wet cells; a landing with none pours over its whole footprint
+		const bool wetOnly = weightSum > 0;
+		if (!wetOnly)
+			weightSum = FallSums[4 * i + 3];
+#	endif
 		if (weightSum == 0)
 			continue;
 #	if SWE_FALL_BANK
@@ -298,7 +304,12 @@ void FallExact(float2 a_worldPos, float a_level, float a_bed, bool a_sinkCell,
 		const float volume = link.Feeds >= 0 ? link.Share * float(FallPoured[link.Feeds]) / FALL_SCALE :
 		                                       FallDischarges[i] / (METRES_PER_UNIT * METRES_PER_UNIT * METRES_PER_UNIT) * DeltaTime;
 #	endif
-		const float a = volume * float(LandingWeight(c, link.Feeds, a_worldPos)) / float(weightSum) / area;
+		uint weight = LandingWeight(c, link.Feeds, a_worldPos);
+#	if SWE_LANDING_WET
+		if (wetOnly && !a_vanillaWet)
+			weight = 0;
+#	endif
+		const float a = volume * float(weight) / float(weightSum) / area;
 		added += a;
 		momentum += a * c.Direction * (c.Kind * 100.0);
 		const uint wet = FallSums[4 * i + 1];
@@ -542,9 +553,9 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 	// The falls pour water onto their landings and take it at their brinks
 #if SWE_FALL_EXACT
 #	if SWE_BRINK_RIM
-	FallExact(worldPos, baked.w, bed, SinkCell(logical, DepthIn[id]), BrinkRim[id], depth, velocity);
+	FallExact(worldPos, baked.w, bed, SinkCell(logical, DepthIn[id]), VanillaWet(baked), BrinkRim[id], depth, velocity);
 #	else
-	FallExact(worldPos, baked.w, bed, SinkCell(logical, DepthIn[id]), depth, velocity);
+	FallExact(worldPos, baked.w, bed, SinkCell(logical, DepthIn[id]), VanillaWet(baked), depth, velocity);
 #	endif
 #else
 #	if SWE_FLOWABLE

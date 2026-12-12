@@ -181,6 +181,20 @@ bool HasLevel(float a_coverage) { return a_coverage > 0.5 * (PAST_CREST + NO_LEV
 #	define SWE_BRINK_RIM 0
 #endif
 
+// Landings pour only on vanilla-wet cells (bed under the body's level), their weights renormalised over those cells, so the
+// counter's volume is poured exactly; a landing with no wet cell in its foot pours over all of it (no volume lost). Needs
+// SWE_FALL_EXACT. ShallowWaterSolver::LANDING_WET mirrors it the same way. Read by WaterFallSumsCS and WaterForcesCS
+#if defined(SWE_LANDING_WET) && SWE_LANDING_WET && !SWE_FALL_EXACT
+#	error SWE_LANDING_WET needs SWE_FALL_EXACT: set ShallowWaterSolver::LANDING_WET to false with it
+#endif
+#ifndef SWE_LANDING_WET
+#	define SWE_LANDING_WET 1
+#endif
+#if !SWE_FALL_EXACT
+#	undef SWE_LANDING_WET
+#	define SWE_LANDING_WET 0
+#endif
+
 // Virtual sill: a brink's rim columns (the body cells behind its rim, BrinkRim RIM_BAND) stand on a notch at its level -
 // NOTCH_DEPTH h_c, deep enough that the water reaches the rim slowly, and its rim drains what stands over its level -
 // NOTCH_PIN h_c (the approach's loss into the rim, measured in the harness: 0.10-0.14 h_c), so a lip passes its flow with

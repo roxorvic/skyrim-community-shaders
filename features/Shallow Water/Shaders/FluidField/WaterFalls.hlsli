@@ -103,6 +103,12 @@ uint LandingWeight(FallCurrent c, int a_feeds, float2 a_worldPos)
 	return uint(round(WEIGHT_SCALE * ((spring ? SPRING_EVEN : LANDING_EVEN) > 0.5 ? 1.0 : exp(-foot))));
 }
 
+/** @brief The cell stands over vanilla's water: a_baked is its WaterBedBakeCS texel (bed, map bed, vanilla's surface). */
+bool VanillaWet(float4 a_baked)
+{
+	return HasWater(a_baked.z) && a_baked.z - a_baked.x > WetThreshold;
+}
+
 /** @brief A4: a cell counted in its body's wet cells, the same in FallSums and Forces (both read DepthIn). */
 bool SinkCell(int2 a_logical, float a_depthIn)
 {

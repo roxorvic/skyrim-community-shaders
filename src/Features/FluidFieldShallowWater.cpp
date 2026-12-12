@@ -391,7 +391,8 @@ namespace
 		const std::vector<std::pair<const char*, const char*>> defines{ { "SWE_FALL_EXACT", Solver::FALL_EXACT ? "1" : "0" }, { "SWE_FALL_BANK", Solver::FALL_BANK ? "1" : "0" },
 			{ "SWE_BRINK_RIM", !Solver::BRINK_RIM ? "0" : Solver::BRINK_RIM_LAST ? "2" :
 																				   "1" },
-			{ "SWE_FILM_SOAK", Solver::FILM_SOAK ? "1" : "0" }, { "SWE_RIM_NOTCH", Solver::RIM_NOTCH ? "1" : "0" } };
+			{ "SWE_FILM_SOAK", Solver::FILM_SOAK ? "1" : "0" }, { "SWE_RIM_NOTCH", Solver::RIM_NOTCH ? "1" : "0" },
+			{ "SWE_LANDING_WET", Solver::LANDING_WET ? "1" : "0" } };
 		winrt::com_ptr<ID3DBlob> blob;
 		auto* shader = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(path.c_str(), defines, "cs_5_0", "main", blob.put()));
 		FluidFieldSim::ShallowWaterSolver::RecordDeclaredSRVs(shader, blob.get());
@@ -1522,7 +1523,7 @@ void FluidFieldShallowWater::ReadFallCounters(ID3D11DeviceContext* a_context, Wa
 		if (link.feeds == Solver::FALL_NOT_OWNED)
 			continue;
 		// What it poured in the last sub-step (the copy's counters are a frame or two old)
-		const bool pours = readback.tally[4 * i] > 0;
+		const bool pours = readback.tally[4 * i] > 0 || (Solver::LANDING_WET && readback.tally[4 * i + 3] > 0);
 		const bool linked = link.feeds >= 0 && link.feeds < static_cast<int32_t>(Solver::MAX_FALL_CURRENTS);
 		const double volume = linked ? link.share * (static_cast<double>(readback.before[link.feeds]) + readback.taken[link.feeds]) * unit : fallDischarges[i] / M3_PER_U3 * a_step;
 		if (pours)
@@ -1562,6 +1563,9 @@ void FluidFieldShallowWater::ReadFallCounters(ID3D11DeviceContext* a_context, Wa
 		levelName, drained, poured, banked, taken, springs);
 	if (peak >= 1u << 31)
 		logger::warn("[Fluid Field] Falls ({}): a counter at {} units, over half a uint: FALL_SCALE leaves too little headroom", levelName, peak);
+	for (std::size_t i = 0; i < count && Solver::LANDING_WET; i++)
+		if (links[i].feeds != Solver::FALL_NOT_OWNED && fallCurrents[i].kind > 0.0f && readback.tally[4 * i] == 0 && readback.tally[4 * i + 3] > 0)
+			logger::info("[Fluid Field] Falls ({}): landing {} at ({:.0f}, {:.0f}) has no vanilla-wet cell in its foot: it pours over the whole foot", levelName, i, fallCurrents[i].position[0], fallCurrents[i].position[1]);
 	for (std::size_t i = 0; i < count; i++)
 		if (links[i].feeds != Solver::FALL_NOT_OWNED && links[i].sink && readback.tally[4 * i] > 0) {
 			const uint32_t wet = readback.tally[4 * i + 1], sponge = readback.tally[4 * i + 2];

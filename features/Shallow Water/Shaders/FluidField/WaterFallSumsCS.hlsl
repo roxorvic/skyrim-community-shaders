@@ -8,7 +8,7 @@
 #if SWE_FALL_EXACT
 // A2/A4 (SWE_FALL_EXACT), over the grid: per landing (4 uints per entry), x its weight sum over the flowable cells of its
 // body in its footprint (WEIGHT_SCALE), y its body's wet cells (SinkCell) when it may sink (FallLink.Sink), z of those
-// the ones in the sponge (the body has an outlet there). Cleared before; Forces reads it in the same sub-step
+// the ones in the sponge (the body has an outlet there), w (SWE_LANDING_WET) the weight sum over all of its footprint. Cleared before; Forces reads it in the same sub-step
 Texture2D<float> DepthIn : register(t0);
 RWStructuredBuffer<uint> FallSums : register(u3);
 #	if SWE_RIM_NOTCH
@@ -24,7 +24,8 @@ Texture2D<uint> BrinkRim : register(t23);  // WaterBedBakeCS: per brink x counts
 	if (any(p < DataMin) || any(p > DataMax))
 		return;
 #	endif
-	const float level = BedBake[id].w;
+	const float4 baked = BedBake[id];
+	const float level = baked.w;
 	if (!HasWater(level))
 		return;
 	const bool wet = SinkCell(logical, DepthIn[id]);
@@ -44,8 +45,16 @@ Texture2D<uint> BrinkRim : register(t23);  // WaterBedBakeCS: per brink x counts
 			continue;
 #	endif
 		const uint w = LandingWeight(c, link.Feeds, p);
+#	if SWE_LANDING_WET
+		if (w > 0) {
+			InterlockedAdd(FallSums[4 * i + 3], w);
+			if (VanillaWet(baked))
+				InterlockedAdd(FallSums[4 * i], w);
+		}
+#	else
 		if (w > 0)
 			InterlockedAdd(FallSums[4 * i], w);
+#	endif
 		if (link.Sink != 0 && wet) {
 			InterlockedAdd(FallSums[4 * i + 1], 1);
 			if (edge)
