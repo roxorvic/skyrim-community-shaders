@@ -35,9 +35,27 @@ Texture2D<uint> BrinkRim : register(t23);  // WaterBedBakeCS: per brink x counts
 	if (rim > 0 && rim <= FallCurrentCount)
 		InterlockedAdd(FallSums[4 * (rim - 1)], 1);
 #	endif
+#	if SWE_LEVEL_WATCH
+	// A rim cell's depth is over the notch, not its bed: left out
+#		define FallWatch FallPad.y
+	const bool watch = FallWatch > 0.5 && VanillaWet(baked) && DepthIn[id] > WetThreshold
+#		if SWE_RIM_NOTCH
+	                   && rim == 0
+#		endif
+		;
+	const int bin = clamp(int(floor((baked.x + DepthIn[id] - level) / LEVEL_BIN)) + LEVEL_ZERO, 0, LEVEL_BINS - 1);
+#	endif
 	for (uint i = 0; i < FallCurrentCount; i++) {
 		const FallCurrent c = FallCurrents[i];
 		const FallLink link = FallLinks[i];
+#	if SWE_LEVEL_WATCH
+		if (watch && link.Feeds != FALL_NOT_OWNED && abs(level - c.Level) <= FALL_LEVEL_MATCH
+#		if SWE_FALL_BANK
+		    && FallCovers(link, p)
+#		endif
+		)
+			InterlockedAdd(FallSums[LEVEL_HIST + LEVEL_BINS * i + bin], 1);
+#	endif
 		if (c.Kind <= 0.0 || link.Feeds == FALL_NOT_OWNED || abs(level - c.Level) > FALL_LEVEL_MATCH)
 			continue;
 #	if SWE_FALL_BANK

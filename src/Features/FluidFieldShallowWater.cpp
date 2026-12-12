@@ -383,6 +383,40 @@ namespace
 		Util::SetResourceName(a_object, "%s", a_name);
 	}
 
+	/** @brief A falls entry's body by the level histogram FallSums made (LEVEL_WATCH): its cells, its median surface over vanilla's (u, to a bin) and the share of them over BODY_HIGH. */
+	struct BodyLevel
+	{
+		uint32_t cells = 0;
+		float median = 0.0f;
+		float high = 0.0f;
+	};
+
+	constexpr float BODY_HIGH = 32.0f;  // The edge of bin LEVEL_ZERO + 2
+	static_assert(BODY_HIGH == 2 * FluidFieldSim::ShallowWaterSolver::LEVEL_BIN);
+
+	BodyLevel BodyLevelOf(const uint32_t* a_bins)
+	{
+		using Solver = FluidFieldSim::ShallowWaterSolver;
+		BodyLevel body;
+		for (uint32_t b = 0; b < Solver::LEVEL_BINS; b++)
+			body.cells += a_bins[b];
+		if (body.cells == 0)
+			return body;
+		uint32_t seen = 0, high = 0;
+		bool found = false;
+		for (uint32_t b = 0; b < Solver::LEVEL_BINS; b++) {
+			seen += a_bins[b];
+			if (!found && 2 * static_cast<uint64_t>(seen) >= body.cells) {
+				body.median = (static_cast<float>(b) - static_cast<float>(Solver::LEVEL_ZERO) + 0.5f) * Solver::LEVEL_BIN;
+				found = true;
+			}
+			if (b >= Solver::LEVEL_ZERO + 2)
+				high += a_bins[b];
+		}
+		body.high = static_cast<float>(high) / static_cast<float>(body.cells);
+		return body;
+	}
+
 	ID3D11ComputeShader* CompileWaterShader(const wchar_t* a_fileName)
 	{
 		const auto path = std::filesystem::path("Data\\Shaders\\FluidField") / a_fileName;
@@ -392,7 +426,7 @@ namespace
 			{ "SWE_BRINK_RIM", !Solver::BRINK_RIM ? "0" : Solver::BRINK_RIM_LAST ? "2" :
 																				   "1" },
 			{ "SWE_FILM_SOAK", Solver::FILM_SOAK ? "1" : "0" }, { "SWE_RIM_NOTCH", Solver::RIM_NOTCH ? "1" : "0" },
-			{ "SWE_LANDING_WET", Solver::LANDING_WET ? "1" : "0" } };
+			{ "SWE_LANDING_WET", Solver::LANDING_WET ? "1" : "0" }, { "SWE_LEVEL_WATCH", Solver::LEVEL_WATCH ? "1" : "0" } };
 		winrt::com_ptr<ID3DBlob> blob;
 		auto* shader = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(path.c_str(), defines, "cs_5_0", "main", blob.put()));
 		FluidFieldSim::ShallowWaterSolver::RecordDeclaredSRVs(shader, blob.get());
@@ -1217,6 +1251,7 @@ void FluidFieldShallowWater::StepWater(ID3D11DeviceContext* a_context, WaterLeve
 	fallSources.AppendLinks(fallLinks, settings.FallPush);
 	BuildFallLinks(a_level, a_near);
 	params.fallLinks = a_level.fallLinks;
+	params.levelWatch = globals::state->IsDeveloperMode();
 	if constexpr (FluidFieldSim::ShallowWaterSolver::FALL_BANK) {
 		// Counter units are depth over a near cell on both levels; each level's brinks bank into the other's
 		const float nearCell = settings.WaterSize / static_cast<float>(settings.WaterResolution);
@@ -1509,6 +1544,7 @@ void FluidFieldShallowWater::ReadFallCounters(ID3D11DeviceContext* a_context, Wa
 	const float nearCell = settings.WaterSize / static_cast<float>(settings.WaterResolution);
 	const double unit = (Solver::FALL_BANK ? nearCell * nearCell : 1.0f) / Solver::FALL_SCALE;
 	double drained = 0.0, banked = 0.0, taken = 0.0, poured = 0.0, springs = 0.0;
+	std::array<double, Solver::MAX_FALL_CURRENTS> pourVolume{};  // u³ each landing poured in the last sub-step
 	uint32_t peak = 0;
 	for (std::size_t i = 0; i < count; i++) {
 		const auto& link = links[i];
@@ -1526,8 +1562,10 @@ void FluidFieldShallowWater::ReadFallCounters(ID3D11DeviceContext* a_context, Wa
 		const bool pours = readback.tally[4 * i] > 0 || (Solver::LANDING_WET && readback.tally[4 * i + 3] > 0);
 		const bool linked = link.feeds >= 0 && link.feeds < static_cast<int32_t>(Solver::MAX_FALL_CURRENTS);
 		const double volume = linked ? link.share * (static_cast<double>(readback.before[link.feeds]) + readback.taken[link.feeds]) * unit : fallDischarges[i] / M3_PER_U3 * a_step;
-		if (pours)
+		if (pours) {
 			(linked ? poured : springs) += volume;
+			pourVolume[i] = volume;
+		}
 		const float target = pours && fallDischarges[i] > 0.0f ? std::min(1.5f, static_cast<float>(volume * M3_PER_U3 / a_step / fallDischarges[i])) : 0.0f;
 		fallDrive[i] += (target - fallDrive[i]) * ease;
 	}
@@ -1561,6 +1599,30 @@ void FluidFieldShallowWater::ReadFallCounters(ID3D11DeviceContext* a_context, Wa
 	const char* levelName = a_near ? "near" : "far";
 	logger::info("[Fluid Field] Falls ({}), last sub-step: brinks drained {:.0f} u³ into this level's counters; landings poured {:.0f} u³ of the {:.0f} counted the sub-step before and {:.0f} taken from the other level's bank (the rest left at outflows or landings with no cells); springs {:.0f} u³",
 		levelName, drained, poured, banked, taken, springs);
+	// Per falls body, to read real data for falls-top detection: its brink's rim and flow, its landing's pour, the body's level
+	const double cell = a_near ? nearCell : nearCell * settings.FarWaterScale;
+	for (std::size_t i = 0; i < count; i++) {
+		const auto& link = links[i];
+		const auto& c = fallCurrents[i];
+		if (link.feeds == Solver::FALL_NOT_OWNED)
+			continue;
+		const std::size_t group = link.feeds >= 0 ? static_cast<std::size_t>(link.feeds) : i;
+		std::string body;
+		if constexpr (Solver::LEVEL_WATCH) {
+			const auto level = BodyLevelOf(&readback.levelHist[Solver::LEVEL_BINS * i]);
+			body = level.cells > 0 ? fmt::format("body {} cells, median {:+.0f} u over vanilla, {:.0f}% over {:+.0f}", level.cells, level.median, 100.0f * level.high, BODY_HIGH) : "body not counted";
+		}
+		if (c.kind <= 0.0f) {
+			const double flow = group < Solver::MAX_FALL_CURRENTS ? readback.drained[group] * unit / a_step * M3_PER_U3 : 0.0;
+			logger::info("[Fluid Field] Falls body ({}): brink {} (group {}) at ({:.0f}, {:.0f}) level {:.0f}: rim {} cells ({:.0f} u wide), drained {:.2f} m3/s (smoothed {:.2f}), h_c {:.1f} u; {}",
+				levelName, i, group, c.position[0], c.position[1], c.level, readback.tally[4 * i], readback.tally[4 * i] * cell,
+				flow, i < fallFlow.size() ? fallFlow[i] * M3_PER_U3 : 0.0, i < fallSill.size() ? fallSill[i] : 0.0f, body);
+		} else {
+			logger::info("[Fluid Field] Falls body ({}): landing {} (group {}) at ({:.0f}, {:.0f}) level {:.0f}: poured {:.2f} m3/s over {:.0f} of {:.0f} footprint cells (weight / 4096); {}",
+				levelName, i, group, c.position[0], c.position[1], c.level, pourVolume[i] / a_step * M3_PER_U3,
+				readback.tally[4 * i] / 4096.0, (Solver::LANDING_WET ? readback.tally[4 * i + 3] : readback.tally[4 * i]) / 4096.0, body);
+		}
+	}
 	if (peak >= 1u << 31)
 		logger::warn("[Fluid Field] Falls ({}): a counter at {} units, over half a uint: FALL_SCALE leaves too little headroom", levelName, peak);
 	for (std::size_t i = 0; i < count && Solver::LANDING_WET; i++)

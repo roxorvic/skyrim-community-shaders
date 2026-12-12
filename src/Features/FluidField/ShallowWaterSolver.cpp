@@ -41,7 +41,7 @@ namespace FluidFieldSim
 		constexpr std::uint32_t FILM_LINK_UAV = 5;      // FILM_SOAK: this sub-step's, written by Forces
 		constexpr std::uint32_t RESTRICT_BED_SLOT = 4;  // WaterRestrictCS: the two levels' cell maps (beds), t4 and t5
 		constexpr std::uint32_t FALL_SUM_STRIDE = ShallowWaterSolver::FALL_EXACT ? sizeof(std::uint32_t) : 2 * sizeof(float);
-		constexpr std::uint32_t FALL_SUM_COUNT = (ShallowWaterSolver::FALL_EXACT ? 4 : 1) * ShallowWaterSolver::MAX_FALL_CURRENTS;
+		constexpr std::uint32_t FALL_SUM_COUNT = (ShallowWaterSolver::FALL_EXACT ? 4 + (ShallowWaterSolver::LEVEL_WATCH ? ShallowWaterSolver::LEVEL_BINS : 0) : 1) * ShallowWaterSolver::MAX_FALL_CURRENTS;
 		// Private data on a compute shader: the SRV slots it declares (bit per slot, t0..t63)
 		constexpr GUID DECLARED_SRVS = { 0x5c1e7a42, 0x93d1, 0x4b6e, { 0x8f, 0x20, 0x6a, 0x3d, 0x51, 0xc9, 0x07, 0xe4 } };
 		constexpr auto NULL_SRV_LOG_PERIOD = std::chrono::seconds(10);
@@ -613,7 +613,7 @@ namespace FluidFieldSim
 			.spongeRelax = params.spongeRelax,
 			.fallCover = { params.fallCover[0], params.fallCover[1], params.fallCover[2], params.fallCover[3] },
 			.fallUnit = params.fallUnit,
-			.fallPad = { params.nestRefZ, 0.0f, 0.0f }
+			.fallPad = { params.nestRefZ, LEVEL_WATCH && params.levelWatch ? 1.0f : 0.0f, 0.0f }
 		};
 		seedFoamSRV = params.seedFoam ? params.seedFoam : blank.srv.get();
 		nestSurfaceSRV = params.nestSurface ? params.nestSurface : blank.srv.get();
@@ -639,6 +639,7 @@ namespace FluidFieldSim
 				std::copy_n(params.fallCover, fallSumCover.size(), fallSumCover.begin());
 				fallSumsDirty = true;
 			}
+			fallWatch = LEVEL_WATCH && params.levelWatch;
 			fallSink = std::any_of(links.begin(), links.end(), [](const WaterFallLink& a_link) { return a_link.sink != 0; });
 			if constexpr (BRINK_RIM) {
 				// The bake cuts the brinks' crests: baked again when one moves, comes or goes
@@ -751,7 +752,7 @@ namespace FluidFieldSim
 
 	void ShallowWaterSolver::FallSums(ID3D11DeviceContext* context)
 	{
-		if (stepFallCurrents == 0 || (FALL_EXACT && !fallSumsDirty && !fallSink))
+		if (stepFallCurrents == 0 || (FALL_EXACT && !fallSumsDirty && !fallSink && !fallWatch))
 			return;
 		// Unbound for Forces, which reads them (D3D11 nulls an SRV that is still a UAV)
 		ID3D11ShaderResourceView* noSum = nullptr;
@@ -828,7 +829,12 @@ namespace FluidFieldSim
 		auto* staging = fallStaging[fallStagingWrite % fallStaging.size()].get();
 		context->CopySubresourceRegion(staging, 0, offsetof(FallReadback, drained), 0, 0, fallCounterBuffer[drainedCounter].get(), 0, nullptr);
 		context->CopySubresourceRegion(staging, 0, offsetof(FallReadback, before), 0, 0, fallCounterBuffer[drainedCounter ^ 1].get(), 0, nullptr);
-		context->CopySubresourceRegion(staging, 0, offsetof(FallReadback, tally), 0, 0, fallSumBuffer.get(), 0, nullptr);
+		const D3D11_BOX tally{ 0, 0, 0, sizeof(FallReadback::tally), 1, 1 };
+		context->CopySubresourceRegion(staging, 0, offsetof(FallReadback, tally), 0, 0, fallSumBuffer.get(), 0, &tally);
+		if constexpr (LEVEL_WATCH) {
+			const D3D11_BOX hist{ sizeof(FallReadback::tally), 0, 0, sizeof(FallReadback::tally) + sizeof(FallReadback::levelHist), 1, 1 };
+			context->CopySubresourceRegion(staging, 0, offsetof(FallReadback, levelHist), 0, 0, fallSumBuffer.get(), 0, &hist);
+		}
 		if constexpr (FALL_BANK)
 			context->CopySubresourceRegion(staging, 0, offsetof(FallReadback, taken), 0, 0, fallCounterBuffer[FALL_TAKEN].get(), 0, nullptr);
 		fallStagingWrite++;

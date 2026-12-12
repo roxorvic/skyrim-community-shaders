@@ -104,7 +104,8 @@ namespace FluidFieldSim
 		float spongeRelax = 4.0f;
 		/// The far level's surface output, which with seedFoam (its flow) is the near level's sponge target (nesting)
 		ID3D11ShaderResourceView* nestSurface = nullptr;
-		float nestRefZ = 0.0f;  ///< The refZ nestSurface was written against (it is last frame's)
+		float nestRefZ = 0.0f;    ///< The refZ nestSurface was written against (it is last frame's)
+		bool levelWatch = false;  ///< LEVEL_WATCH: the tally also histograms each body's level this sub-step (developer mode)
 	};
 
 	/**
@@ -138,6 +139,13 @@ namespace FluidFieldSim
 		/// Mirrors SWE_LANDING_WET (Switches.hlsli), passed to the shaders: landings pour only on vanilla-wet cells; FallSums w holds the weight over the whole footprint
 		static constexpr bool LANDING_WET = true;
 		static_assert(FALL_EXACT || !LANDING_WET);
+		/// Mirrors SWE_LEVEL_WATCH (Switches.hlsli), passed to the shaders: with WaterParams::levelWatch FallSums histograms each falls entry's body by its surface over vanilla's level
+		static constexpr bool LEVEL_WATCH = true;
+		static_assert(FALL_BANK || !LEVEL_WATCH);
+		static constexpr std::uint32_t LEVEL_BINS = 16;  ///< Bins of LEVEL_BIN u, bin LEVEL_ZERO from 0 up; the first and last take all beyond
+		static constexpr float LEVEL_BIN = 16.0f;
+		static constexpr std::uint32_t LEVEL_ZERO = 4;
+		static_assert(MAX_FALL_CURRENTS == 96);  // LEVEL_HIST in Switches.hlsli
 		/// Mirrors SWE_FILM_SOAK (WaterForcesCS), passed to the shaders like FALL_EXACT: Forces keeps a link distance per cell, and water on a bank cut off from vanilla's or settled soaks away
 		static constexpr bool FILM_SOAK = true;
 		static constexpr std::uint32_t FALL_COVER_ALL = 0;  ///< WaterFallLink::cover (WaterFalls.hlsli FallCovers)
@@ -154,7 +162,8 @@ namespace FluidFieldSim
 			std::array<std::uint32_t, MAX_FALL_CURRENTS> drained{};
 			std::array<std::uint32_t, MAX_FALL_CURRENTS> before{};
 			std::array<std::uint32_t, 4 * MAX_FALL_CURRENTS> tally{};
-			std::array<std::uint32_t, MAX_FALL_CURRENTS> taken{};  ///< FALL_BANK: what the last sub-step took from this level's bank
+			std::array<std::uint32_t, MAX_FALL_CURRENTS> taken{};                   ///< FALL_BANK: what the last sub-step took from this level's bank
+			std::array<std::uint32_t, LEVEL_BINS * MAX_FALL_CURRENTS> levelHist{};  ///< LEVEL_WATCH: per entry the cells of its body per level bin
 		};
 
 		using NameFn = std::function<void(ID3D11DeviceChild*, const char*)>;
@@ -414,6 +423,7 @@ namespace FluidFieldSim
 		winrt::com_ptr<ID3D11ShaderResourceView> fallSumSRV;
 		winrt::com_ptr<ID3D11UnorderedAccessView> fallSumUAV;
 		bool fallSumsDirty = true;                      ///< FALL_EXACT: the tally's weights need summing (bake, currents or links changed)
+		bool fallWatch = false;                         ///< LEVEL_WATCH: the tally runs every sub-step for the level histograms
 		bool fallSink = false;                          ///< FALL_EXACT: a landing may sink (A4), so the tally runs every sub-step
 		std::vector<WaterFallCurrent> fallSumCurrents;  ///< The currents and links the tally was summed for
 		std::vector<WaterFallLink> fallSumLinks;

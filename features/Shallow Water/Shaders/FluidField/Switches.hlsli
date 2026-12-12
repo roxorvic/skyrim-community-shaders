@@ -195,6 +195,25 @@ bool HasLevel(float a_coverage) { return a_coverage > 0.5 * (PAST_CREST + NO_LEV
 #	define SWE_LANDING_WET 0
 #endif
 
+// Developer-mode body level watch: WaterFallSumsCS also counts, per falls entry, the vanilla-wet cells of its body in a histogram
+// of their surface over vanilla's level (LEVEL_BINS bins LEVEL_BIN wide, bin LEVEL_ZERO starting at 0), for the falls log and
+// warning (FluidFieldShallowWater::ReadFallCounters). Dev mode only (FallWatch). Needs SWE_FALL_BANK. ShallowWaterSolver::LEVEL_WATCH
+// mirrors it the same way. The histograms follow FallSums' 4 uints per entry (MAX_FALL_CURRENTS 96 entries)
+#if defined(SWE_LEVEL_WATCH) && SWE_LEVEL_WATCH && !SWE_FALL_BANK
+#	error SWE_LEVEL_WATCH needs SWE_FALL_BANK: set ShallowWaterSolver::LEVEL_WATCH to false with it
+#endif
+#ifndef SWE_LEVEL_WATCH
+#	define SWE_LEVEL_WATCH 1
+#endif
+#if !SWE_FALL_BANK
+#	undef SWE_LEVEL_WATCH
+#	define SWE_LEVEL_WATCH 0
+#endif
+#define LEVEL_BINS 16
+#define LEVEL_BIN 16.0
+#define LEVEL_ZERO 4
+#define LEVEL_HIST (4 * 96)
+
 // Virtual sill: a brink's rim columns (the body cells behind its rim, BrinkRim RIM_BAND) stand on a notch at its level -
 // NOTCH_DEPTH h_c, deep enough that the water reaches the rim slowly, and its rim drains what stands over its level -
 // NOTCH_PIN h_c (the approach's loss into the rim, measured in the harness: 0.10-0.14 h_c), so a lip passes its flow with
