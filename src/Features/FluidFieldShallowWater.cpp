@@ -141,6 +141,7 @@ void FluidFieldShallowWater::DrawDebugSection()
 	if (Util::Button(T(TKEY("debug_probe"), "Log Probe")))
 		probeWanted = true;
 	ImGui::Checkbox(T(TKEY("bed_capture"), "Bed From Depth Capture"), &bedFromCapture);
+	ImGui::Text(T(TKEY("null_srv_dispatches"), "Dispatches with an unbound input: %llu"), static_cast<unsigned long long>(FluidFieldSim::ShallowWaterSolver::GetNullSRVDispatches()));
 }
 
 #undef I18N_KEY_PREFIX
@@ -389,8 +390,6 @@ namespace
 		using Solver = FluidFieldSim::ShallowWaterSolver;
 		const std::vector<std::pair<const char*, const char*>> defines{ { "SWE_FALL_EXACT", Solver::FALL_EXACT ? "1" : "0" }, { "SWE_FALL_BANK", Solver::FALL_BANK ? "1" : "0" },
 			{ "SWE_BRINK_RIM", Solver::BRINK_RIM ? "1" : "0" }, { "SWE_FILM_SOAK", Solver::FILM_SOAK ? "1" : "0" } };
-		if (!globals::state->IsDeveloperMode())
-			return reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(path.c_str(), defines, "cs_5_0"));
 		winrt::com_ptr<ID3DBlob> blob;
 		auto* shader = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(path.c_str(), defines, "cs_5_0", "main", blob.put()));
 		FluidFieldSim::ShallowWaterSolver::RecordDeclaredSRVs(shader, blob.get());

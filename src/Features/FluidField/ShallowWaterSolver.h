@@ -153,8 +153,10 @@ namespace FluidFieldSim
 		void CreateResources(ID3D11Device* device, std::uint32_t resolution, std::uint32_t mapResolution, std::uint32_t obstacleResolution, const NameFn& name);
 		bool CompileShaders(const CompileFn& compile);
 		void ReleaseShaders();
-		/** @brief Records the SRV slots a compiled shader declares (reflection, once), which Dispatch checks in developer mode. */
+		/** @brief Records the SRV slots a compiled shader declares (reflection, once), which every dispatch checks. */
 		static void RecordDeclaredSRVs(ID3D11ComputeShader* shader, ID3DBlob* blob);
+		/** @brief Dispatches so far with a declared SRV slot unbound (each logged as an error, rate-limited). */
+		static std::uint64_t GetNullSRVDispatches();
 		void ReleaseResources();
 
 		bool HasResources() const { return resolution != 0; }
@@ -346,11 +348,15 @@ namespace FluidFieldSim
 		void Velocity(ID3D11DeviceContext* context);
 		void Foam(ID3D11DeviceContext* context);
 
+		/** @brief Binds the SRVs the passes share (the map, reaches, falls, nest...), for the step's passes and the output's. */
+		void BindShared(ID3D11DeviceContext* context);
 		/** @brief Binds SRVs t0..t3 (plus the map at t4) and up to three UAVs, then dispatches over the whole grid. */
 		void Dispatch(ID3D11DeviceContext* context, ID3D11ComputeShader* shader, std::span<ID3D11ShaderResourceView* const> srvs, std::span<ID3D11UnorderedAccessView* const> uavs);
 
 		std::uint32_t resolution = 0;
-		ID3D11ShaderResourceView* seedFoamSRV = nullptr;  ///< This step's seed foam (not owned)
+		ID3D11ShaderResourceView* seedFoamSRV = nullptr;     ///< This step's seed foam (not owned; blank without)
+		ID3D11ShaderResourceView* nestSurfaceSRV = nullptr;  ///< This step's WaterParams::nestSurface (not owned; blank without)
+		ID3D11ShaderResourceView* flowmapSRV = nullptr;      ///< This step's WaterParams::flowmap (not owned; blank without)
 		std::uint32_t mapResolution = 0;
 		float mapSpacing = 64.0f;
 		bool mapUploaded = false;
@@ -366,6 +372,7 @@ namespace FluidFieldSim
 		Layer previousSurface;
 		Layer flow;
 		Layer noise[2];  ///< The slow-water noise's big and small tile, made once (CreateNoise)
+		Layer blank;     ///< One zero texel, bound where a step has no flowmap or far level, so no declared SRV is null
 		Layer map;
 		Layer obstacles;
 		Layer planeMap;                 ///< Station per map texel (FluidField/Reach.hlsli PlaneMap)

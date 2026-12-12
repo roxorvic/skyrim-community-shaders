@@ -1,11 +1,10 @@
 #include "ShallowWaterSolver.h"
 
-#include "Globals.h"
-#include "State.h"
 #include "WaterMapBuilder.h"
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <d3dcompiler.h>
@@ -43,10 +42,13 @@ namespace FluidFieldSim
 		constexpr std::uint32_t RESTRICT_BED_SLOT = 4;  // WaterRestrictCS: the two levels' cell maps (beds), t4 and t5
 		constexpr std::uint32_t FALL_SUM_STRIDE = ShallowWaterSolver::FALL_EXACT ? sizeof(std::uint32_t) : 2 * sizeof(float);
 		constexpr std::uint32_t FALL_SUM_COUNT = (ShallowWaterSolver::FALL_EXACT ? 4 : 1) * ShallowWaterSolver::MAX_FALL_CURRENTS;
-		// Private data on a compute shader: the SRV slots it declares (bit per slot, t0..t63), cleared once reported null
+		// Private data on a compute shader: the SRV slots it declares (bit per slot, t0..t63)
 		constexpr GUID DECLARED_SRVS = { 0x5c1e7a42, 0x93d1, 0x4b6e, { 0x8f, 0x20, 0x6a, 0x3d, 0x51, 0xc9, 0x07, 0xe4 } };
+		constexpr auto NULL_SRV_LOG_PERIOD = std::chrono::seconds(10);
+		std::uint64_t nullSRVDispatches = 0;
+		std::chrono::steady_clock::time_point nullSRVLogged{};
 
-		/** @brief Logs, once per shader and slot, a declared SRV slot left null at dispatch: it reads 0 without any error. */
+		/** @brief Counts a dispatch with a declared SRV slot left null (it reads 0 without any error), logged at most every NULL_SRV_LOG_PERIOD. */
 		void ReportNullSRVs(ID3D11DeviceContext* context, ID3D11ComputeShader* shader)
 		{
 			std::uint64_t declared = 0;
@@ -65,15 +67,18 @@ namespace FluidFieldSim
 			}
 			if (missing == 0)
 				return;
+			nullSRVDispatches++;
+			const auto now = std::chrono::steady_clock::now();
+			if (now - nullSRVLogged < NULL_SRV_LOG_PERIOD && nullSRVLogged != std::chrono::steady_clock::time_point{})
+				return;
+			nullSRVLogged = now;
 			char name[128] = {};
 			UINT nameSize = sizeof(name) - 1;
 			shader->GetPrivateData(WKPDID_D3DDebugObjectName, &nameSize, name);
 			for (UINT slot = 0; slot < count; slot++) {
 				if (missing >> slot & 1)
-					logger::warn("[Fluid Field] {} dispatched with declared SRV t{} unbound (reads 0)", name, slot);
+					logger::error("[Fluid Field] {} dispatched with declared SRV t{} unbound (reads 0); {} such dispatches so far", name, slot, nullSRVDispatches);
 			}
-			declared &= ~missing;
-			shader->SetPrivateData(DECLARED_SRVS, sizeof(declared), &declared);
 		}
 
 		ID3D11ShaderResourceView* const NULL_SRVS[BOUND_SRVS] = {};
@@ -181,6 +186,15 @@ namespace FluidFieldSim
 		flow = CreateLayer(device, a_resolution, DXGI_FORMAT_R16G16B16A16_FLOAT, name, "WaterFlow");
 		noise[0] = CreateNoise(device, 0x5EEDB16u, name, "WaterNoiseBig");
 		noise[1] = CreateNoise(device, 0x5EED5A11u, name, "WaterNoiseSmall");
+		{
+			const float zero[4] = {};
+			const D3D11_TEXTURE2D_DESC desc{ .Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = { 1, 0 }, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE, .CPUAccessFlags = 0, .MiscFlags = 0 };
+			const D3D11_SUBRESOURCE_DATA data{ .pSysMem = zero, .SysMemPitch = sizeof(zero), .SysMemSlicePitch = 0 };
+			winrt::check_hresult(device->CreateTexture2D(&desc, &data, blank.texture.put()));
+			winrt::check_hresult(device->CreateShaderResourceView(blank.texture.get(), nullptr, blank.srv.put()));
+			name(blank.texture.get(), "FluidField::WaterBlank");
+			name(blank.srv.get(), "FluidField::WaterBlank SRV");
+		}
 		foam[0] = CreateLayer(device, a_resolution, DXGI_FORMAT_R16_FLOAT, name, "WaterFoam0");
 		foam[1] = CreateLayer(device, a_resolution, DXGI_FORMAT_R16_FLOAT, name, "WaterFoam1");
 		map = CreateLayer(device, a_mapResolution, DXGI_FORMAT_R32G32B32A32_FLOAT, name, "WaterMap", false);
@@ -373,6 +387,11 @@ namespace FluidFieldSim
 		shader->SetPrivateData(DECLARED_SRVS, sizeof(declared), &declared);
 	}
 
+	std::uint64_t ShallowWaterSolver::GetNullSRVDispatches()
+	{
+		return nullSRVDispatches;
+	}
+
 	bool ShallowWaterSolver::HasShaders() const
 	{
 		return bedBakeCS && fallSumsCS && forcesCS && advectCS && heightCS && velocityCS && outputCS && foamCS;
@@ -404,6 +423,7 @@ namespace FluidFieldSim
 		flow = {};
 		noise[0] = {};
 		noise[1] = {};
+		blank = {};
 		foam = {};
 		map = {};
 		obstacles = {};
@@ -595,7 +615,9 @@ namespace FluidFieldSim
 			.fallUnit = params.fallUnit,
 			.fallPad = {}
 		};
-		seedFoamSRV = params.seedFoam;
+		seedFoamSRV = params.seedFoam ? params.seedFoam : blank.srv.get();
+		nestSurfaceSRV = params.nestSurface ? params.nestSurface : blank.srv.get();
+		flowmapSRV = params.flowmap ? params.flowmap : blank.srv.get();
 		fallBankOut = params.fallBankOut;
 		UpdateBuffer(context, waterConstants.get(), &waterData, sizeof(waterData));
 
@@ -647,7 +669,12 @@ namespace FluidFieldSim
 		context->CSSetConstantBuffers(0, 2, cbs);
 		if (obstaclesNeedClear)
 			ClearObstacles(context);
-		ID3D11ShaderResourceView* mapSRVs[] = { map.srv.get(), obstacles.srv.get(), params.flowmap };
+		BindShared(context);
+	}
+
+	void ShallowWaterSolver::BindShared(ID3D11DeviceContext* context)
+	{
+		ID3D11ShaderResourceView* mapSRVs[] = { map.srv.get(), obstacles.srv.get(), flowmapSRV };
 		context->CSSetShaderResources(MAP_SLOT, 3, mapSRVs);
 		ID3D11ShaderResourceView* fallCurrents = fallCurrentSRV.get();
 		context->CSSetShaderResources(FALL_CURRENT_SLOT, 1, &fallCurrents);
@@ -655,7 +682,7 @@ namespace FluidFieldSim
 		context->CSSetShaderResources(REACH_SLOT, 3, reachSRVs);
 		ID3D11ShaderResourceView* stations[] = { stationSRV.get(), fallDischargeSRV.get(), fallSumSRV.get() };
 		context->CSSetShaderResources(STATION_SLOT, 3, stations);
-		ID3D11ShaderResourceView* nest[] = { params.seedFoam, params.nestSurface };
+		ID3D11ShaderResourceView* nest[] = { seedFoamSRV, nestSurfaceSRV };
 		context->CSSetShaderResources(NEST_FLOW_SLOT, 1, &nest[0]);
 		context->CSSetShaderResources(NEST_SURFACE_SLOT, 1, &nest[1]);
 		ID3D11ShaderResourceView* baked = bedBake.srv.get();
@@ -690,8 +717,7 @@ namespace FluidFieldSim
 		std::copy_n(uavs.begin(), std::min<std::size_t>(uavs.size(), MAX_UAVS), boundUAVs);
 		context->CSSetUnorderedAccessViews(0, MAX_UAVS, boundUAVs, nullptr);
 		context->CSSetShader(shader, nullptr, 0);
-		if (globals::state->IsDeveloperMode())
-			ReportNullSRVs(context, shader);
+		ReportNullSRVs(context, shader);
 
 		const std::uint32_t groups = (resolution + GROUP_SIZE - 1) / GROUP_SIZE;
 		context->Dispatch(groups, groups, 1);
@@ -875,11 +901,14 @@ namespace FluidFieldSim
 
 		const std::uint32_t groups = (resolution + GROUP_SIZE - 1) / GROUP_SIZE;
 		context->CSSetShader(reachSumCS.get(), nullptr, 0);
+		ReportNullSRVs(context, reachSumCS.get());
 		context->Dispatch(groups, groups, 1);
 		constexpr std::uint32_t STATION_GROUPS = ReachDischarge::MAX_STATIONS / 64;  // numthreads(64) in WaterReachSolveCS
 		context->CSSetShader(reachSolveCS.get(), nullptr, 0);
+		ReportNullSRVs(context, reachSolveCS.get());
 		context->Dispatch(STATION_GROUPS, 1, 1);
 		context->CSSetShader(reachSmoothCS.get(), nullptr, 0);
+		ReportNullSRVs(context, reachSmoothCS.get());
 		context->Dispatch(STATION_GROUPS, 1, 1);
 
 		ID3D11UnorderedAccessView* nullUAVs[3] = {};
@@ -926,12 +955,9 @@ namespace FluidFieldSim
 		context->CSSetConstantBuffers(0, 2, cbs);
 		ID3D11ShaderResourceView* srvs[] = { depth[currentDepth].srv.get(), velocity[currentVelocity].srv.get(), cellMap[currentCellMap].srv.get(), foam[currentFoam].srv.get() };
 		ID3D11UnorderedAccessView* uavs[] = { surface.uav.get(), flow.uav.get() };
-		ID3D11ShaderResourceView* fallCurrents = fallCurrentSRV.get();  // the brinks: where a plane ends at a crest
-		context->CSSetShaderResources(FALL_CURRENT_SLOT, 1, &fallCurrents);
+		BindShared(context);  // the map, the brinks (where a plane ends at a crest), A6's body levels
 		ID3D11ShaderResourceView* noiseSRVs[] = { noise[0].srv.get(), noise[1].srv.get() };
 		context->CSSetShaderResources(NOISE_SLOT, 2, noiseSRVs);
-		ID3D11ShaderResourceView* baked = bedBake.srv.get();  // A6: the cells' body levels
-		context->CSSetShaderResources(BED_BAKE_SLOT, 1, &baked);
 		Dispatch(context, outputCS.get(), srvs, uavs);
 		EndStep(context);
 		return true;
