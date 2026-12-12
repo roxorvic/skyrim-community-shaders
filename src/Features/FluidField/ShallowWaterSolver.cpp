@@ -646,6 +646,8 @@ namespace FluidFieldSim
 				for (auto& current : brinks)
 					if (current.kind > 0.0f)
 						current = {};
+					else if constexpr (RIM_NOTCH)
+						current.strength = 0.0f;  // The notch's depth, set every frame: Forces reads it, not the bake
 				if (!same(std::span<const WaterFallCurrent>(brinks), bakedBrinks)) {
 					bakedBrinks = std::move(brinks);
 					bedBakeDirty = true;

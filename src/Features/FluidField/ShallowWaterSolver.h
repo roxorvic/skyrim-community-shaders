@@ -131,6 +131,10 @@ namespace FluidFieldSim
 		/// SWE_BRINK_RIM 2 with BRINK_RIM: a brink's rim is the last body cell per column along the falls, up to CUT_REACH behind its crest
 		static constexpr bool BRINK_RIM_LAST = true;
 		static_assert(BRINK_RIM || !BRINK_RIM_LAST);
+		/// Mirrors SWE_RIM_NOTCH (Switches.hlsli), passed to the shaders: a brink's rim columns stand on a virtual sill for its
+		/// measured flow, whose critical depth is the brink's Strength (FluidFieldShallowWater::ReadFallCounters)
+		static constexpr bool RIM_NOTCH = true;
+		static_assert(BRINK_RIM_LAST || !RIM_NOTCH);
 		/// Mirrors SWE_FILM_SOAK (WaterForcesCS), passed to the shaders like FALL_EXACT: Forces keeps a link distance per cell, and water on a bank cut off from vanilla's or settled soaks away
 		static constexpr bool FILM_SOAK = true;
 		static constexpr std::uint32_t FALL_COVER_ALL = 0;  ///< WaterFallLink::cover (WaterFalls.hlsli FallCovers)

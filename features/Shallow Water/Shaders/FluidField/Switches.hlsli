@@ -181,6 +181,28 @@ bool HasLevel(float a_coverage) { return a_coverage > 0.5 * (PAST_CREST + NO_LEV
 #	define SWE_BRINK_RIM 0
 #endif
 
+// Virtual sill: a brink's rim columns (the body cells behind its rim, BrinkRim RIM_BAND) stand on a notch at its level -
+// NOTCH_DEPTH h_c, deep enough that the water reaches the rim slowly, and its rim drains what stands over its level -
+// NOTCH_PIN h_c (the approach's loss into the rim, measured in the harness: 0.10-0.14 h_c), so a lip passes its flow with
+// the pool at vanilla's level and the notch's depth never changes the water held (the depth is kept). h_c is the brink's
+// FallCurrent.Strength, from the flow its group drained (FluidFieldShallowWater::ReadFallCounters). Needs SWE_BRINK_RIM 2
+// (0: the lip's own bed holds the pool up).
+// ShallowWaterSolver::RIM_NOTCH mirrors it the same way. Read by WaterBedBakeCS, WaterFallSumsCS and WaterForcesCS
+#if defined(SWE_RIM_NOTCH) && SWE_RIM_NOTCH && SWE_BRINK_RIM != 2
+#	error SWE_RIM_NOTCH needs SWE_BRINK_RIM 2: set ShallowWaterSolver::RIM_NOTCH to false with it
+#endif
+#ifndef SWE_RIM_NOTCH
+#	define SWE_RIM_NOTCH 1
+#endif
+#if SWE_BRINK_RIM != 2
+#	undef SWE_RIM_NOTCH
+#	define SWE_RIM_NOTCH 0
+#endif
+// (macros, not statics: a shared static changes unrelated shaders' bytecode)
+#define RIM_BAND 0x8000u
+#define NOTCH_DEPTH 4.0
+#define NOTCH_PIN 0.125
+
 // D1: davo's surf/swash waterline (ShoreSurf ComposeSurf) fades inside the simulation on every water type, not only rivers
 // (the lake seam). 0: rivers only
 #ifndef SWE_SURF_SIM_FADE

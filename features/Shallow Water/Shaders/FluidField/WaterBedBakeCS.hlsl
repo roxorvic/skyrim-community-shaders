@@ -79,6 +79,26 @@ bool Rim(FallCurrent c, float2 a_worldPos)
 	}
 	return cut || abs(across) <= c.HalfWidth;
 }
+
+#		if SWE_RIM_NOTCH
+/** @brief A body cell behind the brink's rim in its column: its run of body cells ahead ends at a rim cell (its notch). */
+bool Band(FallCurrent c, float2 a_worldPos)
+{
+	const float2 d = a_worldPos - c.Position;
+	const float along = dot(d, c.Direction);
+	if (!(c.Kind <= 0.0 && c.HalfWidth > 0.0 && along >= -CUT_REACH && abs(dot(d, float2(-c.Direction.y, c.Direction.x))) <= LIP_REACH * c.HalfWidth))
+		return false;
+	float reached = 0.0;
+	for (float t = CellSize; along + t <= CUT_REACH; t += CellSize) {
+		const float2 q = a_worldPos + t * c.Direction;
+		const float level = Bake(q).w;
+		if (Cut(c, q, level) || !HasWater(level) || abs(level - c.Level) > FALL_LEVEL_MATCH)
+			break;
+		reached = t;
+	}
+	return reached > 0.0 && Rim(c, a_worldPos + reached * c.Direction);
+}
+#		endif
 #	endif
 #endif
 
@@ -105,6 +125,12 @@ bool Rim(FallCurrent c, float2 a_worldPos)
 				nearest = dot(d, d);
 				rim = i + 1;
 			}
+#		if SWE_RIM_NOTCH
+			else if (abs(baked.w - c.Level) <= FALL_LEVEL_MATCH && dot(d, d) < nearest && Band(c, worldPos)) {
+				nearest = dot(d, d);
+				rim = RIM_BAND | (i + 1);
+			}
+#		endif
 		}
 #	else
 		const int2 logical = StorageToLogical(id);

@@ -266,7 +266,12 @@ void FallExact(float2 a_worldPos, float a_level, float a_bed, bool a_sinkCell,
 #	endif
 #	if SWE_FALL_BANK
 			// Into its group's counter, less the share its group's landings on the other level pour (float(units) may round up)
+#		if SWE_RIM_NOTCH
+			// Over the notch the rim stands NOTCH_PIN h_c under the level (the approach's loss)
+			const uint units = uint(floor(min(max(a_bed + a_depth - (a_level - NOTCH_PIN * c.Strength), 0.0), a_depth) * area / FallUnit * FALL_SCALE));
+#		else
 			const uint units = uint(floor(min(max(a_bed + a_depth - a_level, 0.0), a_depth) * area / FallUnit * FALL_SCALE));
+#		endif
 			if (units > 0) {
 				const uint banked = min(uint(float(units) * link.Share), units);
 				InterlockedAdd(FallDrained[link.Feeds >= 0 ? link.Feeds : i], units - banked);
@@ -405,6 +410,13 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 	const float4 baked = BedBake[id];
 	float2 map = baked.yz;
 	float bed = HasWater(baked.w) ? baked.x : WALL_BED;
+#	if SWE_RIM_NOTCH
+	// Virtual sill: a brink's rim columns stand on a notch deep enough for the flow its group drained (h_c its Strength)
+	const uint notch = BrinkRim[id] & ~RIM_BAND;
+	const bool notched = HasWater(baked.w) && notch > 0 && notch <= FallCurrentCount;
+	if (notched)
+		bed = min(bed, FallCurrents[notch - 1].Level - NOTCH_DEPTH * FallCurrents[notch - 1].Strength);
+#	endif
 #else
 	float2 map = SampleWaterMap(worldPos);
 	float bed = map.x;
@@ -463,7 +475,12 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 
 	if (kept) {
 		float oldBed = CellMapIn[id].x;
+#if SWE_RIM_NOTCH
+		// The notch keeps the depth (mass exact): never a moved bed
+		if (abs(bed - oldBed) > BED_CHANGE_THRESHOLD && !notched) {
+#else
 		if (abs(bed - oldBed) > BED_CHANGE_THRESHOLD) {
+#endif
 #if SWE_BED_KEEP
 			if (depth > WetThreshold) {
 				depth = max(oldBed + depth - bed, 0.0);

@@ -391,7 +391,7 @@ namespace
 		const std::vector<std::pair<const char*, const char*>> defines{ { "SWE_FALL_EXACT", Solver::FALL_EXACT ? "1" : "0" }, { "SWE_FALL_BANK", Solver::FALL_BANK ? "1" : "0" },
 			{ "SWE_BRINK_RIM", !Solver::BRINK_RIM ? "0" : Solver::BRINK_RIM_LAST ? "2" :
 																				   "1" },
-			{ "SWE_FILM_SOAK", Solver::FILM_SOAK ? "1" : "0" } };
+			{ "SWE_FILM_SOAK", Solver::FILM_SOAK ? "1" : "0" }, { "SWE_RIM_NOTCH", Solver::RIM_NOTCH ? "1" : "0" } };
 		winrt::com_ptr<ID3DBlob> blob;
 		auto* shader = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(path.c_str(), defines, "cs_5_0", "main", blob.put()));
 		FluidFieldSim::ShallowWaterSolver::RecordDeclaredSRVs(shader, blob.get());
@@ -1236,9 +1236,12 @@ void FluidFieldShallowWater::StepWater(ID3D11DeviceContext* a_context, WaterLeve
 	if constexpr (FluidFieldSim::ShallowWaterSolver::FALL_EXACT) {
 		// A2: no impact noise in the sim; a landing's Strength is its drive (the churn's, look only)
 		fallDrive.resize(fallCurrents.size(), 0.0f);  // Per slot: kept while the trailing slots come and go
+		fallSill.resize(fallCurrents.size(), 0.0f);
 		for (std::size_t i = 0; i < fallCurrents.size(); i++)
 			if (fallCurrents[i].kind > 0.0f)
 				fallCurrents[i].strength = fallDrive[i];
+			else if constexpr (FluidFieldSim::ShallowWaterSolver::RIM_NOTCH)
+				fallCurrents[i].strength = fallSill[i];  // A brink's notch (SWE_RIM_NOTCH)
 	}
 	// Snapped, so it changes rarely: last frame's copies are read against the RefZ they were written with
 	const float refZ = 256.0f * std::round(a_playerPos.z / 256.0f);
@@ -1526,6 +1529,30 @@ void FluidFieldShallowWater::ReadFallCounters(ID3D11DeviceContext* a_context, Wa
 			(linked ? poured : springs) += volume;
 		const float target = pours && fallDischarges[i] > 0.0f ? std::min(1.5f, static_cast<float>(volume * M3_PER_U3 / a_step / fallDischarges[i])) : 0.0f;
 		fallDrive[i] += (target - fallDrive[i]) * ease;
+	}
+	if constexpr (Solver::RIM_NOTCH) {
+		// Virtual sill: a brink's group's drained flow here (its counter, with the share it banked across), smoothed, over its
+		// group's rim width here (FallSums) sets the critical depth h_c = (q² / g)^(1/3) its notch is cut for (Henderson 1966 §6)
+		constexpr float NOTCH_SECONDS = 3.0f;  // 1 s rings at 0.25 h_c pin (harness h2/lip.py); 3 s settles in ~15 s
+		const float notchEase = 1.0f - std::exp(-a_deltaTime / NOTCH_SECONDS);
+		const double cell = a_near ? nearCell : nearCell * settings.FarWaterScale;
+		const auto groupOf = [&](std::size_t a_slot) { return links[a_slot].feeds >= 0 ? static_cast<std::size_t>(links[a_slot].feeds) : a_slot; };
+		fallFlow.resize(fallCurrents.size(), 0.0f);
+		fallSill.resize(fallCurrents.size(), 0.0f);
+		for (std::size_t i = 0; i < count; i++) {
+			if (fallCurrents[i].kind > 0.0f || links[i].feeds == Solver::FALL_NOT_OWNED || groupOf(i) >= count)
+				continue;
+			uint32_t rimCells = 0;
+			for (std::size_t j = 0; j < count; j++)
+				if (fallCurrents[j].kind <= 0.0f && links[j].feeds != Solver::FALL_NOT_OWNED && groupOf(j) == groupOf(i))
+					rimCells += readback.tally[4 * j];
+			const double kept = 1.0 - links[i].share;
+			if (rimCells == 0 || kept < 1e-3)
+				continue;
+			fallFlow[i] += (static_cast<float>(readback.drained[groupOf(i)] * unit / kept / a_step) - fallFlow[i]) * notchEase;
+			const double q = fallFlow[i] * M3_PER_U3 / (rimCells * cell * 0.01428);
+			fallSill[i] = static_cast<float>(std::cbrt(q * q / 9.81) / 0.01428);
+		}
 	}
 	if (!globals::state->IsDeveloperMode() || (a_level.fallLogTime -= a_deltaTime) > 0.0f)
 		return;

@@ -290,6 +290,8 @@ private:
 	std::vector<float> fallDischarges;                                 ///< Their discharges, m³/s (B4.5)
 	std::vector<FluidFieldSim::WaterfallSources::FallLink> fallLinks;  ///< Which top feeds which bottom (A3)
 	std::vector<float> fallDrive;                                      ///< A2: each landing's smoothed pour over its discharge, its Strength (churn)
+	std::vector<float> fallFlow;                                       ///< RIM_NOTCH: each brink's group's drained flow (u³/s, its level's), smoothed
+	std::vector<float> fallSill;                                       ///< RIM_NOTCH: each brink's critical depth at that flow over its rim, its Strength
 	std::vector<FluidFieldSim::ReachDischarge::FallEnds> fallEnds;     ///< The falls' ends, for the reaches
 	std::vector<FluidFieldSim::WaterEmitter> levelEmitters;            ///< This level's emitters: wakes and waterfalls
 	std::vector<FluidFieldSim::WaterEmitter> stepEmitters;             ///< Them as one sub-step sees them (WakeSources::Place)

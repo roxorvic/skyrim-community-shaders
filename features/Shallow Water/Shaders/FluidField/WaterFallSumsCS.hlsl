@@ -11,6 +11,9 @@
 // the ones in the sponge (the body has an outlet there). Cleared before; Forces reads it in the same sub-step
 Texture2D<float> DepthIn : register(t0);
 RWStructuredBuffer<uint> FallSums : register(u3);
+#	if SWE_RIM_NOTCH
+Texture2D<uint> BrinkRim : register(t23);  // WaterBedBakeCS: per brink x counts its rim cells (its notch's width)
+#	endif
 
 [numthreads(FLUIDFIELD_GROUP_SIZE, FLUIDFIELD_GROUP_SIZE, 1)] void main(uint2 id : SV_DispatchThreadID) {
 	if (any(id >= GridRes))
@@ -26,6 +29,11 @@ RWStructuredBuffer<uint> FallSums : register(u3);
 		return;
 	const bool wet = SinkCell(logical, DepthIn[id]);
 	const bool edge = EdgeWeight(logical) > 0.0;
+#	if SWE_RIM_NOTCH
+	const uint rim = BrinkRim[id];
+	if (rim > 0 && rim <= FallCurrentCount)
+		InterlockedAdd(FallSums[4 * (rim - 1)], 1);
+#	endif
 	for (uint i = 0; i < FallCurrentCount; i++) {
 		const FallCurrent c = FallCurrents[i];
 		const FallLink link = FallLinks[i];
