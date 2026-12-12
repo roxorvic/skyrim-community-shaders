@@ -100,10 +100,13 @@ namespace FluidFieldSim
 				return;
 			auto& seen = boneHistory[actorKey | a_key];
 			RE::NiPoint3 velocity = a_velocity;
+			std::array<float, 2> move{};
 			if (seen.lastSeen == updateCounter - 1) {
 				const RE::NiPoint3 moved = (a_point - seen.position) / a_deltaTime;
-				if (moved.Length() < MAX_SPEED)
+				if (moved.Length() < MAX_SPEED) {
 					velocity = moved;
+					move = { (a_point.x - seen.position.x) / a_cellSize, (a_point.y - seen.position.y) / a_cellSize };
+				}
 			}
 			seen.position = a_point;
 			seen.lastSeen = updateCounter;
@@ -113,6 +116,7 @@ namespace FluidFieldSim
 				.depthRate = 0.0f,
 				.velocity = { velocity.x * share, velocity.y * share },
 				.pad1 = { BODY_MARK, 0.0f } });
+			moves.push_back(move);
 		};
 
 		bool found = false;
@@ -162,14 +166,25 @@ namespace FluidFieldSim
 		history.clear();
 		boneHistory.clear();
 		emitters.clear();
+		moves.clear();
+	}
+
+	void WakeSources::Place(std::span<const WaterEmitter> a_end, std::span<WaterEmitter> a_out, float a_fraction) const
+	{
+		const float behind = 1.0f - a_fraction;
+		for (std::size_t i = 0; i < std::min({ moves.size(), a_end.size(), a_out.size() }); i++) {
+			a_out[i].position[0] = a_end[i].position[0] - behind * moves[i][0];
+			a_out[i].position[1] = a_end[i].position[1] - behind * moves[i][1];
+		}
 	}
 
 	const std::vector<WaterEmitter>& WakeSources::Update(const WaterSurfaces& a_water, const RE::NiPoint3& a_playerPos, const int32_t a_gridMin[2],
-		float a_cellSize, uint32_t a_gridRes, float a_deltaTime, const Settings& a_settings)
+		float a_cellSize, uint32_t a_gridRes, float a_deltaTime, float a_frameTime, const Settings& a_settings)
 	{
 		emitters.clear();
+		moves.clear();
 		updateCounter++;
-		if (!(a_deltaTime > 0.0f) || !(a_cellSize > 0.0f))
+		if (!(a_deltaTime > 0.0f) || !(a_frameTime > 0.0f) || !(a_cellSize > 0.0f))
 			return emitters;
 
 		const float halfGrid = a_cellSize * static_cast<float>(a_gridRes) * 0.5f;
@@ -202,9 +217,10 @@ namespace FluidFieldSim
 			seen.lastSeen = updateCounter;
 			if (!hasPrevious || emitters.size() >= ShallowWaterSolver::MAX_EMITTERS)
 				continue;
-			const RE::NiPoint3 velocity = (position - previous) / a_deltaTime;
+			const RE::NiPoint3 velocity = (position - previous) / a_frameTime;
 			if (velocity.Length() > MAX_SPEED)
 				continue;
+			const std::array<float, 2> move = { (position.x - previous.x) / a_cellSize, (position.y - previous.y) / a_cellSize };
 
 			float surface = 0.0f;
 			if (a_water.SampleHeight(position.x, position.y, surface) == WaterSurfaces::Source::None)
@@ -229,18 +245,21 @@ namespace FluidFieldSim
 					.depthRate = -push / a_deltaTime,  // Spread over this frame's sub-steps
 					.velocity = { velocity.x, velocity.y },
 					.pad1 = {} });
+				moves.push_back(move);
 				continue;
 			}
 
 			// A body: in the water and not under it, moving or not, the flow parts around it
 			const float speed = std::sqrt(velocity.x * velocity.x + velocity.y * velocity.y);
-			if (position.z <= surface + FEET_ABOVE_SURFACE && top >= surface && !AppendBody(*actor, surface, velocity, a_gridMin, a_cellSize, a_deltaTime) &&
-				emitters.size() < ShallowWaterSolver::MAX_EMITTERS - 1)
+			if (position.z <= surface + FEET_ABOVE_SURFACE && top >= surface && !AppendBody(*actor, surface, velocity, a_gridMin, a_cellSize, a_frameTime) &&
+				emitters.size() < ShallowWaterSolver::MAX_EMITTERS - 1) {
 				emitters.push_back({ .position = { texel[0], texel[1] },
 					.radius = std::max(halfWidth * BODY_RADIUS_SCALE, MIN_WAKE_RADIUS) / a_cellSize,
 					.depthRate = 0.0f,
 					.velocity = { velocity.x * WakeShare(speed), velocity.y * WakeShare(speed) },
 					.pad1 = { BODY_MARK, 0.0f } });
+				moves.push_back(move);
+			}
 
 			// A wake: in the water, not fully under it, and moving
 			if (a_settings.wakeStrength <= 0.0f || speed < MIN_WAKE_SPEED || position.z > surface + FEET_ABOVE_SURFACE || top < surface)
@@ -251,6 +270,7 @@ namespace FluidFieldSim
 				.depthRate = 0.0f,
 				.velocity = { velocity.x * wake, velocity.y * wake },
 				.pad1 = {} });
+			moves.push_back(move);
 		}
 
 		for (auto it = history.begin(); it != history.end();) {

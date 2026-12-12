@@ -1180,7 +1180,8 @@ void FluidFieldShallowWater::StepWater(ID3D11DeviceContext* a_context, WaterLeve
 		UpdateBed(a_context, a_playerPos, landscape, water);
 		// One Wake Strength for all water: PBR Water's
 		const auto& pbr = globals::features::pbrWater;
-		const auto& wakes = wakeSources.Update(water, a_playerPos, a_gridMin, a_cellSize, a_resolution, a_deltaTime,
+		const float frameTime = globals::game::deltaTime ? std::max(*globals::game::deltaTime, a_deltaTime) : a_deltaTime;  // unclamped
+		const auto& wakes = wakeSources.Update(water, a_playerPos, a_gridMin, a_cellSize, a_resolution, a_deltaTime, frameTime,
 			{ .wakeStrength = pbr.settings.EnableWakes ? std::min(pbr.settings.WakeStrength, 3.0f) : 0.0f, .splashStrength = settings.SplashStrength });
 		levelEmitters.assign(wakes.begin(), wakes.end());
 	}
@@ -1296,12 +1297,13 @@ void FluidFieldShallowWater::StepWater(ID3D11DeviceContext* a_context, WaterLeve
 	// broke into cell-sized spikes, a hatch the speed limits held in place
 	constexpr float STABLE_CELLS = 0.5f;
 	constexpr float FRAME = 1.0f / 60.0f;
-	constexpr uint MAX_STEPS = 8;
 	const float fastest = std::sqrt(params.gravity * params.maxDepth) + FluidFieldSim::ShallowWaterSolver::MAX_FLOW_SPEED;
 	const float step = FRAME / std::ceil(FRAME * fastest / (STABLE_CELLS * a_cellSize));
 	// shortcut: the surface shown is the last whole step's, up to one step (under a unit of travel) behind the frame;
 	// blend the last two as PBR Water's ripples do if it ever shows
-	a_level.stepTime = std::min(a_level.stepTime + a_deltaTime, step * MAX_STEPS);
+	// No cap of its own: the frame time is clamped (Field::MAX_STEP_SECONDS), so at most ceil(clamp / step) sub-steps (near 9
+	// at 1/180 s) and the near and far levels keep the same clock
+	a_level.stepTime += a_deltaTime;
 	const uint substeps = static_cast<uint>(a_level.stepTime / step);
 	a_level.stepTime -= static_cast<float>(substeps) * step;
 	const FluidFieldSim::StepParams grid{
@@ -1352,8 +1354,13 @@ void FluidFieldShallowWater::StepWater(ID3D11DeviceContext* a_context, WaterLeve
 	}
 	if (substeps > 0)
 		wrap("Water Reach", [&] { levelSolver.Reach(a_context); });  // Once a frame, before the sub-steps
-	for (uint i = 0; i < substeps; i++)
-		levelSolver.Step(a_context, grid, params, emitters, wrap);
+	// The wakes move through the frame's sub-steps: placed once a frame they stamp a train at a frame's travel
+	stepEmitters.assign(emitters.begin(), emitters.end());
+	for (uint i = 0; i < substeps; i++) {
+		if (a_near)
+			wakeSources.Place(emitters, stepEmitters, static_cast<float>(i + 1) / static_cast<float>(substeps));
+		levelSolver.Step(a_context, grid, params, stepEmitters, wrap);
+	}
 	if (FluidFieldSim::ShallowWaterSolver::FALL_EXACT && substeps > 0)
 		ReadFallCounters(a_context, a_level, a_near, step, a_deltaTime);
 

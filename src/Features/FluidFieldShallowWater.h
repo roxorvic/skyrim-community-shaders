@@ -291,6 +291,7 @@ private:
 	std::vector<float> fallDrive;                                      ///< A2: each landing's smoothed pour over its discharge, its Strength (churn)
 	std::vector<FluidFieldSim::ReachDischarge::FallEnds> fallEnds;     ///< The falls' ends, for the reaches
 	std::vector<FluidFieldSim::WaterEmitter> levelEmitters;            ///< This level's emitters: wakes and waterfalls
+	std::vector<FluidFieldSim::WaterEmitter> stepEmitters;             ///< Them as one sub-step sees them (WakeSources::Place)
 
 	/**
 	 * @brief A2/A4: a_level's links to this step's falls. An end belongs to the near level where its whole foot lies inside it
