@@ -240,11 +240,12 @@ private:
 	/** @brief Substep length of the warm-up, as the regular step's shortest substep. */
 	static constexpr float WARMUP_SUBSTEP = 0.0055f;  // Within the stable step at the finest cell size (StepWater)
 	/**
-	 * @brief B4.6 absorbing layer per level (SWE_RUNTIME_Q), measured in H1 T7 (worst reflection over depths and wave
-	 * trains): near 465 units at 16/s (R 0.030), far 3720 units at 1/s (R 0.015). The far width shrinks to the margin
-	 * between the near level and the landscape data's edge when that is narrower (logged).
+	 * @brief B4.6 absorbing layer per level (SWE_RUNTIME_Q), measured in T7 (worst reflection over depths and wave trains):
+	 * near 1290 units (150 cells, inside the display's 154-cell fade band) at 16/s (R 0.006), wide enough that the near
+	 * water builds its wake round obstacles coming in at a walk well before the interior; far 3720 units at 1/s (R 0.015).
+	 * The far width shrinks to the margin between the near level and the landscape data's edge when that is narrower (logged).
 	 */
-	static constexpr float NEAR_SPONGE_WIDTH = 465.0f;
+	static constexpr float NEAR_SPONGE_WIDTH = 1290.0f;
 	static constexpr float NEAR_SPONGE_RELAX = 16.0f;
 	static constexpr float FAR_SPONGE_WIDTH = 3720.0f;
 	static constexpr float FAR_SPONGE_RELAX = 1.0f;
