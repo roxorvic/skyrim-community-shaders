@@ -509,7 +509,7 @@ namespace FluidFieldSim
 
 	void WaterfallSources::AppendDischarges(std::vector<float>& a_discharges, float a_strength, std::span<const float> a_fallQ) const
 	{
-		// Lacey's width rule (ReachDischarge) where the reconciliation gave a fall none
+		// Lacey's width rule (ReachDischarge) for a fall the reconciliation never saw; one it saw and found dry pours 0
 		const auto widthRule = [](float a_width) {
 			const float w = a_width * 0.01428f / 4.75f;
 			return w * w;
@@ -519,23 +519,26 @@ namespace FluidFieldSim
 		std::size_t lone = 0;
 		for (std::size_t l = 0; l < landings.size(); l++)
 			endOf[l] = landings[l].width > 0.0f ? lone++ : a_fallQ.size();
-		const auto fallQ = [&](std::size_t a_end) { return a_end < a_fallQ.size() ? a_fallQ[a_end] : 0.0f; };
 		for (std::size_t l = 0; l < LandingEntries(a_strength); l++)
-			a_discharges.push_back(!(landings[l].width > 0.0f) ? 0.0f : fallQ(endOf[l]) > 0.0f ? fallQ(endOf[l]) :
-																								 widthRule(landings[l].width));
+			a_discharges.push_back(!(landings[l].width > 0.0f) ? 0.0f : ReachDischarge::PourOr(a_fallQ, endOf[l], widthRule(landings[l].width)));
 		for (std::size_t b = 0; b < BrinkEntries(); b++) {
 			if (!(brinks[b].width > 0.0f)) {
 				a_discharges.push_back(0.0f);
 				continue;
 			}
 			float q = 0.0f;
+			bool seen = true;
 			if (brinkCounter[b] >= 0) {
 				for (std::size_t l = 0; l < landings.size(); l++)
-					if (landingBrink[l] == brinkCounter[b])
-						q += fallQ(endOf[l]);
-			} else
-				q = fallQ(lone++);
-			a_discharges.push_back(q > 0.0f ? q : widthRule(brinks[b].width));
+					if (landings[l].width > 0.0f && landingBrink[l] == brinkCounter[b]) {
+						seen = seen && endOf[l] < a_fallQ.size();
+						q += ReachDischarge::PourOr(a_fallQ, endOf[l], 0.0f);
+					}
+			} else {
+				seen = lone < a_fallQ.size();
+				q = ReachDischarge::PourOr(a_fallQ, lone++, 0.0f);
+			}
+			a_discharges.push_back(seen ? q : widthRule(brinks[b].width));
 		}
 	}
 

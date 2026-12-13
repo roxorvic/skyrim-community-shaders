@@ -2110,6 +2110,26 @@ namespace FluidFieldSim
 			a_report += line;
 			check(river && fallQ.size() == 1 && relative(fallQ[0], river->qHat) < 0.05 && fallQ[0] < 0.1f * sheet, "it pours the river's estimate, not its sheet's");
 		}
+
+		// 13. A landing in the open, on no water: the solve saw it and found it dry, so it pours 0, not a width rule
+		{
+			Synthesize(N, origin, [](int32_t lx, int32_t ly, float& level, float& bed, float& flow, uint64_t& key) {
+				if (lx >= 70 && ly >= 60 && ly <= 66) {
+					level = 0.0f;
+					bed = -100.0f - 0.2f * static_cast<float>(lx);
+					flow = 1.0f;
+					key = 11;
+				} }, map, keys);
+			const FallEnds falls[1] = { { .landing = { 20 * SPACING, 20 * SPACING }, .landingLevel = 0.0f, .halfWidth = 500.0f, .hasLanding = true } };
+			ReachDischarge reaches;
+			reaches.Update(map, keys, {}, N, origin, falls, 1, 0.0f);
+			const auto fallQ = reaches.GetFallDischarges();
+			const float rule = Lacey(1000.0f / SPACING);
+			std::snprintf(line, sizeof(line), "13 dry landing: %zu fall(s), Q %.4f, dry %u (width rule %.2f)\n", fallQ.size(), fallQ.empty() ? -1.0f : fallQ[0], reaches.GetStats().dryLandings, rule);
+			a_report += line;
+			check(fallQ.size() == 1 && fallQ[0] == 0.0f && PourOr(fallQ, 0, rule) == 0.0f, "a dry landing pours 0 through PourOr");
+			check(PourOr({}, 0, rule) == rule, "a fall the solve never saw takes the rule");
+		}
 		return pass;
 	}
 }

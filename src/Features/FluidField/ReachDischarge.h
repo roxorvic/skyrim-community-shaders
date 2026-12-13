@@ -129,6 +129,8 @@ namespace FluidFieldSim
 		std::span<const WaterStation> GetStations() const { return stations; }
 		/** @brief m³/s per Update fall (reconciled; 0 where its ends matched no water): B4.5's fall discharge. */
 		std::span<const float> GetFallDischarges() const { return fallDischarge; }
+		/** @brief Fall a_end's discharge; a_rule only for one the solve never saw (0 is a real value: a dry landing pours nothing). */
+		static float PourOr(std::span<const float> a_fallQ, std::size_t a_end, float a_rule) { return a_end < a_fallQ.size() ? a_fallQ[a_end] : a_rule; }
 		const std::vector<LinkInfo>& GetLinks() const { return links; }
 		const Stats& GetStats() const { return stats; }
 		/** @brief Counts rebuilds (the station map changed: re-index) and Update calls that changed the reaches (re-upload). */
