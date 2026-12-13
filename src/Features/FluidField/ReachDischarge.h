@@ -141,6 +141,14 @@ namespace FluidFieldSim
 		std::span<const float> GetFallDischarges() const { return fallDischarge; }
 		/** @brief Fall a_end's discharge; a_rule only for one the solve never saw (0 is a real value: a dry landing pours nothing). */
 		static float PourOr(std::span<const float> a_fallQ, std::size_t a_end, float a_rule) { return a_end < a_fallQ.size() ? a_fallQ[a_end] : a_rule; }
+		/**
+		 * @brief The measured supply of the bodies a falls end made rivers: a_pour is each Update fall's landing pour (m³/s, the
+		 * sim's own, same order as the falls; negative: not measured). A body such a landing feeds takes its links' discharge
+		 * scaled by measured / estimated pour (no supply, no push: a link's discharge is what drives the slope S = (Q/K)²); a
+		 * body with a falls end and no landing in it has none. Rivers by the water type's flag are untouched.
+		 * @return True when a link's target changed.
+		 */
+		bool SetSupply(std::span<const float> a_pour);
 		const std::vector<LinkInfo>& GetLinks() const { return links; }
 		const std::vector<SpringPick>& GetSpringPicks() const { return springPicks; }
 		const Stats& GetStats() const { return stats; }
@@ -178,6 +186,9 @@ namespace FluidFieldSim
 		std::vector<float> fallDischarge;
 		std::vector<LinkInfo> links;
 		std::vector<SpringPick> springPicks;
+		std::vector<float> baseTargets;                     ///< `targets` as reconciled, before SetSupply scaled the falls-fed ones
+		std::vector<int> reachNetwork;                      ///< Per reach, its falls-made river's index in supplyLandings, or -1
+		std::vector<std::vector<uint32_t>> supplyLandings;  ///< Per falls-made river, the Update falls landing in it
 		Stats stats;
 
 		std::vector<uint16_t> stationMap;  ///< Window texels (row-major from the origin), station per texel

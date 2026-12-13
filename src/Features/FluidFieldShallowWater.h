@@ -223,6 +223,7 @@ private:
 		std::array<float, FluidFieldSim::ShallowWaterSolver::MAX_FALL_CURRENTS> bodyHighTime{};  ///< Seconds each falls entry's body median has stood over BODY_HIGH
 		std::array<float, FluidFieldSim::ShallowWaterSolver::MAX_FALL_CURRENTS> bodyWarnTime{};  ///< Seconds to its next warning
 		std::array<float, FluidFieldSim::ShallowWaterSolver::MAX_FALL_CURRENTS> bankRate{};      ///< u³/s the other level banked here per counter, as last read (the sill of a brink whose landings are all there)
+		std::array<float, FluidFieldSim::ShallowWaterSolver::MAX_FALL_CURRENTS> pourRate{};      ///< m³/s each landing poured on this level, smoothed (the supply of the body it feeds, ReachDischarge::SetSupply)
 		std::vector<float> sillFlow;                                                             ///< RIM_NOTCH: each brink's group's flow (u³/s), smoothed, from this level's counters
 		std::vector<float> sill;                                                                 ///< RIM_NOTCH: each brink's critical depth over its group's whole rim, its Strength on this level
 		std::array<float, FluidFieldSim::ShallowWaterSolver::MAX_FALL_CURRENTS> rimWidth{};      ///< RIM_NOTCH: per counter, its group's rim width on this level (world units), as last read

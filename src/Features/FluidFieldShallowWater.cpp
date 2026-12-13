@@ -1199,6 +1199,15 @@ void FluidFieldShallowWater::StepWater(ID3D11DeviceContext* a_context, WaterLeve
 		if (reachFlowVersion != 0)  // 0: the first flowmap copy is still in flight
 			reaches.Update(map.GetData(), map.GetPlaneKeys(), reachFlow, levelSolver.GetMapResolution(), map.GetOrigin(), fallEnds, reachFlowVersion, a_deltaTime);
 	}
+	if (reaches.IsBuilt()) {
+		// The bodies the falls made rivers are driven by what their landings measurably pour, both levels' parts summed; the
+		// landings in AppendFallEnds' order (the slots in use)
+		std::vector<float> supply;
+		for (std::size_t i = 0; i < fallCurrents.size(); i++)
+			if (fallCurrents[i].kind > 0.0f && fallCurrents[i].halfWidth > 0.0f && i < nearWater.pourRate.size())
+				supply.push_back(nearWater.pourRate[i] + farWater.pourRate[i]);
+		reaches.SetSupply(supply);
+	}
 	{
 		const bool reindex = !levelSolver.HasReaches() || mapCompleted || a_level.reachRebuild != reaches.GetRebuildCount();
 		if (reindex) {
@@ -1622,8 +1631,10 @@ void FluidFieldShallowWater::ReadFallCounters(ID3D11DeviceContext* a_context, Wa
 			peak = std::max(peak, readback.drained[i]);
 			continue;
 		}
-		if (link.feeds == Solver::FALL_NOT_OWNED)
+		if (link.feeds == Solver::FALL_NOT_OWNED) {
+			a_level.pourRate[i] = 0.0f;
 			continue;
+		}
 		// What it poured in the last sub-step (the copy's counters are a frame or two old)
 		const bool pours = readback.tally[4 * i] > 0 || (Solver::LANDING_WET && readback.tally[4 * i + 3] > 0);
 		const bool linked = link.feeds >= 0 && link.feeds < static_cast<int32_t>(Solver::MAX_FALL_CURRENTS);
@@ -1632,6 +1643,8 @@ void FluidFieldShallowWater::ReadFallCounters(ID3D11DeviceContext* a_context, Wa
 			(linked ? poured : springs) += volume;
 			pourVolume[i] = volume;
 		}
+		const float rate = pours ? static_cast<float>(volume * M3_PER_U3 / a_step) : 0.0f;
+		a_level.pourRate[i] += (rate - a_level.pourRate[i]) * ease;
 		const float target = pours && fallDischarges[i] > 0.0f ? std::min(1.5f, static_cast<float>(volume * M3_PER_U3 / a_step / fallDischarges[i])) : 0.0f;
 		fallDrive[i] += (target - fallDrive[i]) * ease;
 	}

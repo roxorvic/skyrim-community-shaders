@@ -306,6 +306,9 @@ namespace FluidFieldSim
 		stations.clear();
 		targets.clear();
 		easeTime.clear();
+		baseTargets.clear();
+		reachNetwork.clear();
+		supplyLandings.clear();
 		fallDischarge.clear();
 		links.clear();
 		stats = {};
@@ -342,6 +345,32 @@ namespace FluidFieldSim
 			changed = changed || blend > 0.0f;
 		}
 		changeCount += changed;
+		return changed;
+	}
+
+	bool ReachDischarge::SetSupply(std::span<const float> a_pour)
+	{
+		bool changed = false;
+		std::vector<float> scale(supplyLandings.size(), 1.0f);
+		for (std::size_t n = 0; n < supplyLandings.size(); n++) {
+			if (std::find(reachNetwork.begin(), reachNetwork.end(), static_cast<int>(n)) == reachNetwork.end())
+				continue;
+			double estimate = 0.0, measured = 0.0;
+			for (const auto f : supplyLandings[n]) {
+				estimate += f < fallDischarge.size() ? fallDischarge[f] : 0.0f;
+				measured += f < a_pour.size() ? std::max(a_pour[f], 0.0f) : 0.0f;
+			}
+			scale[n] = supplyLandings[n].empty() || !(estimate > 1e-9) ? 0.0f : static_cast<float>(measured / estimate);
+		}
+		for (std::size_t r = 1; r < targets.size() && r < baseTargets.size() && r < reachNetwork.size(); r++) {
+			if (reachNetwork[r] < 0)
+				continue;
+			const float target = baseTargets[r] * scale[reachNetwork[r]];
+			if (std::abs(target - targets[r]) > 1e-4f * std::max(target, 1e-3f)) {
+				targets[r] = target;
+				changed = true;
+			}
+		}
 		return changed;
 	}
 
@@ -406,6 +435,8 @@ namespace FluidFieldSim
 			uint64_t key = 0;
 			uint32_t size = 0;
 			bool river = false;
+			bool byFalls = false;            ///< River only because a falls end stands on it (SetSupply)
+			std::vector<uint32_t> landings;  ///< Update falls landing in it
 			bool still = false;
 			bool merged = false;  ///< A sliver that joined the channel beside it
 			int lakeNode = -1;
@@ -440,8 +471,9 @@ namespace FluidFieldSim
 			networks.push_back(network);
 		}
 		// A body a falls end stands on is a river, flowmap water type or not
-		for (const auto& fall : a_falls)
+		for (std::size_t f = 0; f < a_falls.size(); f++)
 			for (const bool landing : { false, true }) {
+				const auto& fall = a_falls[f];
 				if (!(landing ? fall.hasLanding : fall.hasBrink))
 					continue;
 				const auto& pos = landing ? fall.landing : fall.brink;
@@ -451,8 +483,14 @@ namespace FluidFieldSim
 					for (int di = -FALL_SNAP; di <= FALL_SNAP; di++)
 						if (inside(ci + di, cj + dj)) {
 							const std::size_t w = index(ci + di, cj + dj);
-							if (wet[w] && net[w] >= 0 && std::abs(level[w] - endLevel) <= FALL_LEVEL_MATCH)
-								networks[net[w]].river = true;
+							if (wet[w] && net[w] >= 0 && std::abs(level[w] - endLevel) <= FALL_LEVEL_MATCH) {
+								auto& network = networks[net[w]];
+								if (!network.river)
+									network.byFalls = true;
+								network.river = true;
+								if (landing && network.byFalls && std::find(network.landings.begin(), network.landings.end(), f) == network.landings.end())
+									network.landings.push_back(static_cast<uint32_t>(f));
+							}
 						}
 			}
 		const auto isRiver = [&](int a_net) { return a_net >= 0 && networks[a_net].river && !networks[a_net].still; };
@@ -1562,6 +1600,10 @@ namespace FluidFieldSim
 		reaches.assign(1, WaterReach{});
 		targets.assign(1, 0.0f);
 		easeTime.assign(1, 0.0f);
+		reachNetwork.assign(1, -1);
+		supplyLandings.clear();
+		for (const auto& network : networks)
+			supplyLandings.push_back(network.byFalls ? network.landings : std::vector<uint32_t>{});
 		stations.assign(1, WaterStation{});
 		links.clear();
 
@@ -1623,6 +1665,7 @@ namespace FluidFieldSim
 				reaches.push_back(reach);
 				targets.push_back(0.0f);
 				easeTime.push_back(0.0f);
+				reachNetwork.push_back(-1);
 				links.push_back(std::move(info));
 				stats.lakes++;
 				continue;
@@ -1660,6 +1703,7 @@ namespace FluidFieldSim
 			const double speed = width > 0.0 && depth > 0.0 ? discharge / (width * depth) : 0.0;
 			easeTime.push_back(speed > 0.0 ? static_cast<float>(6.0 * width / (5.0 / 3.0 * speed)) : 0.0f);
 			targets.push_back(static_cast<float>(discharge));
+			reachNetwork.push_back(networks[link.network].byFalls ? link.network : -1);
 			reaches.push_back(reach);
 			reachOfLink[entry.link] = static_cast<int>(r);
 
@@ -1696,6 +1740,8 @@ namespace FluidFieldSim
 			links.push_back(std::move(info));
 			stats.links++;
 		}
+
+		baseTargets = targets;
 
 		// The station map, world-anchored at this window
 		mapRes = a_res;
@@ -2224,6 +2270,37 @@ namespace FluidFieldSim
 			std::snprintf(line, sizeof(line), "16 landing on a sliver: landing %.4f, dry %u, sliver links %u\n", fallQ.empty() ? -1.0f : fallQ[0], reaches.GetStats().dryLandings, reaches.GetStats().sliverLinks);
 			a_report += line;
 			check(fallQ.size() == 1 && fallQ[0] == 0.0f && reaches.GetStats().dryLandings == 1 && reaches.GetSpringPicks().empty(), "a sliver link is no estimate: the landing pours nothing");
+		}
+
+		// 17. The body a landing makes a river (unflagged water type): its link carries the measured supply. None measured: nothing; the
+		// estimate measured: as reconciled
+		{
+			Synthesize(N, origin, [](int32_t lx, int32_t ly, float& level, float& bed, float& flow, uint64_t& key) {
+				if (lx >= 70 && ly >= 60 && ly <= 67) {
+					level = 0.0f;
+					bed = -100.0f - 0.5f * static_cast<float>(lx);
+					flow = 0.0f;
+					key = 12;
+				} }, map, keys);
+			const FallEnds falls[1] = { { .landing = { 71 * SPACING, 63 * SPACING }, .landingLevel = 0.0f, .halfWidth = 100.0f, .hasLanding = true } };
+			ReachDischarge reaches;
+			reaches.Update(map, keys, {}, N, origin, falls, 1, 0.0f);
+			const LinkInfo* found = LinkAt(reaches, N, origin, 100, 63);
+			const uint32_t reach = found ? found->reach : 0;
+			const float base = reach ? reaches.GetReaches()[reach].discharge : 0.0f;
+			const float estimate = reaches.GetFallDischarges().empty() ? 0.0f : reaches.GetFallDischarges()[0];
+			float pour[1] = { 0.0f };
+			const auto settle = [&](float a_pour) {
+				pour[0] = a_pour;
+				reaches.SetSupply(pour);
+				for (int k = 0; k < 12; k++)
+					reaches.Update(map, keys, {}, N, origin, falls, 1, 1000.0f);
+				return reaches.GetReaches()[reach].discharge;
+			};
+			const float none = settle(0.0f), full = settle(estimate), half = settle(0.5f * estimate);
+			std::snprintf(line, sizeof(line), "17 supply: link Q %.4f (landing estimate %.4f); measured 0 -> %.4f, the estimate -> %.4f, half -> %.4f\n", base, estimate, none, full, half);
+			a_report += line;
+			check(reach && base > 0.0f && none < 1e-4f * base && relative(full, base) < 1e-3 && relative(half, 0.5f * base) < 0.02, "no measured supply: no discharge (no push); the estimate measured: as before; half: half");
 		}
 		return pass;
 	}
