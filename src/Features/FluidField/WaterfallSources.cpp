@@ -27,6 +27,8 @@ namespace FluidFieldSim
 		constexpr float MIN_DROP = 64.0f;
 		/** @brief A body whose top lies this close to a water's surface tips over from it: that water's brink. */
 		constexpr float BRINK_MATCH = 128.0f;
+		/** @brief Step of the walk from found water to the body's edge, world units. */
+		constexpr float EDGE_STEP = 32.0f;
 		/** @brief Vertices kept per body to find where it meets the water. */
 		constexpr std::size_t MAX_POINTS = 512;
 		/** @brief Bodies landing closer than this are one fall. */
@@ -299,7 +301,20 @@ namespace FluidFieldSim
 						const float brinkGround = groundAt(x, y);
 						if (a_water.SampleHeight(x, y, brinkSurface, flowScale, brinkKey, brinkGround) != WaterSurfaces::Source::None && FallChains::Flowable(brinkGround, brinkSurface) &&
 							std::abs(brinkSurface - body.highest) <= BRINK_MATCH && brinkSurface > body.lowest + MIN_DROP && !(lands && std::abs(brinkSurface - surface) < MIN_DROP)) {
-							add(1, body.top[0], body.top[1], brinkSurface, body.topWidth, body.direction, body.highest - brinkSurface, brinkKey);
+							// Where the water found back upstream ends along the falls' direction, not the mesh top past it
+							float edge[2] = { x, y };
+							const float reach = back * body.topWidth;
+							for (float t = EDGE_STEP; t <= reach + EDGE_STEP; t += EDGE_STEP) {
+								const float u = std::min(t, reach);
+								const float sx = x + body.direction[0] * u, sy = y + body.direction[1] * u;
+								float edgeSurface = 0.0f, edgeScale = 0.0f;
+								uint64_t edgeKey = 0;
+								if (a_water.SampleHeight(sx, sy, edgeSurface, edgeScale, edgeKey, groundAt(sx, sy)) == WaterSurfaces::Source::None || edgeKey != brinkKey)
+									break;
+								edge[0] = sx;
+								edge[1] = sy;
+							}
+							add(1, edge[0], edge[1], brinkSurface, body.topWidth, body.direction, body.highest - brinkSurface, brinkKey);
 							break;
 						}
 					}
