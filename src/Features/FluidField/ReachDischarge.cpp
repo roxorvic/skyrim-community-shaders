@@ -1394,9 +1394,12 @@ namespace FluidFieldSim
 				}
 		}
 
-		// A lone landing's own sheet width says nothing of the river it feeds: it pours the smallest river-link estimate
-		// downstream on its chain (links, falls and contacts, out of each node), with that link's σ, so the reconciliation
-		// still weighs it against the other inflows. None downstream: it pours nothing
+		// A lone landing pours the smaller of its own sheet's width rule and the flow leaving its node: the river-link estimates
+		// of the first links downstream (parallel branches summed, slivers and links with no section left out), with the
+		// σ of the largest, so the reconciliation still weighs it against the other inflows. The sheet alone says nothing of the
+		// river it feeds (a wide pool's estimate gave a 5 m falls 18 m³/s), the river alone gives a wide falls a trickle through
+		// a stub. None downstream: it pours nothing
+		springPicks.clear();
 		if (!loneLandings.empty()) {
 			std::vector<std::vector<std::size_t>> leaving(nodeCount);
 			for (std::size_t c = 0; c < columns.size(); c++)
@@ -1406,27 +1409,42 @@ namespace FluidFieldSim
 			for (const auto f : loneLandings) {
 				auto& column = columns[fallPlaces[f].group];
 				std::vector<uint8_t> seen(nodeCount);
-				std::vector<int> pending{ column.entries[0].first };
-				seen[pending[0]] = 1;
-				double best = std::numeric_limits<double>::infinity(), bestSigma = NO_PRIOR;
-				while (!pending.empty()) {
-					const int node = pending.back();
-					pending.pop_back();
-					for (const auto c : leaving[node]) {
-						if (columns[c].link >= 0 && columns[c].sigma < 0.5 * NO_PRIOR && columns[c].qHat < best) {
-							best = columns[c].qHat;
-							bestSigma = columns[c].sigma;
-						}
-						for (const auto& [next, coefficient] : columns[c].entries)
-							if (coefficient > 0.0 && !seen[next]) {
-								seen[next] = 1;
-								pending.push_back(next);
+				std::vector<int> frontier{ column.entries[0].first };
+				seen[frontier[0]] = 1;
+				SpringPick pick{ .fall = static_cast<uint32_t>(f) };
+				double largest = 0.0, pickSigma = NO_PRIOR;
+				// Generation by generation: the first links met on the chain (through falls and contacts, which are not links)
+				while (!frontier.empty() && pick.links.empty()) {
+					std::vector<int> next;
+					for (const int node : frontier)
+						for (const auto c : leaving[node]) {
+							const auto& col = columns[c];
+							if (col.link >= 0 && !linkList[col.link].sliver && !linkList[col.link].dead && col.sigma < 0.5 * NO_PRIOR) {
+								pick.links.push_back(static_cast<uint32_t>(col.link));
+								pick.flow += col.qHat;
+								if (col.qHat > largest) {
+									largest = col.qHat;
+									pickSigma = col.sigma;
+									const auto w = linkList[col.link].path.empty() ? std::size_t(0) : linkList[col.link].path.front();
+									pick.at[0] = static_cast<float>(ox + static_cast<int32_t>(w % n)) * SPACING;
+									pick.at[1] = static_cast<float>(oy + static_cast<int32_t>(w / n)) * SPACING;
+								}
+								continue;
 							}
-					}
+							for (const auto& [to, coefficient] : col.entries)
+								if (coefficient > 0.0 && !seen[to]) {
+									seen[to] = 1;
+									next.push_back(to);
+								}
+						}
+					frontier = std::move(next);
 				}
-				if (best < std::numeric_limits<double>::infinity()) {
-					column.qHat = best;
-					column.sigma = bestSigma;
+				if (!pick.links.empty()) {
+					const double sheet = std::pow(2.0 * a_falls[f].halfWidth * METRES_PER_UNIT / LACEY, 2.0);
+					pick.sheet = sheet;
+					column.qHat = std::min(sheet, pick.flow);
+					column.sigma = pickSigma;
+					springPicks.push_back(std::move(pick));
 				} else {
 					column.entries.clear();
 					fallPlaces[f].group = -1;
@@ -2099,7 +2117,7 @@ namespace FluidFieldSim
 				fallQ.empty() ? 0.0f : fallQ[0], expected);
 			a_report += line;
 			if constexpr (SPRING_FROM_LINKS)
-				check(pool && fallQ.size() == 1 && relative(fallQ[0], pool->qHat) < 0.01, "a lone landing pours the one link's estimate downstream");
+				check(pool && fallQ.size() == 1 && relative(fallQ[0], std::min<double>(expected, pool->qHat)) < 0.01 && fallQ[0] < 0.2f * pool->qHat, "a lone landing pours the smaller of its sheet's rule and the link's estimate (the sheet's here)");
 			else
 				check(pool && fallQ.size() == 1 && relative(fallQ[0], expected) < 0.01 && pool->qHat > 10.0 * expected, "a lone landing pours the width rule at its width, not its wide pool's estimate");
 			check(reaches.GetStats().fallbacks == 0, "and leaves the pool's link alone (no direction fallback)");
@@ -2164,6 +2182,48 @@ namespace FluidFieldSim
 			std::snprintf(line, sizeof(line), "14 unflagged body: link kind %u without a falls end (1 lake), %u with one (0 river)\n", kindWithout, kindWith);
 			a_report += line;
 			check(kindWithout == 1 && kindWith == 0, "a falls end makes an unflagged body a river");
+		}
+
+		// 15. A lone landing at the head of an island loop (16 texels split into two 6-texel branches by an island from lx 40): it takes the
+		// flow leaving its node, both branches summed, against its sheet's rule (800 u wide: far over the sum); the pick lists both links
+		{
+			Synthesize(N, origin, [](int32_t lx, int32_t ly, float& level, float& bed, float& flow, uint64_t& key) {
+				const bool island = ly >= 62 && ly <= 65 && lx >= 40 && lx <= 87;
+				if (lx >= 20 && ly >= 56 && ly <= 71 && !island) {
+					level = 0.0f;
+					bed = -100.0f - 0.5f * static_cast<float>(lx);
+					flow = 1.0f;
+					key = 1;
+				} }, map, keys);
+			const FallEnds falls[1] = { { .landing = { 39 * SPACING, 63 * SPACING }, .landingLevel = 0.0f, .halfWidth = 400.0f, .hasLanding = true } };
+			ReachDischarge reaches;
+			reaches.Update(map, keys, {}, N, origin, falls, 1, 0.0f);
+			const LinkInfo* south = LinkAt(reaches, N, origin, 64, 58);
+			const LinkInfo* north = LinkAt(reaches, N, origin, 64, 69);
+			const auto& picks = reaches.GetSpringPicks();
+			const double sheet = Lacey(800.0f / SPACING);
+			std::snprintf(line, sizeof(line), "15 landing at an island's head: branches %.4f + %.4f, sheet %.4f, pick: %zu links, flow %.4f, sheet %.4f\n", south ? south->qHat : 0.0f, north ? north->qHat : 0.0f, sheet,
+				picks.empty() ? 0 : picks[0].links.size(), picks.empty() ? 0.0 : picks[0].flow, picks.empty() ? 0.0 : picks[0].sheet);
+			a_report += line;
+			check(south && north && picks.size() == 1 && picks[0].links.size() >= 2 && picks[0].flow > south->qHat + north->qHat && picks[0].sheet < picks[0].flow, "a landing takes every link leaving its node, summed, against its sheet's rule");
+		}
+
+		// 16. A lone landing on a sliver network (2 texels wide, no channel of its own): no estimate counts, it pours nothing
+		{
+			Synthesize(N, origin, [](int32_t lx, int32_t ly, float& level, float& bed, float& flow, uint64_t& key) {
+				if (ly >= 100 && ly <= 101 && lx >= 20 && lx <= 90) {
+					level = 30.0f;
+					bed = -100.0f - 0.5f * static_cast<float>(lx);
+					flow = 1.0f;
+					key = 3;
+				} }, map, keys);
+			const FallEnds falls[1] = { { .landing = { 25 * SPACING, 100.5f * SPACING }, .landingLevel = 30.0f, .halfWidth = 100.0f, .hasLanding = true } };
+			ReachDischarge reaches;
+			reaches.Update(map, keys, {}, N, origin, falls, 1, 0.0f);
+			const auto fallQ = reaches.GetFallDischarges();
+			std::snprintf(line, sizeof(line), "16 landing on a sliver: landing %.4f, dry %u, sliver links %u\n", fallQ.empty() ? -1.0f : fallQ[0], reaches.GetStats().dryLandings, reaches.GetStats().sliverLinks);
+			a_report += line;
+			check(fallQ.size() == 1 && fallQ[0] == 0.0f && reaches.GetStats().dryLandings == 1 && reaches.GetSpringPicks().empty(), "a sliver link is no estimate: the landing pours nothing");
 		}
 		return pass;
 	}

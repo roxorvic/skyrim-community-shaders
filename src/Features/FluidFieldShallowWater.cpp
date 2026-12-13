@@ -1204,6 +1204,10 @@ void FluidFieldShallowWater::StepWater(ID3D11DeviceContext* a_context, WaterLeve
 		if (reindex) {
 			if (a_level.reachRebuild != reaches.GetRebuildCount() && reaches.GetStats().dryLandings)
 				logger::info("[Fluid Field] {} lone landing(s) with no river-link estimate downstream pour nothing", reaches.GetStats().dryLandings);
+			if (a_level.reachRebuild != reaches.GetRebuildCount())
+				for (const auto& pick : reaches.GetSpringPicks())
+					logger::info("[Fluid Field] Spring: falls {} pours {:.2f} m3/s = min(its sheet {:.2f}, {:.2f} leaving its node over {} link(s), the largest from ({:.0f}, {:.0f}))", pick.fall,
+						std::min(pick.sheet, pick.flow), pick.sheet, pick.flow, pick.links.size(), pick.at[0], pick.at[1]);
 			reaches.Index(levelSolver.GetMapResolution(), map.GetOrigin(), a_level.stationIndex);
 			a_level.reachRebuild = reaches.GetRebuildCount();
 		}

@@ -77,6 +77,16 @@ namespace FluidFieldSim
 			std::vector<float> stationArc;  ///< Map texels along the skeleton, in path order
 		};
 
+		/** @brief A lone landing's pour at the last rebuild: its own sheet's width rule and the flow leaving its node. */
+		struct SpringPick
+		{
+			uint32_t fall = 0;            ///< Index in the Update falls
+			std::vector<uint32_t> links;  ///< Network link indices of the links it took (parallel branches)
+			float at[2]{};                ///< World position of the start of the largest of them
+			double flow = 0.0;            ///< m³/s, their estimates summed
+			double sheet = 0.0;           ///< m³/s, its sheet's Lacey estimate; it pours the smaller of the two
+		};
+
 		/** @brief Counters of the last rebuild. */
 		struct Stats
 		{
@@ -132,6 +142,7 @@ namespace FluidFieldSim
 		/** @brief Fall a_end's discharge; a_rule only for one the solve never saw (0 is a real value: a dry landing pours nothing). */
 		static float PourOr(std::span<const float> a_fallQ, std::size_t a_end, float a_rule) { return a_end < a_fallQ.size() ? a_fallQ[a_end] : a_rule; }
 		const std::vector<LinkInfo>& GetLinks() const { return links; }
+		const std::vector<SpringPick>& GetSpringPicks() const { return springPicks; }
 		const Stats& GetStats() const { return stats; }
 		/** @brief Counts rebuilds (the station map changed: re-index) and Update calls that changed the reaches (re-upload). */
 		uint64_t GetRebuildCount() const { return rebuildCount; }
@@ -166,6 +177,7 @@ namespace FluidFieldSim
 		std::vector<float> easeTime;  ///< τ_Q per reach, seconds
 		std::vector<float> fallDischarge;
 		std::vector<LinkInfo> links;
+		std::vector<SpringPick> springPicks;
 		Stats stats;
 
 		std::vector<uint16_t> stationMap;  ///< Window texels (row-major from the origin), station per texel
