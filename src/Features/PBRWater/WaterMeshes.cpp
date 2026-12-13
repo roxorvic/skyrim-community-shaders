@@ -1,5 +1,6 @@
 #include "WaterMeshes.h"
 
+#include "Features/FluidFieldShallowWater.h"
 #include "Globals.h"
 #include "Utils/D3D.h"
 
@@ -142,7 +143,7 @@ bool WaterMeshes::IsRiver(RE::BSGeometry& geometry)
 	const auto prop = geometry.GetGeometryRuntimeData().shaderProperty.get();
 	if (!prop || prop->GetRTTI() != globals::rtti::BSWaterShaderPropertyRTTI.get())
 		return false;
-	return static_cast<RE::BSWaterShaderProperty*>(prop)->waterFlags.any(RE::BSWaterShaderProperty::WaterFlag::kEnableFlowmap);
+	return static_cast<RE::BSWaterShaderProperty*>(prop)->waterFlags.any(RE::BSWaterShaderProperty::WaterFlag::kEnableFlowmap) || globals::features::fluidFieldShallowWater.HasFallsEnd(geometry.worldBound);
 }
 
 bool WaterMeshes::MakeSource(RE::BSGeometry& geometry, Source& s)

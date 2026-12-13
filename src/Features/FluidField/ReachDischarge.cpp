@@ -439,6 +439,22 @@ namespace FluidFieldSim
 			network.still = network.size < STILL_TEXELS;
 			networks.push_back(network);
 		}
+		// A body a falls end stands on is a river, flowmap water type or not
+		for (const auto& fall : a_falls)
+			for (const bool landing : { false, true }) {
+				if (!(landing ? fall.hasLanding : fall.hasBrink))
+					continue;
+				const auto& pos = landing ? fall.landing : fall.brink;
+				const float endLevel = landing ? fall.landingLevel : fall.brinkLevel;
+				const int ci = static_cast<int>(std::lround(pos[0] / SPACING)) - ox, cj = static_cast<int>(std::lround(pos[1] / SPACING)) - oy;
+				for (int dj = -FALL_SNAP; dj <= FALL_SNAP; dj++)
+					for (int di = -FALL_SNAP; di <= FALL_SNAP; di++)
+						if (inside(ci + di, cj + dj)) {
+							const std::size_t w = index(ci + di, cj + dj);
+							if (wet[w] && net[w] >= 0 && std::abs(level[w] - endLevel) <= FALL_LEVEL_MATCH)
+								networks[net[w]].river = true;
+						}
+			}
 		const auto isRiver = [&](int a_net) { return a_net >= 0 && networks[a_net].river && !networks[a_net].still; };
 
 		// 2. Links. The mask closes one-texel dry gaps (64 units < SPLIT_GAP), so a rock inside a channel makes no island
@@ -2129,6 +2145,25 @@ namespace FluidFieldSim
 			a_report += line;
 			check(fallQ.size() == 1 && fallQ[0] == 0.0f && PourOr(fallQ, 0, rule) == 0.0f, "a dry landing pours 0 through PourOr");
 			check(PourOr({}, 0, rule) == rule, "a fall the solve never saw takes the rule");
+		}
+
+		// 14. A channel of a water type without the flowmap flag (flow 0) is a lake; a falls landing on it makes it a river (one link)
+		{
+			Synthesize(N, origin, [](int32_t lx, int32_t ly, float& level, float& bed, float& flow, uint64_t& key) {
+				if (lx >= 70 && ly >= 60 && ly <= 67) {
+					level = 0.0f;
+					bed = -100.0f - 0.5f * static_cast<float>(lx);
+					flow = 0.0f;
+					key = 12;
+				} }, map, keys);
+			const FallEnds falls[1] = { { .landing = { 71 * SPACING, 63 * SPACING }, .landingLevel = 0.0f, .halfWidth = 100.0f, .hasLanding = true } };
+			ReachDischarge without, with;
+			without.Update(map, keys, {}, N, origin, {}, 1, 0.0f);
+			with.Update(map, keys, {}, N, origin, falls, 1, 0.0f);
+			const uint32_t kindWithout = without.GetLinks().empty() ? 9 : without.GetLinks()[0].kind, kindWith = with.GetLinks().empty() ? 9 : with.GetLinks()[0].kind;
+			std::snprintf(line, sizeof(line), "14 unflagged body: link kind %u without a falls end (1 lake), %u with one (0 river)\n", kindWithout, kindWith);
+			a_report += line;
+			check(kindWithout == 1 && kindWith == 0, "a falls end makes an unflagged body a river");
 		}
 		return pass;
 	}

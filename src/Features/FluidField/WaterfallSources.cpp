@@ -502,6 +502,15 @@ namespace FluidFieldSim
 			a_links.push_back({ .feeds = landingEntries > 0 && brinkCounter[b] >= 0 ? firstBrink + brinkCounter[b] : FallChains::OUTFLOW });
 	}
 
+	bool WaterfallSources::HasEndOn(float a_x, float a_y, float a_level, float a_radius) const
+	{
+		for (const auto* ends : { &landings, &brinks })
+			for (const auto& end : *ends)
+				if (end.width > 0.0f && std::abs(end.plunge[2] - a_level) <= FallChains::MIN_DROP && std::hypot(end.plunge[0] - a_x, end.plunge[1] - a_y) <= a_radius)
+					return true;
+		return false;
+	}
+
 	void WaterfallSources::AppendFallEnds(std::vector<ReachDischarge::FallEnds>& a_ends) const
 	{
 		for (std::size_t l = 0; l < landings.size(); l++) {

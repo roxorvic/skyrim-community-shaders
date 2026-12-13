@@ -72,6 +72,9 @@ namespace FluidFieldSim
 		 */
 		void AppendDischarges(std::vector<float>& a_discharges, float a_strength, std::span<const float> a_fallQ) const;
 
+		/** @brief A landing or brink in use stands within a_radius of (a_x, a_y) at a_level (a body of FALL_LEVEL_MATCH). */
+		bool HasEndOn(float a_x, float a_y, float a_level, float a_radius) const;
+
 		void Clear();
 
 		const std::vector<Fall>& GetFalls() const { return falls; }

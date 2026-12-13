@@ -122,6 +122,8 @@ struct FluidFieldShallowWater : Feature
 	void BindForDisplacement(ID3D11DeviceContext* a_context, bool a_vertex = false) const;
 	/** @brief Whether a water draw's bounds reach the simulated area (PBR Water then displaces and tessellates it). */
 	bool Covers(const RE::NiBound& a_bound) const;
+	/** @brief A falls end (landing or brink) stands on the water of a mesh with these bounds: a river by its falls, flowmap or not. */
+	bool HasFallsEnd(const RE::NiBound& a_bound) const { return IsActive() && fallSources.HasEndOn(a_bound.center.x, a_bound.center.y, a_bound.center.z, a_bound.radius); }
 	/**
 	 * @brief How far the simulated surface stands over a_flat (the still water) at a_eye, read back from the GPU a few
 	 * frames late; false outside the near level or without a recent reading. For PBR Water's underwater decision.
