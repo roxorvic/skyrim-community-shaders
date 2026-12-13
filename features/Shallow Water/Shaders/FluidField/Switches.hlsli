@@ -292,4 +292,14 @@ bool HasLevel(float a_coverage) { return a_coverage > 0.5 * (PAST_CREST + NO_LEV
 #	define SWE_CHURN 1
 #endif
 
+// WaterSurface's ObstacleDryShare counts a cell as dry only at coverage -1 (an indicator), so a wet neighbour no longer cancels a dry
+// one in the bilinear mix (0: the signed coverages summed). Needs SWE_NO_LEVEL. Read by WaterSurface
+#ifndef SWE_DRY_INDICATOR
+#	define SWE_DRY_INDICATOR 1
+#endif
+#if !SWE_NO_LEVEL
+#	undef SWE_DRY_INDICATOR
+#	define SWE_DRY_INDICATOR 0
+#endif
+
 #endif

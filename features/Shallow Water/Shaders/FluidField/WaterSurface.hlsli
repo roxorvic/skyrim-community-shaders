@@ -370,9 +370,18 @@ namespace FluidField
 		{
 			const int2 o = int2(k & 1, k >> 1);
 			const float w = WaterSurfaceTex.Load(int3((c + o) & mask, 0)).w;
+#	if SWE_DRY_INDICATOR
+			// 1 on an obstacle-dry cell (coverage -1), 0 on every other: a wet neighbour's positive coverage cancelled a dry one
+			coverage += (o.x ? t.x : 1.0 - t.x) * (o.y ? t.y : 1.0 - t.y) * (abs(w + 1.0) < 0.5 ? 1.0 : 0.0);
+#	else
 			coverage += (o.x ? t.x : 1.0 - t.x) * (o.y ? t.y : 1.0 - t.y) * (HasLevel(w) ? w : 0.0);
+#	endif
 		}
+#	if SWE_DRY_INDICATOR
+		return saturate(coverage);
+#	else
 		return saturate(-coverage);
+#	endif
 #else
 		return ToCell(nearLevel, a_worldXY, nearCell) ? saturate(-BilinearSurface(WaterSurfaceTex, nearLevel, nearCell).w) : 0.0;
 #endif
