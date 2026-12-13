@@ -1266,12 +1266,12 @@ void FluidFieldShallowWater::StepWater(ID3D11DeviceContext* a_context, WaterLeve
 	if constexpr (FluidFieldSim::ShallowWaterSolver::FALL_EXACT) {
 		// A2: no impact noise in the sim; a landing's Strength is its drive (the churn's, look only)
 		fallDrive.resize(fallCurrents.size(), 0.0f);  // Per slot: kept while the trailing slots come and go
-		fallSill.resize(fallCurrents.size(), 0.0f);
+		a_level.sill.resize(fallCurrents.size(), 0.0f);
 		for (std::size_t i = 0; i < fallCurrents.size(); i++)
 			if (fallCurrents[i].kind > 0.0f)
 				fallCurrents[i].strength = fallDrive[i];
 			else if constexpr (FluidFieldSim::ShallowWaterSolver::RIM_NOTCH)
-				fallCurrents[i].strength = fallSill[i];  // A brink's notch (SWE_RIM_NOTCH)
+				fallCurrents[i].strength = a_level.sill[i];  // A brink's notch (SWE_RIM_NOTCH)
 	}
 	// Snapped, so it changes rarely: last frame's copies are read against the RefZ they were written with
 	const float refZ = 256.0f * std::round(a_playerPos.z / 256.0f);
@@ -1638,8 +1638,11 @@ void FluidFieldShallowWater::ReadFallCounters(ID3D11DeviceContext* a_context, Wa
 		const float notchEase = 1.0f - std::exp(-a_deltaTime / NOTCH_SECONDS);
 		const double cell = a_near ? nearCell : nearCell * settings.FarWaterScale;
 		const auto groupOf = [&](std::size_t a_slot) { return links[a_slot].feeds >= 0 ? static_cast<std::size_t>(links[a_slot].feeds) : a_slot; };
+		auto& fallFlow = a_level.sillFlow;
+		auto& fallSill = a_level.sill;
 		fallFlow.resize(fallCurrents.size(), 0.0f);
 		fallSill.resize(fallCurrents.size(), 0.0f);
+		a_level.rimWidth.fill(0.0f);
 		for (std::size_t i = 0; i < count; i++) {
 			if (fallCurrents[i].kind > 0.0f || links[i].feeds == Solver::FALL_NOT_OWNED || groupOf(i) >= count)
 				continue;
@@ -1647,11 +1650,14 @@ void FluidFieldShallowWater::ReadFallCounters(ID3D11DeviceContext* a_context, Wa
 			for (std::size_t j = 0; j < count; j++)
 				if (fallCurrents[j].kind <= 0.0f && links[j].feeds != Solver::FALL_NOT_OWNED && groupOf(j) == groupOf(i))
 					rimCells += readback.tally[4 * j];
+			// The group's flow over its whole rim: this level's cells and the other's, in world units (each level alone gave h_c 63-75 u)
+			a_level.rimWidth[groupOf(i)] = static_cast<float>(rimCells * cell);
 			if (rimCells == 0)
 				continue;
+			const double rimWidth = rimCells * cell + (a_near ? farWater : nearWater).rimWidth[groupOf(i)];
 			const float flow = FluidFieldSim::FallChains::GroupFlow(static_cast<float>(readback.drained[groupOf(i)] * unit / a_step), links[i].share, (a_near ? farWater : nearWater).bankRate[groupOf(i)]);
 			fallFlow[i] += (flow - fallFlow[i]) * notchEase;
-			const double q = fallFlow[i] * M3_PER_U3 / (rimCells * cell * 0.01428);
+			const double q = fallFlow[i] * M3_PER_U3 / (rimWidth * 0.01428);
 			fallSill[i] = static_cast<float>(std::cbrt(q * q / 9.81) / 0.01428);
 		}
 	}
@@ -1700,7 +1706,7 @@ void FluidFieldShallowWater::ReadFallCounters(ID3D11DeviceContext* a_context, Wa
 			const double flow = group < Solver::MAX_FALL_CURRENTS ? readback.drained[group] * unit / a_step * M3_PER_U3 : 0.0;
 			logger::info("[Fluid Field] Falls body ({}): brink {} (group {}) at ({:.0f}, {:.0f}) level {:.0f}: rim {} cells ({:.0f} u wide), drained {:.2f} m3/s (smoothed {:.2f}), h_c {:.1f} u; {}",
 				levelName, i, group, c.position[0], c.position[1], c.level, readback.tally[4 * i], readback.tally[4 * i] * cell,
-				flow, i < fallFlow.size() ? fallFlow[i] * M3_PER_U3 : 0.0, i < fallSill.size() ? fallSill[i] : 0.0f, body);
+				flow, i < a_level.sillFlow.size() ? a_level.sillFlow[i] * M3_PER_U3 : 0.0, i < a_level.sill.size() ? a_level.sill[i] : 0.0f, body);
 		} else {
 			logger::info("[Fluid Field] Falls body ({}): landing {} (group {}) at ({:.0f}, {:.0f}) level {:.0f}: poured {:.2f} m3/s over {:.0f} of {:.0f} footprint cells (weight / 4096); {}",
 				levelName, i, group, c.position[0], c.position[1], c.level, pourVolume[i] / a_step * M3_PER_U3,

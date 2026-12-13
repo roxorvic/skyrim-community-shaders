@@ -223,6 +223,9 @@ private:
 		std::array<float, FluidFieldSim::ShallowWaterSolver::MAX_FALL_CURRENTS> bodyHighTime{};  ///< Seconds each falls entry's body median has stood over BODY_HIGH
 		std::array<float, FluidFieldSim::ShallowWaterSolver::MAX_FALL_CURRENTS> bodyWarnTime{};  ///< Seconds to its next warning
 		std::array<float, FluidFieldSim::ShallowWaterSolver::MAX_FALL_CURRENTS> bankRate{};      ///< u³/s the other level banked here per counter, as last read (the sill of a brink whose landings are all there)
+		std::vector<float> sillFlow;                                                             ///< RIM_NOTCH: each brink's group's flow (u³/s), smoothed, from this level's counters
+		std::vector<float> sill;                                                                 ///< RIM_NOTCH: each brink's critical depth over its group's whole rim, its Strength on this level
+		std::array<float, FluidFieldSim::ShallowWaterSolver::MAX_FALL_CURRENTS> rimWidth{};      ///< RIM_NOTCH: per counter, its group's rim width on this level (world units), as last read
 		uint32_t fallEmitters = 0;                                                               ///< Foam emitters the falls added this step (every landing in the grid)
 		float fallLogTime = 0.0f;                                                                ///< Seconds to the next falls balance log (developer mode)
 		uint64_t loggedFallLinks = 0;                                                            ///< Hash of the cross-level and A4 links last logged
@@ -296,8 +299,6 @@ private:
 	std::vector<float> fallDischarges;                                 ///< Their discharges, m³/s (B4.5)
 	std::vector<FluidFieldSim::WaterfallSources::FallLink> fallLinks;  ///< Which top feeds which bottom (A3)
 	std::vector<float> fallDrive;                                      ///< A2: each landing's smoothed pour over its discharge, its Strength (churn)
-	std::vector<float> fallFlow;                                       ///< RIM_NOTCH: each brink's group's drained flow (u³/s, its level's), smoothed
-	std::vector<float> fallSill;                                       ///< RIM_NOTCH: each brink's critical depth at that flow over its rim, its Strength
 	std::vector<FluidFieldSim::ReachDischarge::FallEnds> fallEnds;     ///< The falls' ends, for the reaches
 	std::vector<FluidFieldSim::WaterEmitter> levelEmitters;            ///< This level's emitters: wakes and waterfalls
 	std::vector<FluidFieldSim::WaterEmitter> stepEmitters;             ///< Them as one sub-step sees them (WakeSources::Place)

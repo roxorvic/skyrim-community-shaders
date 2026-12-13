@@ -278,6 +278,18 @@ bool HasLevel(float a_coverage) { return a_coverage > 0.5 * (PAST_CREST + NO_LEV
 #define NOTCH_DEPTH 4.0
 #define NOTCH_PIN 0.125
 
+// A brink's notch is a virtual bed: when it moves (its brink's h_c changed) the cell keeps its water's surface (SWE_BED_KEEP's rule, at
+// any change, not past BED_CHANGE_THRESHOLD), so the pool above the lip does not rise or fall with the notch; the real water
+// above the lip's own bed is unchanged (0: the notch keeps the depth, its surface moving with the bed). Needs SWE_RIM_NOTCH and
+// SWE_BED_KEEP (WaterForcesCS). Read by WaterForcesCS
+#ifndef SWE_NOTCH_KEEP
+#	define SWE_NOTCH_KEEP 1
+#endif
+#if !SWE_RIM_NOTCH
+#	undef SWE_NOTCH_KEEP
+#	define SWE_NOTCH_KEEP 0
+#endif
+
 // D1: davo's surf/swash waterline (ShoreSurf ComposeSurf) fades inside the simulation on every water type, not only rivers
 // (the lake seam). 0: rivers only
 #ifndef SWE_SURF_SIM_FADE

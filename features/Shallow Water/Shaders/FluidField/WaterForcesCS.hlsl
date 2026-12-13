@@ -139,6 +139,10 @@ static const float BED_CHANGE_THRESHOLD = 2.0;  // World units
 #	undef SWE_BED_KEEP
 #	define SWE_BED_KEEP 0
 #endif
+#if !SWE_BED_KEEP
+#	undef SWE_NOTCH_KEEP
+#	define SWE_NOTCH_KEEP 0
+#endif
 // Water on ground over its body level stands there only while vanilla's water feeds it. A cell's link distance is 0 on
 // vanilla-wet cells, else its wet same-body neighbours' least (last sub-step's) + 1, so a cut-off film's climbs a cell per
 // sub-step (a "linked" flag would vouch for itself). Past LINK_REACH, or fed under SOAK_RATE through its faces (settled), its
@@ -492,7 +496,10 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 
 	if (kept) {
 		float oldBed = CellMapIn[id].x;
-#if SWE_RIM_NOTCH
+#if SWE_NOTCH_KEEP
+		// The notch is a virtual bed: it keeps the surface at any move (the real water over the lip's own bed is unchanged)
+		if (abs(bed - oldBed) > (notched ? 0.0 : BED_CHANGE_THRESHOLD)) {
+#elif SWE_RIM_NOTCH
 		// The notch keeps the depth (mass exact): never a moved bed
 		if (abs(bed - oldBed) > BED_CHANGE_THRESHOLD && !notched) {
 #else
