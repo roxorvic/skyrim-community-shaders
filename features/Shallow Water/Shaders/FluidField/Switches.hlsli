@@ -237,6 +237,21 @@ bool HasLevel(float a_coverage) { return a_coverage > 0.5 * (PAST_CREST + NO_LEV
 #	define SWE_LANDING_WIDTH 0
 #endif
 
+// A landing's pour weights ripple outward from its plunge in rings that travel with the sim's time (LANDING_WAVE_*): the pour
+// footprint moves, its weights still sum to 1 (FallSums adds the very integers Forces divides by, each sub-step), so the
+// volume is poured exactly and the pool's surface gets waves from the real inflow. Needs SWE_FALL_EXACT.
+// ShallowWaterSolver::LANDING_WAVES mirrors it the same way (the tally is then redone every sub-step). Read by WaterFalls.hlsli
+#if defined(SWE_LANDING_WAVES) && SWE_LANDING_WAVES && !SWE_FALL_EXACT
+#	error SWE_LANDING_WAVES needs SWE_FALL_EXACT: set ShallowWaterSolver::LANDING_WAVES to false with it
+#endif
+#ifndef SWE_LANDING_WAVES
+#	define SWE_LANDING_WAVES 1
+#endif
+#if !SWE_FALL_EXACT
+#	undef SWE_LANDING_WAVES
+#	define SWE_LANDING_WAVES 0
+#endif
+
 // Developer-mode body level watch: WaterFallSumsCS also counts, per falls entry, the vanilla-wet cells of its body in a histogram
 // of their surface over vanilla's level (LEVEL_BINS bins LEVEL_BIN wide, bin LEVEL_ZERO starting at 0), for the falls log and
 // warning (FluidFieldShallowWater::ReadFallCounters). Dev mode only (FallWatch). Needs SWE_FALL_BANK. ShallowWaterSolver::LEVEL_WATCH

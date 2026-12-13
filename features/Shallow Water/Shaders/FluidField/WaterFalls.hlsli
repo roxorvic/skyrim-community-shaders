@@ -101,6 +101,12 @@ bool FallFoot(FallCurrent c, float2 a_worldPos, float a_cover, out float a_foot)
 	return a_foot <= a_cover && !(ahead && along < 0.0);
 }
 
+#	if SWE_LANDING_WAVES
+static const float LANDING_WAVE_AMP = 0.6;
+static const float LANDING_WAVE_CYCLES = 1.5;
+static const float LANDING_WAVE_RATE = 0.35;
+#	endif
+
 /** @brief A landing's fixed-point weight at a cell of its body (0 outside its footprint). */
 uint LandingWeight(FallCurrent c, int a_feeds, float2 a_worldPos)
 {
@@ -108,7 +114,13 @@ uint LandingWeight(FallCurrent c, int a_feeds, float2 a_worldPos)
 	float foot;
 	if (!FallFoot(c, a_worldPos, spring ? SPRING_COVER : LANDING_COVER, foot))
 		return 0;
+#	if SWE_LANDING_WAVES
+	// Rings: the weight swings by LANDING_WAVE_AMP about its mean as they travel out at LANDING_WAVE_RATE cycles a second, LANDING_WAVE_CYCLES across the foot
+	precise float wave = 1.0 + LANDING_WAVE_AMP * sin(6.2831853 * (sqrt(foot) * LANDING_WAVE_CYCLES - SimTime * LANDING_WAVE_RATE));
+	return uint(round(WEIGHT_SCALE * ((spring ? SPRING_EVEN : LANDING_EVEN) > 0.5 ? 1.0 : exp(-foot)) * wave));
+#	else
 	return uint(round(WEIGHT_SCALE * ((spring ? SPRING_EVEN : LANDING_EVEN) > 0.5 ? 1.0 : exp(-foot))));
+#	endif
 }
 
 /** @brief The cell stands over vanilla's water: a_baked is its WaterBedBakeCS texel (bed, map bed, vanilla's surface). */

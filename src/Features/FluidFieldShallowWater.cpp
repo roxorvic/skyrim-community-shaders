@@ -427,7 +427,8 @@ namespace
 																				   "1" },
 			{ "SWE_FILM_SOAK", Solver::FILM_SOAK ? "1" : "0" }, { "SWE_RIM_NOTCH", Solver::RIM_NOTCH ? "1" : "0" },
 			{ "SWE_LANDING_WET", Solver::LANDING_WET ? "1" : "0" }, { "SWE_LEVEL_WATCH", Solver::LEVEL_WATCH ? "1" : "0" },
-			{ "SWE_LANDING_SPLIT", Solver::LANDING_SPLIT ? "1" : "0" }, { "SWE_LANDING_WIDTH", Solver::LANDING_WIDTH ? "1" : "0" } };
+			{ "SWE_LANDING_SPLIT", Solver::LANDING_SPLIT ? "1" : "0" }, { "SWE_LANDING_WIDTH", Solver::LANDING_WIDTH ? "1" : "0" },
+			{ "SWE_LANDING_WAVES", Solver::LANDING_WAVES ? "1" : "0" } };
 		winrt::com_ptr<ID3DBlob> blob;
 		auto* shader = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(path.c_str(), defines, "cs_5_0", "main", blob.put()));
 		FluidFieldSim::ShallowWaterSolver::RecordDeclaredSRVs(shader, blob.get());

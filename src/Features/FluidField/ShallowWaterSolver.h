@@ -146,6 +146,9 @@ namespace FluidFieldSim
 		static constexpr bool LANDING_WIDTH = true;
 		static_assert(FALL_EXACT || !LANDING_WIDTH);
 		static constexpr float LANDING_COVER = LANDING_WIDTH ? 1.0f : 9.0f;  ///< WaterFalls.hlsli: a landing's footprint in foot radii²
+		/// Mirrors SWE_LANDING_WAVES (Switches.hlsli), passed to the shaders: a landing's pour weights travel with the sim's time, so FallSums is redone every sub-step
+		static constexpr bool LANDING_WAVES = true;
+		static_assert(FALL_EXACT || !LANDING_WAVES);
 		/// Mirrors SWE_LEVEL_WATCH (Switches.hlsli), passed to the shaders: with WaterParams::levelWatch FallSums histograms each falls entry's body by its surface over vanilla's level
 		static constexpr bool LEVEL_WATCH = true;
 		static_assert(FALL_BANK || !LEVEL_WATCH);

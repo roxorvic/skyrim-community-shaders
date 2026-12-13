@@ -752,7 +752,7 @@ namespace FluidFieldSim
 
 	void ShallowWaterSolver::FallSums(ID3D11DeviceContext* context)
 	{
-		if (stepFallCurrents == 0 || (FALL_EXACT && !fallSumsDirty && !fallSink && !fallWatch))
+		if (stepFallCurrents == 0 || (FALL_EXACT && !LANDING_WAVES && !fallSumsDirty && !fallSink && !fallWatch))
 			return;
 		// Unbound for Forces, which reads them (D3D11 nulls an SRV that is still a UAV)
 		ID3D11ShaderResourceView* noSum = nullptr;
