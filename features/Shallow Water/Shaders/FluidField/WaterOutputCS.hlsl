@@ -497,8 +497,18 @@ void Churn(float2 p, float eta, float depth, float2 flow, float a_cover, inout f
 #if SWE_NOT_SIMS
 	// No body in the map here (sea, a too-steep plane), or outside the data box (the map wraps there): not the sim's water
 	const float2 worldPos = CellWorldPos(logical);
+#	if SWE_SEA_STRIP
+	// Ground under the nearby vanilla level and no body of the map here: the sea beside a river's mouth, the ocean's to draw
+	// (a bank or rock stands over it and keeps NO_LEVEL: the plane ends there)
+	if (noLevel) {
+		const float nearby = NearbyVanillaLevel(worldPos);
+		if (any(worldPos < DataMin) || any(worldPos > DataMax) || !HasWater(nearby) || (cellMap.y <= WetThreshold && cellMap.x < nearby - SEA_STRIP_DEPTH))
+			coverage = NOT_SIMS;
+	}
+#	else
 	if (noLevel && (any(worldPos < DataMin) || any(worldPos > DataMax) || !HasWater(NearbyVanillaLevel(worldPos))))
 		coverage = NOT_SIMS;
+#	endif
 #endif
 
 	SurfaceOut[id] = float4(slope, height, coverage);

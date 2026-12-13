@@ -73,6 +73,18 @@ bool HasLevel(float a_coverage) { return a_coverage > 0.5 * (PAST_CREST + NO_LEV
 // (a macro, not a static: a shared static changes unrelated shaders' bytecode)
 #define NOT_SIMS -8.0
 
+// With SWE_NOT_SIMS: a no-level cell with no map body of its own whose ground stands SEA_STRIP_DEPTH under the vanilla level nearby is
+// NOT_SIMS too, not NO_LEVEL: the sea beside a river's mouth was a strip the sim's plane discarded and the ocean's grid left out
+// (0: NOT_SIMS only where the map has no water within its lattice reach). Read by WaterOutputCS
+#ifndef SWE_SEA_STRIP
+#	define SWE_SEA_STRIP 1
+#endif
+#if !SWE_NOT_SIMS
+#	undef SWE_SEA_STRIP
+#	define SWE_SEA_STRIP 0
+#endif
+#define SEA_STRIP_DEPTH 16.0
+
 // The sim's plane end (past a falls' crest, beyond FluidHeightLimit, with SWE_NO_LEVEL where it has no water) is a discard in
 // both water passes, beside PBR Water's AboveWaterline, so the stencil's depth never hides the water behind a plane the
 // colour pass leaves empty (0: SimFilm cuts the film in the colour pass only). Read by PBRWaterSim, PBRWaterSimShading and Water.hlsl
