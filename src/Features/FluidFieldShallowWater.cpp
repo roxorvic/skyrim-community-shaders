@@ -1543,6 +1543,8 @@ void FluidFieldShallowWater::ReadFallCounters(ID3D11DeviceContext* a_context, Wa
 	// u³ per counter unit: FALL_BANK counts depth over a near cell
 	const float nearCell = settings.WaterSize / static_cast<float>(settings.WaterResolution);
 	const double unit = (Solver::FALL_BANK ? nearCell * nearCell : 1.0f) / Solver::FALL_SCALE;
+	for (std::size_t i = 0; i < count; i++)
+		a_level.bankRate[i] = static_cast<float>(readback.taken[i] * unit / a_step);
 	double drained = 0.0, banked = 0.0, taken = 0.0, poured = 0.0, springs = 0.0;
 	std::array<double, Solver::MAX_FALL_CURRENTS> pourVolume{};  // u³ each landing poured in the last sub-step
 	uint32_t peak = 0;
@@ -1585,10 +1587,10 @@ void FluidFieldShallowWater::ReadFallCounters(ID3D11DeviceContext* a_context, Wa
 			for (std::size_t j = 0; j < count; j++)
 				if (fallCurrents[j].kind <= 0.0f && links[j].feeds != Solver::FALL_NOT_OWNED && groupOf(j) == groupOf(i))
 					rimCells += readback.tally[4 * j];
-			const double kept = 1.0 - links[i].share;
-			if (rimCells == 0 || kept < 1e-3)
+			if (rimCells == 0)
 				continue;
-			fallFlow[i] += (static_cast<float>(readback.drained[groupOf(i)] * unit / kept / a_step) - fallFlow[i]) * notchEase;
+			const float flow = FluidFieldSim::FallChains::GroupFlow(static_cast<float>(readback.drained[groupOf(i)] * unit / a_step), links[i].share, (a_near ? farWater : nearWater).bankRate[groupOf(i)]);
+			fallFlow[i] += (flow - fallFlow[i]) * notchEase;
 			const double q = fallFlow[i] * M3_PER_U3 / (rimCells * cell * 0.01428);
 			fallSill[i] = static_cast<float>(std::cbrt(q * q / 9.81) / 0.01428);
 		}

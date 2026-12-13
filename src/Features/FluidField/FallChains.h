@@ -148,6 +148,16 @@ namespace FluidFieldSim::FallChains
 		return slotOf;
 	}
 
+	/**
+	 * @brief A brink group's whole drain (u³/s) from this level: the counter's rate over the share kept here; where its landings
+	 * are all on the other level nothing is kept, and the drain is what that level takes from its bank.
+	 */
+	inline float GroupFlow(float a_counterRate, float a_share, float a_otherBankRate)
+	{
+		const float kept = 1.0f - a_share;
+		return kept < 1e-3f ? a_otherBankRate : a_counterRate / kept;
+	}
+
 	/** @brief Synthetic cascades for each case the pairing must handle; appends PASS/FAIL lines. */
 	inline bool SelfTest(std::string& a_report)
 	{
@@ -158,6 +168,7 @@ namespace FluidFieldSim::FallChains
 			a_report += '\n';
 			pass = pass && a_ok;
 		};
+		check(GroupFlow(0.0f, 1.0f, 5.0f) == 5.0f && GroupFlow(2.0f, 0.5f, 99.0f) == 4.0f && GroupFlow(3.0f, 0.0f, 99.0f) == 3.0f, "a group's drain: the other level's bank where all its landings are there, else counter over kept");
 		// A body from (x0, top z) to (x1, foot z) along +x, 200 wide
 		const auto body = [](float a_x0, float a_topZ, float a_x1, float a_footZ) {
 			Body b;
