@@ -97,7 +97,7 @@ float FaceVelocity(float velocity, float across, float depthA, float2 mapA, floa
 #if SWE_FILM_DEPTH
 	film *= saturate(2.0 - 2.0 * filmDepth / FILM_DEPTH);
 #endif
-	velocity -= Gravity * DeltaTime * rise / CellSize * lerp(1.0, 1.0 / (1.0 + slope * slope), film);
+	velocity -= Gravity * DeltaTime * rise / CellSize * lerp(1.0, 1.0 / (1.0 + 1.5 * slope * slope), film);
 	return clamp(Friction(velocity, across, depthA, depthB), -MaxSpeed, MaxSpeed);
 }
 

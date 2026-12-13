@@ -117,21 +117,26 @@ bool Band(FallCurrent c, float2 a_worldPos)
 		baked.w = NO_WATER;
 	} else if (HasWater(baked.w)) {
 #	if SWE_BRINK_RIM == 2
-		float nearest = 1e30;
+		float nearestRim = 1e30, nearestBand = 1e30;
+		uint bestRim = 0, bestBand = 0;
 		for (uint i = 0; i < FallCurrentCount; i++) {
 			const FallCurrent c = FallCurrents[i];
 			const float2 d = worldPos - c.Position;
-			if (abs(baked.w - c.Level) <= FALL_LEVEL_MATCH && dot(d, d) < nearest && Rim(c, worldPos)) {
-				nearest = dot(d, d);
-				rim = i + 1;
-			}
+			const float d2 = dot(d, d);
+			if (abs(baked.w - c.Level) <= FALL_LEVEL_MATCH) {
+				if (d2 < nearestRim && Rim(c, worldPos)) {
+					nearestRim = d2;
+					bestRim = i + 1;
+				}
 #		if SWE_RIM_NOTCH
-			else if (abs(baked.w - c.Level) <= FALL_LEVEL_MATCH && dot(d, d) < nearest && Band(c, worldPos)) {
-				nearest = dot(d, d);
-				rim = RIM_BAND | (i + 1);
-			}
+				else if (d2 < nearestBand && Band(c, worldPos)) {
+					nearestBand = d2;
+					bestBand = RIM_BAND | (i + 1);
+				}
 #		endif
+			}
 		}
+		rim = bestRim != 0 ? bestRim : bestBand;
 #	else
 		const int2 logical = StorageToLogical(id);
 		const int2 steps[4] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1) };

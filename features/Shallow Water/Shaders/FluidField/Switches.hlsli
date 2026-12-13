@@ -106,7 +106,7 @@ bool HasLevel(float a_coverage) { return a_coverage > 0.5 * (PAST_CREST + NO_LEV
 
 // With SWE_MOMENTUM_FLUX: hold the advected velocity between its neighbours, as the earlier form always does
 #ifndef SWE_ADV_CLAMP
-#	define SWE_ADV_CLAMP 0
+#	define SWE_ADV_CLAMP 1
 #endif
 
 // B7.2: hydrostatic reconstruction wetting (Audusse et al. 2004) on the velocity's faces: a face opens where either cell's
@@ -290,7 +290,7 @@ bool HasLevel(float a_coverage) { return a_coverage > 0.5 * (PAST_CREST + NO_LEV
 #endif
 // (macros, not statics: a shared static changes unrelated shaders' bytecode)
 #define RIM_BAND 0x8000u
-#define NOTCH_DEPTH 4.0
+#define NOTCH_DEPTH 1.5
 #define NOTCH_PIN 0.125
 
 // A brink's notch is a virtual bed: when it moves (its brink's h_c changed) the cell keeps its water's surface (SWE_BED_KEEP's rule, at

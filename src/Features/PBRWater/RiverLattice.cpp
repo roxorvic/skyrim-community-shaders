@@ -152,7 +152,7 @@ void RiverLattice::Evict(uint32_t frame)
 		std::erase_if(mesh.placements, [frame](const auto& entry) { return frame - entry.second.sortedFrame > EvictAfter; });
 }
 
-bool RiverLattice::Sort(const Mesh& mesh, Mesh::Placement& placement, RE::BSGeometry& geometry, float pixelsPerUnit, float targetPixels)
+bool RiverLattice::Sort(const Mesh& mesh, Mesh::Placement& placement, RE::BSGeometry& geometry, float pixelsPerUnit, float targetPixels, bool force)
 {
 	// The corners camera-relative, as the shader's World takes them.
 	const auto& world = geometry.world;
@@ -182,7 +182,7 @@ bool RiverLattice::Sort(const Mesh& mesh, Mesh::Placement& placement, RE::BSGeom
 		++placement.counts[level];
 		any = any || level > 0;
 	}
-	if (!any)
+	if (!any && !force)
 		return false;
 	uint32_t offsets[Levels]{};
 	for (uint32_t k = 1; k < Levels; ++k)
@@ -193,7 +193,7 @@ bool RiverLattice::Sort(const Mesh& mesh, Mesh::Placement& placement, RE::BSGeom
 	return true;
 }
 
-bool RiverLattice::Choose(RE::BSGeometry& geometry, float pixelsPerUnit, float targetPixels, float estimate, uint32_t frame)
+bool RiverLattice::Choose(RE::BSGeometry& geometry, float pixelsPerUnit, float targetPixels, float estimate, uint32_t frame, bool force)
 {
 	if (!indices[Levels - 1] || !drawConstants || pixelsPerUnit <= 0.0f || targetPixels <= 0.0f)
 		return false;
@@ -203,17 +203,17 @@ bool RiverLattice::Choose(RE::BSGeometry& geometry, float pixelsPerUnit, float t
 	const float dx = bound.center.x - eye.x, dy = bound.center.y - eye.y, dz = bound.center.z - eye.z;
 	const float nearest = std::max(std::sqrt(dx * dx + dy * dy + dz * dz) - bound.radius, 1.0f);
 	// The bound's spacing understates a diagonal: twice it before reading the mesh back.
-	if (2.0f * estimate * pixelsPerUnit / (nearest * targetPixels) <= 1.0f)
+	if (!force && 2.0f * estimate * pixelsPerUnit / (nearest * targetPixels) <= 1.0f)
 		return false;
 	Mesh* mesh = Find(geometry, frame);
-	if (!mesh || mesh->longestEdge * geometry.world.scale * pixelsPerUnit / (nearest * targetPixels) <= 1.0f)
+	if (!mesh || (!force && mesh->longestEdge * geometry.world.scale * pixelsPerUnit / (nearest * targetPixels) <= 1.0f))
 		return false;
 	// Each reference takes its levels from its own World once a frame, and every pass draws those (the stencil's depth
 	// and the surface's must match). The references share one order buffer: it is uploaded when the reference changes.
 	auto& placement = mesh->placements[&geometry];
 	if (placement.sortedFrame != frame) {
 		placement.sortedFrame = frame;
-		if (!Sort(*mesh, placement, geometry, pixelsPerUnit, targetPixels))
+		if (!Sort(*mesh, placement, geometry, pixelsPerUnit, targetPixels, force))
 			placement.sorted.clear();
 		if (mesh->uploaded == &geometry)
 			mesh->uploaded = nullptr;

@@ -770,6 +770,7 @@ void PBRWater::SetupResources()
 		shoreProfileTexture = CreateImmutableTexture(desc, init, "PBRWater::ShoreProfile");
 	}
 	flatDrawBuffer = std::make_unique<ConstantBuffer>(ConstantBufferDesc<GpuData>(), "PBRWater::FlatDrawConstants");
+	creekGeometryBuffer = std::make_unique<ConstantBuffer>(ConstantBufferDesc<CreekPerGeometry>(), "PBRWater::CreekGeometryConstants");
 	riverLattice.Setup();
 	offscreenDrawBuffer = std::make_unique<ConstantBuffer>(ConstantBufferDesc<GpuData>(), "PBRWater::OffscreenDrawConstants");
 	spacingDrawBuffer = std::make_unique<ConstantBuffer>(ConstantBufferDesc<GpuData>(), "PBRWater::SpacingDrawConstants");

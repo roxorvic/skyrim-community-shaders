@@ -21,13 +21,13 @@ namespace FluidFieldSim
 		/** @brief Feet may be this far above the surface and still touch the water (a wading stride). */
 		constexpr float FEET_ABOVE_SURFACE = 32.0f;
 		/** @brief Smallest wake radius, world units, so tiny creatures still disturb the water. */
-		constexpr float MIN_WAKE_RADIUS = 12.0f;
+		constexpr float MIN_WAKE_RADIUS = 7.0f;
 		/** @brief A wake is this fraction of the actor's horizontal half-width. */
-		constexpr float WAKE_RADIUS_SCALE = 0.6f;
+		constexpr float WAKE_RADIUS_SCALE = 0.42f;
 		/** @brief Creatures' round body in the flow, as a share of their bounds' half-width. */
 		constexpr float BODY_RADIUS_SCALE = 1.2f;
 		/** @brief A body circle's emitter radius over the limb's own: the shaders' solid core is about half the radius. */
-		constexpr float BODY_RADIUS_SPREAD = 1.4f;
+		constexpr float BODY_RADIUS_SPREAD = 1.15f;
 		/** @brief Marks a body emitter (its radial speed). */
 		constexpr float BODY_MARK = -1.0f;
 
@@ -50,7 +50,7 @@ namespace FluidFieldSim
 		} };
 		/** @brief The torso: pelvis to neck, an oval of three circles across the hips or shoulders. */
 		constexpr std::array<const char*, 3> SPINE = { "NPC Pelvis [Pelv]", "NPC Spine2 [Spn2]", "NPC Neck [Neck]" };
-		constexpr float TORSO_RADIUS = 10.0f;
+		constexpr float TORSO_RADIUS = 7.5f;
 		constexpr float TORSO_SIDE = 8.0f;  ///< Its side circles' offset from the middle
 		/** @brief Vertical speed (world units per second) below which crossing the surface is not a splash. */
 		constexpr float MIN_SPLASH_SPEED = 150.0f;

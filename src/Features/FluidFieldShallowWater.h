@@ -10,6 +10,8 @@
 #include "FluidField/WaterMapBuilder.h"
 #include "FluidField/WaterParticles.h"
 #include "FluidField/WaterfallSources.h"
+#include <atomic>
+#include <mutex>
 #include <optional>
 
 namespace FluidFieldSim
@@ -155,6 +157,13 @@ struct FluidFieldShallowWater : Feature
 	static_assert(sizeof(WaterShaderData) % 16 == 0);
 	/** @brief This frame's water grid placement, or all zero when the water is off. */
 	WaterShaderData GetCommonBufferData() const;
+
+	/** @brief Copies active creek/rapids water shapes for RiverLattice rendering on the render thread. */
+	void CopyCreekGeometries(std::vector<RE::NiPointer<RE::BSGeometry>>& a_out) const;
+	/** @brief Marks that PBRWater drew the creek surfaces on frame a_frame. */
+	void MarkCreekDrawn(uint32_t a_frame);
+	/** @brief True if PBRWater drew the creek surfaces recently enough to hide vanilla modeledWater meshes. */
+	bool IsCreekDrawnRecently(uint32_t a_frame) const;
 
 private:
 	/** @brief Releases the water levels, bed and obstacle detection, and restores vanilla's foam. */
@@ -346,5 +355,8 @@ private:
 	std::array<ID3D11ShaderResourceView*, 4> WaterOutputSRVs() const;
 	/** @brief Debug: logs the near water's numbers around where the camera looks (DebugProbe). */
 	void LogProbe(ID3D11DeviceContext* a_context);
+	mutable std::mutex creekMutex;
+	std::vector<RE::NiPointer<RE::BSGeometry>> activeCreekGeoms;
+	std::atomic<uint32_t> creekDrawnFrame{ 0 };
 	int32_t meshWindowCentre[2]{ INT32_MIN, INT32_MIN };
 };

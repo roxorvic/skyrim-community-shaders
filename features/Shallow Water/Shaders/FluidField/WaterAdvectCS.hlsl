@@ -26,7 +26,7 @@ float2 V(int2 logical)
 #if SWE_MOMENTUM_FLUX
 // Floor of the predicted depth in the final division (Kurganov & Petrova 2007's epsilon), in world units. A small a-priori
 // number, not the wet threshold: that one stalls a dry front (the thin face's velocity is scaled by 2h^2/(h^2 + eps^2))
-static const float KP_EPS = 1e-3;
+static const float KP_EPS = 0.5;
 
 /** @brief Share of the limited slope used to reconstruct a face's two sides: 0.5 is second order, 0 first-order upwind. */
 static const float SECOND_ORDER = 0.5;
@@ -86,10 +86,14 @@ float EddyMixing(int2 a_east, int2 a_along, int2 a_across, uint a_component)
 	{
 		const int2 off = s * a_across;
 		const float hA = D(west + off), hB = D(a_east + off);
-		if (hW > wet && hE > wet && hA > wet && hB > wet)
-			sum += 0.5 * (nuOwn + 0.5 * (Nu(west + off) + Nu(a_east + off))) * 0.5 * (hOwn + 0.5 * (hA + hB)) * (V(a_east + off)[a_component] - here);
+		if (hW > wet && hE > wet) {
+			if (hA > wet && hB > wet)
+				sum += 0.5 * (nuOwn + 0.5 * (Nu(west + off) + Nu(a_east + off))) * 0.5 * (hOwn + 0.5 * (hA + hB)) * (V(a_east + off)[a_component] - here);
+			else
+				sum += 0.5 * nuOwn * hOwn * (0.0 - here);
+		}
 	}
-	return sum / (CellSize * CellSize);
+	return 2.5 * sum / (CellSize * CellSize);
 }
 #	endif
 

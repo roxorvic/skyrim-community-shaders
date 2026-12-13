@@ -1653,6 +1653,8 @@ float2 PBRWaterScreenUv(float3 p)
 /// for, then closing on that edge without reaching it (halving it there instead stepped the image in bands along the edges).
 float2 PBRWaterEdgeKnee(float2 d, float2 uv0)
 {
+	const float borderFade = smoothstep(0.0, 0.04, min(min(uv0.x, 1.0 - uv0.x), min(uv0.y, 1.0 - uv0.y)));
+	d *= borderFade;
 	float2 room = max(d > 0.0 ? 1.0 - uv0 : uv0, 0.0);
 	float2 knee = 0.5 * room;
 	float2 eased = knee + (room - knee) * (1.0 - exp(-max(abs(d) - knee, 0.0) / max(room - knee, 1e-5)));
@@ -1720,39 +1722,59 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 	float2 straightUv = FrameBuffer::DynamicResolutionParams2.xy * input.HPosition.xy * VPOSOffset.xy + VPOSOffset.zw;
 	float3 surfacePoint = input.WPosition.xyz;
 	float3 ray = output.refractedViewDirection;
-	float down = max(-ray.z, 0.05);
+	float down = max(-ray.z, 0.15);
 	// The farthest the image shifts (units): past it the bed is lost in the water's colour anyway.
 	static const float MaxShift = 30.0 * PBRWater::UnitsPerMetre;
 	float bed = max(surfacePoint.z - surfacePoint.z * depth / max(viewPosition.z, 1e-3), 0.0);
 #					if defined(FLUID_FIELD) && SWE_REFRACT_MARCH
-	// Eight steps, closer near the surface (rock tops), over twice the straight bed's path: the landing is the last visible
-	// one, refined once toward the first hidden one. None visible: the straight view and bed.
+	// Eight steps, closer near the surface (rock tops), over twice the straight bed's path, then 5 binary refinement
+	// steps between the last visible sample and the first hidden one so sloping beds and rock edges never step-band.
+	// Foreground occluders (scene depth in front of the water surface) keep the straight bed instead of cutting to 0.
 	float2 refractionUvRaw = straightUv;
 	float reach = min(2.0 * bed / down, MaxShift);
 	float tVisible = 0.0, tHidden = 0.0;
 	float2 uv;
 	float pointDepth;
+	float hiddenSceneDepth = viewPosition.z;
 	[loop] for (uint pbrStep = 1; pbrStep <= 8; pbrStep++)
 	{
 		float t = reach * (pbrStep * pbrStep) / 64.0;
-		if (PBRWaterRaySceneDepth(surfacePoint, ray, t, straightUv, uv, pointDepth) < pointDepth) {
+		float sceneD = PBRWaterRaySceneDepth(surfacePoint, ray, t, straightUv, uv, pointDepth);
+		if (sceneD < pointDepth) {
 			tHidden = t;
+			hiddenSceneDepth = sceneD;
 			break;
 		}
 		tVisible = t;
 		refractionUvRaw = uv;
 		rayDepth = pointDepth;
 	}
-	if (tHidden > 0.0 && PBRWaterRaySceneDepth(surfacePoint, ray, 0.5 * (tVisible + tHidden), straightUv, uv, pointDepth) >= pointDepth) {
-		tVisible = 0.5 * (tVisible + tHidden);
-		refractionUvRaw = uv;
-		rayDepth = pointDepth;
+	if (tHidden > 0.0) {
+		[unroll] for (uint pbrRefine = 0; pbrRefine < 5; pbrRefine++)
+		{
+			float tMid = 0.5 * (tVisible + tHidden);
+			float2 midUv;
+			float midPointDepth;
+			float midSceneDepth = PBRWaterRaySceneDepth(surfacePoint, ray, tMid, straightUv, midUv, midPointDepth);
+			if (midSceneDepth >= midPointDepth) {
+				tVisible = tMid;
+				refractionUvRaw = midUv;
+				rayDepth = midPointDepth;
+			} else {
+				tHidden = tMid;
+				hiddenSceneDepth = midSceneDepth;
+			}
+		}
 	}
 	if (tVisible > 0.0) {
 		float2 landedPixel = FrameBuffer::DynamicResolutionParams1.xy * (saturate(refractionUvRaw) / VPOSOffset.xy);
-		float4 landed = mul(FrameBuffer::CameraViewProjInverse, float4((refractionUvRaw * 2 - 1) * float2(1, -1), DepthTex.Load(float3(landedPixel, 0)).x, 1));
-		bed = max(surfacePoint.z - landed.z / landed.w, 0.0);
+		float landedSceneDepth = GetScreenDepthWater(landedPixel);
+		if (landedSceneDepth >= viewPosition.z && !(tHidden > 0.0 && hiddenSceneDepth < viewPosition.z)) {
+			float4 landed = mul(FrameBuffer::CameraViewProjInverse, float4((refractionUvRaw * 2 - 1) * float2(1, -1), DepthTex.Load(float3(landedPixel, 0)).x, 1));
+			bed = max(surfacePoint.z - landed.z / landed.w, 0.0);
+		}
 	}
+	rayDepth = min(viewPosition.z, rayDepth);
 #					else
 	// Toward the screen's edge the shift eases in (PBRWaterEdgeKnee), so it always lands on screen. Each step's shift
 	// halves (at most twice) until it lands behind the water (not on a leg or a hull in front of it); one that never does
@@ -2461,8 +2483,15 @@ PS_OUTPUT main(PS_INPUT input)
 		float pbrBehind = input.WPosition.z + viewDirection.z * pbrPathLength - input.WaveParam.z;
 		// Nor is anything far behind: past the wave the ray would cross the waves behind, not the land beyond them.
 		float pbrBeyond = pbrPathLength * length(viewDirection.xy);
+		float pbrHeightWave = pbrSurface.height;
+#								if defined(FLUID_FIELD)
+		float fluidSurfaceH;
+		float2 fluidSlopeUnused;
+		PBRWater::FluidSurface(input.WaveParam.xyz, fluidSurfaceH, fluidSlopeUnused);
+		pbrHeightWave -= fluidSurfaceH * PBRWater::FluidShare(input.WaveParam.xyz);
+#								endif
 		float pbrUnreachable = max(saturate(pbrBehind / (0.25 * PBRWater::UnitsPerMetre)), saturate((pbrBeyond - 5.0 * PBRWater::UnitsPerMetre) / (5.0 * PBRWater::UnitsPerMetre))) *
-		                       saturate(pbrSurface.height / (0.05 * PBRWater::UnitsPerMetre));
+		                       saturate(pbrHeightWave / (0.05 * PBRWater::UnitsPerMetre));
 		// Blended as a share of the light, not of the path: lerp(path, 1e7, w) is ~1e5 units even for w = 0.01, which
 		// would turn everything just under a raised surface opaque.
 		pbrReachable = 1.0 - pbrUnreachable;

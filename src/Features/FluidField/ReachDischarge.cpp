@@ -19,7 +19,7 @@ namespace FluidFieldSim
 		constexpr float NO_WATER_HALF = -0.5e8f;  ///< Half ShallowWaterSolver::NO_WATER: surfaces below it are "no water"
 		constexpr float WET_THRESHOLD = 1.0f;     ///< Mirrors WaterParams::wetThreshold
 		constexpr uint32_t STILL_TEXELS = 10;     ///< Smaller networks are still water (H2: only 1-texel strays)
-		constexpr float LACEY = 4.75f;            ///< Lacey's regime perimeter P = 4.75 √Q (SI); P ≈ W for a wide channel
+		constexpr float LACEY = 3.1f;             ///< Lacey's regime perimeter P = 3.1 √Q (SI); P ≈ W for a wide channel
 		constexpr float SPLIT_GAP = 70.0f;        ///< World units of dry across a section that split it into two channels
 		/// shortcut: from literature/estimate, measured at B14 (part E rev2). Section scatter of ln Q_sec about its link's
 		/// median when the window holds fewer than MIN_POOLED sections, or they show none (pool/riffle width ±30 % gives ±0.5
@@ -40,7 +40,7 @@ namespace FluidFieldSim
 		/// A lone landing pours the smallest river-link estimate downstream on its chain, as an estimate (not held); false: the
 		/// width rule at its sheet's width, held
 		constexpr bool SPRING_FROM_LINKS = true;
-		constexpr float MANNING_N = 0.04f;         ///< Mirrors MANNING_N in WaterCommon.hlsli
+		constexpr float MANNING_N = 0.032f;        ///< Mirrors MANNING_N in WaterCommon.hlsli
 		constexpr float FALL_LEVEL_MATCH = 64.0f;  ///< Mirrors FALL_LEVEL_MATCH in WaterCommon.hlsli
 		constexpr int FALL_SNAP = 2;               ///< Texels a fall's end may sit beside its water (H2: landings on a dry texel)
 		/// Window texels the mask is extended by (replicating its edge) before thinning, so the skeleton's end forks fall
@@ -309,6 +309,7 @@ namespace FluidFieldSim
 		baseTargets.clear();
 		reachNetwork.clear();
 		supplyLandings.clear();
+		supplyByFalls.clear();
 		fallDischarge.clear();
 		links.clear();
 		stats = {};
@@ -360,7 +361,9 @@ namespace FluidFieldSim
 				estimate += f < fallDischarge.size() ? fallDischarge[f] : 0.0f;
 				measured += f < a_pour.size() ? std::max(a_pour[f], 0.0f) : 0.0f;
 			}
-			scale[n] = supplyLandings[n].empty() || !(estimate > 1e-9) ? 0.0f : static_cast<float>(measured / estimate);
+			const float raw = supplyLandings[n].empty() || !(estimate > 1e-9) ? 0.0f : static_cast<float>(measured / estimate);
+			const bool pureByFalls = n < supplyByFalls.size() && supplyByFalls[n] != 0;
+			scale[n] = pureByFalls ? raw : std::max(raw, 0.25f);
 		}
 		for (std::size_t r = 1; r < targets.size() && r < baseTargets.size() && r < reachNetwork.size(); r++) {
 			if (reachNetwork[r] < 0)
@@ -436,6 +439,7 @@ namespace FluidFieldSim
 			uint32_t size = 0;
 			bool river = false;
 			bool byFalls = false;            ///< River only because a falls end stands on it (SetSupply)
+			bool openUpstream = false;       ///< At least one source link enters from an open grid/data edge
 			std::vector<uint32_t> landings;  ///< Update falls landing in it
 			bool still = false;
 			bool merged = false;  ///< A sliver that joined the channel beside it
@@ -488,7 +492,7 @@ namespace FluidFieldSim
 								if (!network.river)
 									network.byFalls = true;
 								network.river = true;
-								if (landing && network.byFalls && std::find(network.landings.begin(), network.landings.end(), f) == network.landings.end())
+								if (landing && std::find(network.landings.begin(), network.landings.end(), f) == network.landings.end())
 									network.landings.push_back(static_cast<uint32_t>(f));
 							}
 						}
@@ -1481,7 +1485,7 @@ namespace FluidFieldSim
 					const double sheet = std::pow(2.0 * a_falls[f].halfWidth * METRES_PER_UNIT / LACEY, 2.0);
 					pick.sheet = sheet;
 					column.qHat = std::min(sheet, pick.flow);
-					column.sigma = pickSigma;
+					column.sigma = pick.flow > sheet ? INFLOW_SIGMA : pickSigma;
 					springPicks.push_back(std::move(pick));
 				} else {
 					column.entries.clear();
@@ -1566,6 +1570,20 @@ namespace FluidFieldSim
 				if (!done[l])
 					q[l] = linkList[l].qHat;  // inside a loop the propagation cannot order
 		}
+		{
+			std::vector<uint8_t> hasIncoming(nodeCount, 0);
+			for (const auto& link : linkList) {
+				if (!link.dead)
+					hasIncoming[link.node[link.forward ? 1 : 0]] = 1;
+			}
+			for (const auto& link : linkList) {
+				if (link.dead || link.network < 0)
+					continue;
+				const int from = link.node[link.forward ? 0 : 1];
+				if (from >= 0 && open[from] && !hasIncoming[from])
+					networks[link.network].openUpstream = true;
+			}
+		}
 
 		// Discharge of each fall, and the cache: a tile keeps the smallest-σ estimate seen. Links store their own sections'
 		// estimate, not the reconciled Q, so a cached value read back is not reconciled a second time
@@ -1575,6 +1593,10 @@ namespace FluidFieldSim
 			if (place.group < 0)
 				continue;
 			fallDischarge[f] = static_cast<float>(std::abs(q[place.group]) * place.share);
+			if (std::find(loneLandings.begin(), loneLandings.end(), f) != loneLandings.end()) {
+				const float sheetQ = static_cast<float>(std::pow(2.0 * a_falls[f].halfWidth * METRES_PER_UNIT / LACEY, 2.0));
+				fallDischarge[f] = std::min(fallDischarge[f], sheetQ);
+			}
 			if (place.brinkLink >= 0 && a_falls[f].hasLanding) {
 				auto& cached = cache[LANDING_TAG ^ TileKey(0, place.landing[0], place.landing[1])];
 				const float sigma = static_cast<float>(linkList[place.brinkLink].sigmaOwn);
@@ -1602,8 +1624,12 @@ namespace FluidFieldSim
 		easeTime.assign(1, 0.0f);
 		reachNetwork.assign(1, -1);
 		supplyLandings.clear();
-		for (const auto& network : networks)
-			supplyLandings.push_back(network.byFalls ? network.landings : std::vector<uint32_t>{});
+		supplyByFalls.clear();
+		for (const auto& network : networks) {
+			const bool fallsFed = network.byFalls || (!network.landings.empty() && !network.openUpstream);
+			supplyLandings.push_back(fallsFed ? network.landings : std::vector<uint32_t>{});
+			supplyByFalls.push_back(network.byFalls ? 1 : 0);
+		}
 		stations.assign(1, WaterStation{});
 		links.clear();
 
@@ -1703,7 +1729,9 @@ namespace FluidFieldSim
 			const double speed = width > 0.0 && depth > 0.0 ? discharge / (width * depth) : 0.0;
 			easeTime.push_back(speed > 0.0 ? static_cast<float>(6.0 * width / (5.0 / 3.0 * speed)) : 0.0f);
 			targets.push_back(static_cast<float>(discharge));
-			reachNetwork.push_back(networks[link.network].byFalls ? link.network : -1);
+			const auto& netInfo = networks[link.network];
+			const bool fallsFed = netInfo.byFalls || (!netInfo.landings.empty() && !netInfo.openUpstream);
+			reachNetwork.push_back(fallsFed ? link.network : -1);
 			reaches.push_back(reach);
 			reachOfLink[entry.link] = static_cast<int>(r);
 

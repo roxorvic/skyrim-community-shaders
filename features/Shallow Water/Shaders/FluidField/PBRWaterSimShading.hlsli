@@ -40,10 +40,10 @@ namespace PBRWater
 
 	/// Sim speeds (units/s) over which a river's own detail normals come back in the sim's area: none where its water
 	/// stands, all where it runs (s44606 wet cells: p5 20, p50 69, p75 109)
-	static const float2 SimDetailSpeed = float2(20.0, 110.0);
+	static const float2 SimDetailSpeed = float2(6.0, 75.0);
 	/// The sim's foam (FlowOut.z) at which it starts to show and at which it is his full coverage: the old lobe look's
 	/// measured mapping (FoamLook AERATION_PER_FOAM 1.2: lobes from ~0.17, full by ~0.67; a landing pool runs 0.1-0.65)
-	static const float2 SimFoamCover = float2(0.17, 0.67);
+	static const float2 SimFoamCover = float2(0.20, 0.85);
 #if SWE_CHURN
 	/// Slope variance added under full foam cover (about a fresh breeze's)
 	static const float SimChurnVariance = 0.03;
@@ -88,16 +88,18 @@ namespace PBRWater
 #if SWE_CHURN
 		// ...and where its foam covers (a landing's churn, rapids), which also roughens it
 		const float churnCover = saturate((simFlow.z - SimFoamCover.x) / (SimFoamCover.y - SimFoamCover.x)) * fluidShare;
-		o.detailScale *= 1.0 - handOver * (1.0 - max(smoothstep(SimDetailSpeed.x, SimDetailSpeed.y, length(simFlow.xy)), churnCover));
+		o.detailScale *= 1.0 - handOver * (1.0 - max(max(smoothstep(SimDetailSpeed.x, SimDetailSpeed.y, length(simFlow.xy)), 0.25), churnCover));
 		o.baseVariance += SimChurnVariance * churnCover;
 #else
-		o.detailScale *= 1.0 - handOver * (1.0 - smoothstep(SimDetailSpeed.x, SimDetailSpeed.y, length(simFlow.xy)));
+		o.detailScale *= 1.0 - handOver * (1.0 - max(smoothstep(SimDetailSpeed.x, SimDetailSpeed.y, length(simFlow.xy)), 0.25));
 #endif
 		// No wind wave stirs a river's bed in the sim's area: his resuspension and stirred sediment take both from here
 		o.fetchRatio *= 1.0 - fluidRiver;
 		o.breakStage *= 1.0 - fluidRiver;
 		// The sim's foam drawn as his: his lace, Enable Foam and the bubbles under it
 		o.breakerFoam = max(o.breakerFoam, saturate((simFlow.z - SimFoamCover.x) / (SimFoamCover.y - SimFoamCover.x)) * fluidShare);
+		if (fluidShare > 0.0)
+			o.foamFlow = simFlow.xy * fluidShare;
 		// His lace rides on the water at laceXY; with his waves off it is never set
 		if (!WavesActive())
 			o.laceXY = absXY;

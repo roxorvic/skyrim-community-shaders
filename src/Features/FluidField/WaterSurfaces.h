@@ -38,6 +38,39 @@ namespace FluidFieldSim
 			float HeightAt(float a_x, float a_y) const { return height + slopeX * (a_x - centreX) + slopeY * (a_y - centreY); }
 		};
 
+		/** @brief Sloped creek/rapids FX mesh (`modeledWater` / `FakeWater`) captured as a flowable water body. */
+		struct CreekSurface
+		{
+			float minX = 0.0f;
+			float minY = 0.0f;
+			float maxX = 0.0f;
+			float maxY = 0.0f;
+			float cellSize = 32.0f;
+			uint32_t width = 0;
+			uint32_t height = 0;
+			std::vector<float> heights;  ///< Top world Z per cellSize texel; NaN where outside mesh
+			uint64_t key = 0;
+			float medianHeight = 0.0f;
+			float headPos[3]{};
+			float headDir[2]{};
+			float halfWidth = 80.0f;
+			uint32_t refFormID = 0;
+			RE::NiPointer<RE::BSGeometry> geometry;
+
+			bool Sample(float a_x, float a_y, float& a_z) const
+			{
+				if (a_x < minX || a_x > maxX || a_y < minY || a_y > maxY || width == 0 || height == 0)
+					return false;
+				const int ix = std::clamp(static_cast<int>((a_x - minX) / cellSize), 0, static_cast<int>(width) - 1);
+				const int iy = std::clamp(static_cast<int>((a_y - minY) / cellSize), 0, static_cast<int>(height) - 1);
+				const float z = heights[static_cast<std::size_t>(iy) * width + ix];
+				if (!std::isfinite(z))
+					return false;
+				a_z = z;
+				return true;
+			}
+		};
+
 		/** @brief A body's water must reach within this of the ground to count as covering it (the sim's flowable depth). */
 		static constexpr float BODY_REACH = 64.0f;
 
@@ -114,6 +147,7 @@ namespace FluidFieldSim
 		void CollectPlanes(float a_minX, float a_minY, float a_maxX, float a_maxY, std::vector<Plane>& a_planes) const;
 
 		std::size_t GetSurfaceCount() const { return surfaces.size(); }
+		const std::vector<CreekSurface>& GetCreeks() const { return creeks; }
 		uint32_t GetSlopedCount() const { return slopedCount; }
 		uint32_t GetTiltedTaken() const { return tiltedTaken; }
 		std::size_t GetCellWaterCount() const { return cellWater.size(); }
@@ -126,6 +160,7 @@ namespace FluidFieldSim
 		void Rebuild();
 
 		std::vector<Surface> surfaces;
+		std::vector<CreekSurface> creeks;
 		uint32_t slopedCount = 0;
 		uint32_t lastTiltedLogged = 0;
 		uint32_t tiltedTaken = 0;   ///< Tilted planes in the list (rapids)

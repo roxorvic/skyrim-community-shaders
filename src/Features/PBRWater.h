@@ -449,6 +449,16 @@ private:
 	std::unique_ptr<ConstantBuffer> swallowDrawBuffer;                                      ///< for the engine's own draw of a mesh the grid draws instead (Tess0.x = 2: culled)
 	std::array<std::unique_ptr<ConstantBuffer>, ProjectedGrid::MaxLevels> gridDrawBuffers;  ///< per projected grid: its cells (Tess0.x = 6)
 	std::unique_ptr<ConstantBuffer> deferredDrawBuffer;                                     ///< for the deferred surface's tiles of a grid (Tess0.x = 3)
+	struct alignas(16) CreekPerGeometry
+	{
+		float world[4][4]{};
+		float prevWorld[4][4]{};
+		float worldViewProj[4][4]{};
+		float objectUV[4]{};
+		float cellTexCoordOffset[4]{};
+	};
+	static_assert(sizeof(CreekPerGeometry) == 224);
+	std::unique_ptr<ConstantBuffer> creekGeometryBuffer;  ///< VS b2 constants when drawing simulated creek meshes via RiverLattice
 
 	// The deferred surface (PBRWater/Deferred.hlsli): the stencil pass records each pixel of the grids' water, and the
 	// surface and point light passes shade those pixels once each instead of drawing the grids' small triangles again.
@@ -535,6 +545,7 @@ private:
 	// The projected grids (PBRWater/ProjectedGrid.h): drawn in place of every water mesh at the sea's level and the lakes'.
 	ProjectedGrid projectedGrid;
 	RiverLattice riverLattice;                              ///< the river meshes' vertices near the camera (b8 of the vertex stage, Water.hlsl PBRWRiver)
+	std::unordered_map<uint32_t, uint32_t> creekPassFrame;  ///< technique -> frame its pass last drew simulated creek meshes
 	std::shared_ptr<const CellLevels> gridCells;            ///< the worldspace cells the grids were given
 	std::unordered_map<uint32_t, uint32_t> gridPassFrame;   ///< technique * 8 + grid slot -> the frame its pass last drew the grid
 	static constexpr uint32_t GridMeshStart = 0xFFFFFFFFu;  ///< cachedDrawStart of grid slot 0 (minus the slot: the deferred surface's mesh key)

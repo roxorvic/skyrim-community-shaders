@@ -335,6 +335,20 @@ namespace FluidFieldSim
 				visitCell(worldspace->persistentCell, false);
 		}
 
+		// Add synthetic head springs for creek/rapids bodies without an upstream water source
+		for (const auto& creek : a_water.GetCreeks()) {
+			if (std::abs(creek.headPos[0] - a_centreX) > a_halfSize || std::abs(creek.headPos[1] - a_centreY) > a_halfSize)
+				continue;
+			const float probeX = creek.headPos[0] - creek.headDir[0] * 64.0f;
+			const float probeY = creek.headPos[1] - creek.headDir[1] * 64.0f;
+			float upSurface = 0.0f;
+			if (a_water.SampleHeight(probeX, probeY, upSurface) != WaterSurfaces::Source::None && upSurface >= creek.headPos[2] - 16.0f)
+				continue;
+			chain.push_back({ .foot = { creek.headPos[0], creek.headPos[1], creek.headPos[2] }, .footWidth = 2.0f * creek.halfWidth, .top = { creek.headPos[0], creek.headPos[1], creek.headPos[2] + 150.0f }, .topWidth = 2.0f * creek.halfWidth });
+			chainForms.push_back(creek.refFormID ^ 0x40000000u);
+			add(0, creek.headPos[0], creek.headPos[1], creek.headPos[2], 2.0f * creek.halfWidth, creek.headDir, 150.0f, creek.key);
+		}
+
 		// Bodies close together on the same water (a wide fall is several meshes) are one
 		const auto merge = [](std::vector<Found>& a_found, std::vector<Fall>& a_out, std::size_t a_most) {
 			std::sort(a_found.begin(), a_found.end(), [](const Found& a, const Found& b) { return a.distance < b.distance; });
@@ -477,12 +491,13 @@ namespace FluidFieldSim
 					a_currents.push_back({ .kind = -1.0f });
 					continue;
 				}
+				const float pushKind = std::clamp(1.6f + 0.0012f * std::clamp(f.height, 100.0f, 1200.0f), 1.6f, 2.8f) * std::clamp(a_strength, 0.5f, 2.5f);
 				a_currents.push_back({ .position = { f.plunge[0], f.plunge[1] },
 					.direction = { f.direction[0], f.direction[1] },
 					.halfWidth = 0.5f * f.width,
 					.strength = a_strength * (kind == 0 ? LandingSize(f.width, f.height) : 1.0f),
 					.level = f.plunge[2],
-					.kind = kind == 0 ? 1.0f : -1.0f });
+					.kind = kind == 0 ? pushKind : -1.0f });
 			}
 		}
 	}
@@ -535,7 +550,7 @@ namespace FluidFieldSim
 	{
 		// Lacey's width rule (ReachDischarge) for a fall the reconciliation never saw; one it saw and found dry pours 0
 		const auto widthRule = [](float a_width) {
-			const float w = a_width * 0.01428f / 4.75f;
+			const float w = a_width * 0.01428f / 3.1f;
 			return w * w;
 		};
 		// a_fallQ follows AppendFallEnds: the landings in use, then the lone brinks

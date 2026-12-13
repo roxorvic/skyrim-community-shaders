@@ -88,7 +88,7 @@ bool PastCrest(float2 a_worldPos, float a_level)
 }
 
 /** @brief Steepest surface slope passed to the water shader (rise over run): guards against spikes at jagged edges. */
-static const float MAX_SLOPE = 0.35;
+static const float MAX_SLOPE = 0.45;
 /** @brief Depth (units, ~6 cm) from which water on a rock or bank shows fully as a sheet; a film fades out below it. */
 static const float SHEET_DEPTH = 4.0;
 /** @brief Cells round a dry cell whose pool water sets the level it carries. */
@@ -247,8 +247,8 @@ static const float CHURN_RING_SPEED = 75.0;  // a 0.7 m gravity wave
 static const float CHURN_RING_HEIGHT = 1.5;
 static const float CHURN_RING_WARP = 40.0;
 static const float CHURN_WARP_TILE = 700.0;
-static const float CHURN_FOAM_CORE = 0.75;  // on the sim foam's scale (0.17 shows, 0.67 full)
-static const float CHURN_FOAM_RING = 0.45;
+static const float CHURN_FOAM_CORE = 0.52;  // on the sim foam's scale
+static const float CHURN_FOAM_RING = 0.34;
 static const float2 CHURN_FOAM_LUMP = float2(0.55, 1.45);  // the sim's own foam, trough to lump
 
 /** @brief Two reads of a tile sliding apart, averaged: value and gradient in world axes. */
@@ -328,19 +328,20 @@ void Churn(float2 p, float eta, float depth, float2 flow, float a_cover, inout f
 
 	float eta = cellMap.x + depth;
 
-	// Tent-smoothed over wet 3 x 3 cells, so water piled against a bank is not a one-cell spike
+	// 5-tap cross-filtered slope over wet neighbours for crisp wake crests without one-cell spikes
 	float2 slope = 0.0;
 	float slopeWeight = 0.0;
-	[unroll] for (int dy = -1; dy <= 1; dy++)
+	if (wet) {
+		slope = SlopeAt(logical) * 4.0;
+		slopeWeight = 4.0;
+	}
+	const int2 slopeOffsets[4] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1) };
+	[unroll] for (int si = 0; si < 4; si++)
 	{
-		[unroll] for (int dx = -1; dx <= 1; dx++)
-		{
-			int2 n = logical + int2(dx, dy);
-			float w = (2.0 - abs(dx)) * (2.0 - abs(dy));
-			if (IsWet(n)) {
-				slope += SlopeAt(n) * w;
-				slopeWeight += w;
-			}
+		int2 n = logical + slopeOffsets[si];
+		if (IsWet(n)) {
+			slope += SlopeAt(n);
+			slopeWeight += 1.0;
 		}
 	}
 	slope = slopeWeight > 0.0 ? slope / slopeWeight : 0.0;

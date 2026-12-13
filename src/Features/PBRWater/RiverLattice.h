@@ -35,7 +35,7 @@ public:
 	 * @param targetPixels the longest a lattice edge may stand on screen (Water.hlsl RiverLatticePixels)
 	 * @param estimate the mesh's vertex spacing from its bound (units): no read-back where even that is fine enough
 	 */
-	bool Choose(RE::BSGeometry& geometry, float pixelsPerUnit, float targetPixels, float estimate, uint32_t frame);
+	bool Choose(RE::BSGeometry& geometry, float pixelsPerUnit, float targetPixels, float estimate, uint32_t frame, bool force = false);
 
 	/** @brief b8 for the engine's draw of a mesh: its own vertices, or culled when Choose took its lattice. */
 	ID3D11Buffer* EngineCB(bool river, bool lattice) const;
@@ -75,7 +75,7 @@ private:
 
 	Mesh* Find(RE::BSGeometry& geometry, uint32_t frame);
 	/// `geometry`'s triangle levels for this frame's camera into `placement`; false when every one is level 1.
-	bool Sort(const Mesh& mesh, Mesh::Placement& placement, RE::BSGeometry& geometry, float pixelsPerUnit, float targetPixels);
+	bool Sort(const Mesh& mesh, Mesh::Placement& placement, RE::BSGeometry& geometry, float pixelsPerUnit, float targetPixels, bool force = false);
 	void Evict(uint32_t frame);
 
 	winrt::com_ptr<ID3D11Buffer> indices[Levels];

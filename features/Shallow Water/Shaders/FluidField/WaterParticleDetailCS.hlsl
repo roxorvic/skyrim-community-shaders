@@ -21,9 +21,9 @@ static const float COVER_FULL = 0.6;
  * (FINE_SCALE world units a cell, changing FINE_RATE times a second), up to FINE_SHARE of a ripple's height, riding the
  * flow as two copies half a FINE_PERIOD apart. It stands for the ripples a few times as many particles would draw.
  */
-static const float FINE_SCALE = 9.0;
+static const float FINE_SCALE = 5.5;
 static const float FINE_RATE = 3.0;
-static const float FINE_SHARE = 0.6;
+static const float FINE_SHARE = 0.75;
 static const float FINE_PERIOD = 1.0;
 
 float FineGrain(float2 a_world, float2 a_flow)

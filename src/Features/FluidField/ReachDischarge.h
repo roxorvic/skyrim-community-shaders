@@ -187,8 +187,9 @@ namespace FluidFieldSim
 		std::vector<LinkInfo> links;
 		std::vector<SpringPick> springPicks;
 		std::vector<float> baseTargets;                     ///< `targets` as reconciled, before SetSupply scaled the falls-fed ones
-		std::vector<int> reachNetwork;                      ///< Per reach, its falls-made river's index in supplyLandings, or -1
-		std::vector<std::vector<uint32_t>> supplyLandings;  ///< Per falls-made river, the Update falls landing in it
+		std::vector<int> reachNetwork;                      ///< Per reach, its falls-fed river's index in supplyLandings, or -1
+		std::vector<std::vector<uint32_t>> supplyLandings;  ///< Per falls-fed river, the Update falls landing in it
+		std::vector<uint8_t> supplyByFalls;                 ///< 1 when the network became a river solely due to falls (0 floor allowed)
 		Stats stats;
 
 		std::vector<uint16_t> stationMap;  ///< Window texels (row-major from the origin), station per texel

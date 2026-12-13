@@ -88,7 +88,7 @@ static const float FALL_LEVEL_MATCH = 64.0;
 
 // Bed friction (Manning, Chow 1959 §5): a rate g n² |u| / h^(4/3) in 1/s. g n² / h_m^(1/3) is dimensionless and |u| / h
 // unit-free, so only the depth's cube root needs metres. n: a rocky mountain stream (s/m^1/3)
-static const float MANNING_N = 0.04;
+static const float MANNING_N = 0.032;
 static const float GRAVITY_SI = 9.81;
 static const float METRES_PER_UNIT = 0.01428;
 float ManningRate(float a_speed, float a_depth)

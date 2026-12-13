@@ -163,6 +163,20 @@ namespace PBRWater
 		return drawn;
 	}
 
+	/// Dual-phase flow-advected ShoreFoamLace so river and rapids foam rides with the simulated current.
+	float ShoreFoamLaceFlow(float coverage, float2 laceXY, float footprint, float2 flow)
+	{
+		static const float Period = 2.5;
+		const float speed = length(flow);
+		const float2 clampedFlow = speed > 300.0 ? flow * (300.0 / speed) : flow;
+		const float phase0 = frac(Optics0.z / Period);
+		const float phase1 = frac(phase0 + 0.5);
+		const float blend = abs(2.0 * phase0 - 1.0);
+		const float a = ShoreFoamLace(coverage, laceXY - clampedFlow * (phase0 * Period), footprint);
+		const float b = ShoreFoamLace(coverage, laceXY - clampedFlow * (phase1 * Period) + float2(137.0, 73.0), footprint);
+		return lerp(a, b, blend);
+	}
+
 	/// The surf simulation at a point (SampleSurf).
 	struct SurfSheet
 	{

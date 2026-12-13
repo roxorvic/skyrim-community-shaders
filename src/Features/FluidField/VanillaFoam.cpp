@@ -80,7 +80,7 @@ namespace FluidFieldSim
 		updatesUntilScan = 0;
 	}
 
-	void VanillaFoam::Update(const WaterSurfaces& a_water, float a_centreX, float a_centreY, float a_halfSize)
+	void VanillaFoam::Update(const WaterSurfaces& a_water, float a_centreX, float a_centreY, float a_halfSize, bool a_hideCreeks)
 	{
 		if (updatesUntilScan > 0) {
 			updatesUntilScan--;
@@ -92,7 +92,7 @@ namespace FluidFieldSim
 		if (!tes)
 			return;
 
-		std::unordered_set<uint32_t> inArea;
+		std::unordered_set<uint64_t> inArea;
 		const auto visitCell = [&](RE::TESObjectCELL* a_cell, bool a_requireAttached) {
 			if (!a_cell || (a_requireAttached && !a_cell->IsAttached()))
 				return;
@@ -139,6 +139,30 @@ namespace FluidFieldSim
 			auto* player = RE::PlayerCharacter::GetSingleton();
 			if (auto* worldspace = player ? player->GetWorldspace() : nullptr)
 				visitCell(worldspace->persistentCell, false);
+		}
+
+		if (a_hideCreeks) {
+			constexpr uint64_t CREEK_TAG = 1ull << 62;
+			for (const auto& creek : a_water.GetCreeks()) {
+				if (!creek.geometry)
+					continue;
+				const float cx = 0.5f * (creek.minX + creek.maxX);
+				const float cy = 0.5f * (creek.minY + creek.maxY);
+				if (std::abs(cx - a_centreX) > a_halfSize || std::abs(cy - a_centreY) > a_halfSize)
+					continue;
+				const uint64_t key = CREEK_TAG | reinterpret_cast<uintptr_t>(creek.geometry.get());
+				inArea.insert(key);
+				auto& entry = hidden[key];
+				auto* geom = creek.geometry.get();
+				if (entry.root.get() != geom || entry.parts.empty()) {
+					Show(entry);
+					entry.root.reset(geom);
+					entry.parts.emplace_back(geom);
+					HiddenObjects::Hide(geom);
+				} else {
+					HiddenObjects::Reassert(geom);
+				}
+			}
 		}
 
 		// Show again whatever left the area (or unloaded)

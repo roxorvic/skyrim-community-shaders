@@ -5,8 +5,162 @@
 #include "SeaWater.h"
 #include "State.h"
 
+#include <algorithm>
+#include <cctype>
+#include <cstring>
+#include <limits>
+#include <string>
+
 namespace FluidFieldSim
 {
+	namespace
+	{
+		std::string LowercaseStr(const char* a_text)
+		{
+			std::string result(a_text ? a_text : "");
+			std::transform(result.begin(), result.end(), result.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			return result;
+		}
+
+		bool IsCreekModel(const char* a_model)
+		{
+			const std::string model = LowercaseStr(a_model);
+			return model.find("fxcreekflatlong") != std::string::npos || model.find("tundrastreamtransition") != std::string::npos ||
+			       model.find("fxcreekflatlarge") != std::string::npos;
+		}
+
+		bool IsCreekWaterShapeName(const char* a_name)
+		{
+			const std::string name = LowercaseStr(a_name);
+			return name.find("modeledwater") != std::string::npos || name.find("fakewater") != std::string::npos;
+		}
+
+		bool BuildCreekSurface(RE::TESObjectREFR& a_ref, RE::BSGeometry& a_geometry, WaterSurfaces::CreekSurface& a_out)
+		{
+			auto* triShape = a_geometry.AsTriShape();
+			auto* renderer = a_geometry.GetGeometryRuntimeData().rendererData;
+			if (!triShape || a_geometry.GetType().get() != RE::BSGeometry::Type::kTriShape || !renderer || !renderer->rawVertexData || !renderer->rawIndexData ||
+				renderer->vertexDesc.HasFlag(RE::BSGraphics::Vertex::Flags::VF_SKINNED))
+				return false;
+			const auto& counts = triShape->GetTrishapeRuntimeData();
+			const uint32_t stride = renderer->vertexDesc.GetSize();
+			const uint32_t posOffset = renderer->vertexDesc.GetAttributeOffset(RE::BSGraphics::Vertex::Attribute::VA_POSITION);
+			if (stride < posOffset + 12 || counts.vertexCount == 0 || counts.triangleCount == 0)
+				return false;
+
+			const auto& transform = a_geometry.world;
+			std::vector<RE::NiPoint3> world(counts.vertexCount);
+			float minX = FLT_MAX, minY = FLT_MAX, maxX = -FLT_MAX, maxY = -FLT_MAX;
+			for (uint32_t i = 0; i < counts.vertexCount; i++) {
+				float local[3];
+				std::memcpy(local, renderer->rawVertexData + static_cast<std::size_t>(i) * stride + posOffset, sizeof(local));
+				const RE::NiPoint3 p = transform * RE::NiPoint3(local[0], local[1], local[2]);
+				world[i] = p;
+				minX = std::min(minX, p.x);
+				minY = std::min(minY, p.y);
+				maxX = std::max(maxX, p.x);
+				maxY = std::max(maxY, p.y);
+			}
+			if (!(maxX > minX) || !(maxY > minY))
+				return false;
+
+			constexpr float CELL = 32.0f;
+			const uint32_t w = std::clamp(static_cast<uint32_t>(std::ceil((maxX - minX) / CELL)) + 1u, 1u, 256u);
+			const uint32_t h = std::clamp(static_cast<uint32_t>(std::ceil((maxY - minY) / CELL)) + 1u, 1u, 256u);
+			a_out.minX = minX;
+			a_out.minY = minY;
+			a_out.maxX = maxX;
+			a_out.maxY = maxY;
+			a_out.cellSize = CELL;
+			a_out.width = w;
+			a_out.height = h;
+			a_out.heights.assign(static_cast<std::size_t>(w) * h, std::numeric_limits<float>::quiet_NaN());
+
+			const uint16_t* indices = renderer->rawIndexData;
+			for (uint32_t t = 0; t < counts.triangleCount; t++) {
+				const uint16_t i0 = indices[t * 3], i1 = indices[t * 3 + 1], i2 = indices[t * 3 + 2];
+				if (i0 >= counts.vertexCount || i1 >= counts.vertexCount || i2 >= counts.vertexCount)
+					continue;
+				const auto &p0 = world[i0], &p1 = world[i1], &p2 = world[i2];
+				const float denom = (p1.y - p2.y) * (p0.x - p2.x) + (p2.x - p1.x) * (p0.y - p2.y);
+				if (std::abs(denom) < 1e-3f)
+					continue;
+				const float triMinX = std::min({ p0.x, p1.x, p2.x }), triMaxX = std::max({ p0.x, p1.x, p2.x });
+				const float triMinY = std::min({ p0.y, p1.y, p2.y }), triMaxY = std::max({ p0.y, p1.y, p2.y });
+				const int x0 = std::max(0, static_cast<int>(std::floor((triMinX - minX) / CELL)));
+				const int x1 = std::min(static_cast<int>(w) - 1, static_cast<int>(std::ceil((triMaxX - minX) / CELL)));
+				const int y0 = std::max(0, static_cast<int>(std::floor((triMinY - minY) / CELL)));
+				const int y1 = std::min(static_cast<int>(h) - 1, static_cast<int>(std::ceil((triMaxY - minY) / CELL)));
+				for (int iy = y0; iy <= y1; iy++) {
+					const float py = minY + (static_cast<float>(iy) + 0.5f) * CELL;
+					for (int ix = x0; ix <= x1; ix++) {
+						const float px = minX + (static_cast<float>(ix) + 0.5f) * CELL;
+						const float b0 = ((p1.y - p2.y) * (px - p2.x) + (p2.x - p1.x) * (py - p2.y)) / denom;
+						const float b1 = ((p2.y - p0.y) * (px - p2.x) + (p0.x - p2.x) * (py - p2.y)) / denom;
+						const float b2 = 1.0f - b0 - b1;
+						if (b0 >= -0.05f && b1 >= -0.05f && b2 >= -0.05f) {
+							const float z = b0 * p0.z + b1 * p1.z + b2 * p2.z;
+							float& dst = a_out.heights[static_cast<std::size_t>(iy) * w + ix];
+							if (!std::isfinite(dst) || z > dst)
+								dst = z;
+						}
+					}
+				}
+			}
+
+			std::vector<float> validZ;
+			float bestHighZ = -FLT_MAX, bestLowZ = FLT_MAX;
+			float tailPos[2]{};
+			for (uint32_t iy = 0; iy < h; iy++) {
+				for (uint32_t ix = 0; ix < w; ix++) {
+					const float z = a_out.heights[static_cast<std::size_t>(iy) * w + ix];
+					if (!std::isfinite(z))
+						continue;
+					validZ.push_back(z);
+					const float wx = minX + (static_cast<float>(ix) + 0.5f) * CELL;
+					const float wy = minY + (static_cast<float>(iy) + 0.5f) * CELL;
+					if (z > bestHighZ) {
+						bestHighZ = z;
+						a_out.headPos[0] = wx;
+						a_out.headPos[1] = wy;
+						a_out.headPos[2] = z;
+					}
+					if (z < bestLowZ) {
+						bestLowZ = z;
+						tailPos[0] = wx;
+						tailPos[1] = wy;
+					}
+				}
+			}
+			if (validZ.empty())
+				return false;
+			std::nth_element(validZ.begin(), validZ.begin() + validZ.size() / 2, validZ.end());
+			a_out.medianHeight = validZ[validZ.size() / 2];
+
+			const float dx = tailPos[0] - a_out.headPos[0], dy = tailPos[1] - a_out.headPos[1];
+			const float len = std::hypot(dx, dy);
+			a_out.headDir[0] = len > 1.0f ? dx / len : 1.0f;
+			a_out.headDir[1] = len > 1.0f ? dy / len : 0.0f;
+			const float pxAxis = -a_out.headDir[1], pyAxis = a_out.headDir[0];
+			float minP = FLT_MAX, maxP = -FLT_MAX;
+			for (uint32_t iy = 0; iy < h; iy++) {
+				for (uint32_t ix = 0; ix < w; ix++) {
+					if (!std::isfinite(a_out.heights[static_cast<std::size_t>(iy) * w + ix]))
+						continue;
+					const float wx = minX + (static_cast<float>(ix) + 0.5f) * CELL;
+					const float wy = minY + (static_cast<float>(iy) + 0.5f) * CELL;
+					const float proj = wx * pxAxis + wy * pyAxis;
+					minP = std::min(minP, proj);
+					maxP = std::max(maxP, proj);
+				}
+			}
+			a_out.halfWidth = std::clamp(0.5f * (maxP - minP), 40.0f, 250.0f);
+			a_out.refFormID = a_ref.GetFormID();
+			a_out.geometry.reset(&a_geometry);
+			return true;
+		}
+	}  // namespace
+
 	namespace
 	{
 		/** @brief Water objects whose bound is taller than this are tilted (rapids, waterfalls); Skin uses the same cut-off. */
@@ -31,6 +185,7 @@ namespace FluidFieldSim
 	void WaterSurfaces::Clear()
 	{
 		surfaces.clear();
+		creeks.clear();
 		cellWater.clear();
 		slopedCount = 0;
 		tiltedTaken = 0;
@@ -54,6 +209,7 @@ namespace FluidFieldSim
 	void WaterSurfaces::Rebuild()
 	{
 		surfaces.clear();
+		creeks.clear();
 		cellWater.clear();
 		slopedCount = 0;
 		tiltedTaken = 0;
@@ -164,12 +320,88 @@ namespace FluidFieldSim
 			}
 		}
 
+		// Capture creek/rapids FX meshes (modeledWater / FakeWater) as flowable bodies
+		const auto scanCreeks = [&](RE::TESObjectCELL* a_cell, bool a_requireAttached) {
+			if (!a_cell || (a_requireAttached && !a_cell->IsAttached()))
+				return;
+			a_cell->ForEachReference([&](RE::TESObjectREFR* a_ref) {
+				if (!a_ref || a_ref->IsDisabled() || a_ref->IsDeleted())
+					return RE::BSContainer::ForEachResult::kContinue;
+				const auto* base = a_ref->GetBaseObject();
+				const auto* model = base ? base->As<RE::TESModel>() : nullptr;
+				if (!model || !IsCreekModel(model->GetModel()))
+					return RE::BSContainer::ForEachResult::kContinue;
+				auto* root = a_ref->Get3D();
+				if (!root)
+					return RE::BSContainer::ForEachResult::kContinue;
+				RE::BSVisit::TraverseScenegraphGeometries(root, [&](RE::BSGeometry* a_geometry) {
+					if (!a_geometry || !IsCreekWaterShapeName(a_geometry->name.c_str()))
+						return RE::BSVisit::BSVisitControl::kContinue;
+					CreekSurface creek;
+					if (BuildCreekSurface(*a_ref, *a_geometry, creek)) {
+						uint64_t key = 14695981039346656037ull;
+						for (const float edge : { creek.minX, creek.minY, creek.maxX, creek.maxY })
+							key = HashFloat(key, edge / 8.0f);
+						key = HashFloat(key, creek.medianHeight) & ~CELL_WATER_KEY;
+						creek.key = key ? key : 1ull;
+						creeks.push_back(std::move(creek));
+					}
+					return RE::BSVisit::BSVisitControl::kContinue;
+				});
+				return RE::BSContainer::ForEachResult::kContinue;
+			});
+		};
+		if (tes->interiorCell) {
+			scanCreeks(tes->interiorCell, true);
+		} else if (auto* grid = tes->gridCells) {
+			for (uint32_t gx = 0; gx < grid->length; gx++)
+				for (uint32_t gy = 0; gy < grid->length; gy++)
+					scanCreeks(GetGridCell(grid, gx, gy), true);
+			auto* player = RE::PlayerCharacter::GetSingleton();
+			if (auto* ws = player ? player->GetWorldspace() : nullptr)
+				scanCreeks(ws->persistentCell, false);
+		}
+		// Connected components of overlapping/adjacent creeks (within 64 u) share one plane key
+		if (creeks.size() > 1) {
+			std::vector<uint8_t> visited(creeks.size(), 0);
+			std::vector<std::size_t> comp;
+			for (std::size_t s = 0; s < creeks.size(); s++) {
+				if (visited[s])
+					continue;
+				comp.clear();
+				comp.push_back(s);
+				visited[s] = 1;
+				uint64_t minKey = creeks[s].key;
+				for (std::size_t h = 0; h < comp.size(); h++) {
+					const auto& a = creeks[comp[h]];
+					for (std::size_t bIdx = 0; bIdx < creeks.size(); bIdx++) {
+						if (visited[bIdx])
+							continue;
+						const auto& b = creeks[bIdx];
+						if (a.minX <= b.maxX + 64.0f && b.minX <= a.maxX + 64.0f && a.minY <= b.maxY + 64.0f && b.minY <= a.maxY + 64.0f) {
+							visited[bIdx] = 1;
+							minKey = std::min(minKey, b.key);
+							comp.push_back(bIdx);
+						}
+					}
+				}
+				for (const auto idx : comp)
+					creeks[idx].key = minKey;
+			}
+		}
+
 		uint64_t signature = 14695981039346656037ull;
 		for (const auto& surface : surfaces) {
 			signature = HashFloat(signature, surface.minX);
 			signature = HashFloat(signature, surface.minY);
 			signature = HashFloat(signature, surface.height);
 		}
+		for (const auto& creek : creeks) {
+			signature = HashFloat(signature, creek.minX);
+			signature = HashFloat(signature, creek.minY);
+			signature = HashFloat(signature, creek.medianHeight);
+		}
+		signature = HashFloat(signature, static_cast<float>(creeks.size()));
 		signature = HashFloat(signature, static_cast<float>(cellWater.size()));
 		lastSignature = signature;
 
@@ -209,14 +441,44 @@ namespace FluidFieldSim
 		a_flowScale = 0.0f;
 		a_planeKey = 0;
 		const Surface* body = SelectBody(surfaces.begin(), surfaces.end(), a_worldX, a_worldY, a_bed);
-		const bool found = body != nullptr;
-		if (found) {
-			a_height = body->HeightAt(a_worldX, a_worldY);
-			a_flowScale = body->flowScale;
-			a_planeKey = body->key;
+		bool hasCandidate = false;
+		float bestLevel = 0.0f, bestFlow = 0.0f;
+		uint64_t bestKey = 0;
+		bool bestReaches = false;
+		const auto consider = [&](float a_level, float a_flow, uint64_t a_key) {
+			const bool reaches = std::isfinite(a_bed) && a_level + BODY_REACH > a_bed;
+			if (!hasCandidate) {
+				hasCandidate = true;
+				bestLevel = a_level;
+				bestFlow = a_flow;
+				bestKey = a_key;
+				bestReaches = reaches;
+				return;
+			}
+			if (reaches && (!bestReaches || a_level < bestLevel)) {
+				bestLevel = a_level;
+				bestFlow = a_flow;
+				bestKey = a_key;
+				bestReaches = true;
+			} else if (!bestReaches && !reaches && a_level > bestLevel) {
+				bestLevel = a_level;
+				bestFlow = a_flow;
+				bestKey = a_key;
+			}
+		};
+		if (body)
+			consider(body->HeightAt(a_worldX, a_worldY), body->flowScale, body->key);
+		for (const auto& creek : creeks) {
+			float creekZ = 0.0f;
+			if (creek.Sample(a_worldX, a_worldY, creekZ))
+				consider(creekZ, 1.0f, creek.key);
 		}
-		if (found)
+		if (hasCandidate) {
+			a_height = bestLevel;
+			a_flowScale = bestFlow;
+			a_planeKey = bestKey;
 			return Source::WaterObject;
+		}
 
 		if (hasInteriorWater) {
 			a_height = interiorWater;
@@ -240,6 +502,11 @@ namespace FluidFieldSim
 			if (surface.maxX < a_minX || surface.minX > a_maxX || surface.maxY < a_minY || surface.minY > a_maxY)
 				continue;
 			a_planes.push_back({ surface.minX, surface.minY, surface.maxX, surface.maxY, surface.height, Source::WaterObject });
+		}
+		for (const auto& creek : creeks) {
+			if (creek.maxX < a_minX || creek.minX > a_maxX || creek.maxY < a_minY || creek.minY > a_maxY)
+				continue;
+			a_planes.push_back({ creek.minX, creek.minY, creek.maxX, creek.maxY, creek.medianHeight, Source::WaterObject });
 		}
 		if (hasInteriorWater) {
 			a_planes.push_back({ a_minX, a_minY, a_maxX, a_maxY, interiorWater, Source::CellWater });

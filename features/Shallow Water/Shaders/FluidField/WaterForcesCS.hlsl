@@ -114,17 +114,17 @@ static const float FOOT_KEPT = 0.76025;
 // B6: nothing holds the level; the water keeps what the falls, the brinks and the sponge give and take, and the sim's
 // level over vanilla's (the probe's per-link mean) shows where Q or K disagree with the bed (0: no caps; 1: the earlier caps)
 #ifndef SWE_LEVEL_EASE
-#	define SWE_LEVEL_EASE 0
+#	define SWE_LEVEL_EASE 1
 #endif
 #if SWE_LEVEL_EASE
 // What stands more than LEVEL_CAP (world units) over vanilla's level, or LEVEL_FLOOR under it, is eased back, LEVEL_EASE of
 // it a second (LEVEL_CAP_EASE over the cap). Water on a bank or rock (vanilla dry) is held to DRY_LEVEL_CAP over the vanilla
 // level beside it
-static const float LEVEL_CAP = 14.0;
-static const float LEVEL_FLOOR = 3.0;
-static const float LEVEL_EASE = 2.0;
-static const float LEVEL_CAP_EASE = 8.0;
-static const float DRY_LEVEL_CAP = 24.0;
+static const float LEVEL_CAP = 10.0;
+static const float LEVEL_FLOOR = 5.0;
+static const float LEVEL_EASE = 3.0;
+static const float LEVEL_CAP_EASE = 6.0;
+static const float DRY_LEVEL_CAP = 14.0;
 #endif
 // Per second the water inside an actor's body takes its velocity: solid, so the flow parts around it
 static const float BODY_PULL = 30.0;
@@ -327,7 +327,7 @@ void FallExact(float2 a_worldPos, float a_level, float a_bed, bool a_sinkCell, b
 			sink += volume / (float(wet) * area);
 	}
 	if (added > 0.0) {
-		a_velocity += (momentum - added * a_velocity) / max(a_depth + added, 1e-6);
+		a_velocity += (momentum - added * a_velocity) / max(min(a_depth, 40.0) + added, 1e-6);
 		a_depth += added;
 	}
 	a_depth = max(a_depth - sink, 0.0);
@@ -558,15 +558,39 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 #if SWE_RUNTIME_Q
 	if (depth > WetThreshold && vanillaWet)
 		velocity += Gravity * slope * down * DeltaTime;  // On the cell's west and south faces; the 64-unit flowmap makes the half-cell offset moot
-	// A lake loses what its outlets beyond the window carry, uniformly: mass-exact against the estimate
-	if (reach.Kind == 1)
-		depth = max(depth + reachState.w * DeltaTime, 0.0);
+	// A lake loses what its outlets beyond the window carry, uniformly: mass-exact against the estimate, guarded against draining below -3 u
+	if (reach.Kind == 1) {
+		float delta = reachState.w * DeltaTime;
+		if (delta < 0.0)
+			delta = max(delta, min(0.0, (map.y - 3.0) - (bed + depth)));
+		depth = max(depth + delta, 0.0);
+	}
 #endif
 
 	// The falls pour water onto their landings and take it at their brinks
 #if SWE_FALL_EXACT
 #	if SWE_BRINK_RIM
 	FallExact(worldPos, baked.w, bed, SinkCell(logical, DepthIn[id]), VanillaWet(baked), BrinkRim[id], depth, velocity);
+#		if SWE_BRINK_RIM == 2
+	const uint rimVal = BrinkRim[id];
+	if (rimVal != 0 && depth > WetThreshold) {
+		const bool isBand = (rimVal & RIM_BAND) != 0;
+		const uint idx = (rimVal & ~RIM_BAND) - 1;
+		if (idx < FallCurrentCount) {
+			const FallCurrent c = FallCurrents[idx];
+			if (c.Kind <= 0.0 && c.Strength > 0.5 && dot(c.Direction, c.Direction) > 0.5) {
+				const float vCrit = sqrt(Gravity * max(c.Strength, 1.0)) * (isBand ? 0.75 : 1.0);
+				const float along = dot(velocity, c.Direction);
+				if (along < vCrit) {
+					velocity += c.Direction * ((vCrit - along) * saturate(DeltaTime * (isBand ? 3.0 : 6.0)));
+					const float spd = length(velocity);
+					if (spd > MaxSpeed)
+						velocity *= MaxSpeed / spd;
+				}
+			}
+		}
+	}
+#		endif
 #	else
 	FallExact(worldPos, baked.w, bed, SinkCell(logical, DepthIn[id]), VanillaWet(baked), depth, velocity);
 #	endif
@@ -606,10 +630,15 @@ float FallPour(float2 a_worldPos, float a_level, float a_eta, float a_depth, out
 #endif
 #if SWE_LEVEL_EASE
 	// Water the flow carried onto a bed above vanilla's water (a rock, a bank) leaves by flowing off, or eases off where it
-	// stands over DRY_LEVEL_CAP above the vanilla level beside it
+	// stands over DRY_LEVEL_CAP above the vanilla level beside it; brink rim cells still draw down naturally over the lip
 	if (vanillaWet) {
 		const float over = depth - vanillaDepth;
-		const float excess = over - clamp(over, -LEVEL_FLOOR, LEVEL_CAP);
+		float excess = over - clamp(over, -LEVEL_FLOOR, LEVEL_CAP);
+#	if SWE_BRINK_RIM
+		const uint rimMask = BrinkRim[id];
+		if (excess < 0.0 && (rimMask & ~RIM_BAND) != 0 && (rimMask & RIM_BAND) == 0)
+			excess = 0.0;
+#	endif
 		depth -= excess * saturate((excess > 0.0 ? LEVEL_CAP_EASE : LEVEL_EASE) * DeltaTime);
 	} else if (HasWater(map.y)) {
 		depth -= min(max(bed + depth - map.y - DRY_LEVEL_CAP, 0.0), depth) * saturate(LEVEL_CAP_EASE * DeltaTime);

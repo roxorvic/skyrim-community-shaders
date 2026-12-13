@@ -192,6 +192,7 @@ namespace PBRWater
 		float fetchRatio;    // FetchHeightRatio of the fetch here
 		float breakerFoam;   // 0..1 the breaking wave's white water (BreakerFoam): EvaluateSurface leaves its coverage, ApplyFoamLace draws the lace
 		float2 laceXY;       // where the lace is read (WaveResult::laceXY)
+		float2 foamFlow;     // simulated flow velocity for advecting foam lace (world units/s)
 		float curl;          // 0..1 a breaker's curl shown here (WaveResult::curl): a thin sheet of water over the air in its tube
 		float crest;         // units above the still water the shore wave's crest stands here (ShoreTrain::crest)
 		float beach;         // 0..1 waves break on this shore (no surf or swash on rock faces and cliffs)
@@ -308,7 +309,10 @@ namespace PBRWater
 	 */
 	void ApplyFoamLace(inout SurfaceShading o, float laceFootprint)
 	{
-		o.breakerFoam = ShoreFoamLace(o.breakerFoam, o.laceXY, laceFootprint);
+		if (dot(o.foamFlow, o.foamFlow) > 1.0)
+			o.breakerFoam = ShoreFoamLaceFlow(o.breakerFoam, o.laceXY, laceFootprint, o.foamFlow);
+		else
+			o.breakerFoam = ShoreFoamLace(o.breakerFoam, o.laceXY, laceFootprint);
 	}
 
 	/**

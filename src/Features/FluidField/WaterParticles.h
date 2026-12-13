@@ -19,10 +19,10 @@ namespace FluidFieldSim
 		using NameFn = ShallowWaterSolver::NameFn;
 		using CompileFn = ShallowWaterSolver::CompileFn;
 
-		static constexpr std::uint32_t COUNT = 45000;
-		/** @brief Detail texels per side, and world units per texel (4.3 cm): 88 m round the camera. */
+		static constexpr std::uint32_t COUNT = 90000;
+		/** @brief Detail texels per side, and world units per texel: ~73 m round the camera. */
 		static constexpr std::uint32_t DETAIL_RES = 2048;
-		static constexpr float DETAIL_TEXEL = 3.0f;
+		static constexpr float DETAIL_TEXEL = 2.5f;
 
 		/** @brief The near level's outputs and placement this frame, and what the particles draw. */
 		struct FrameParams

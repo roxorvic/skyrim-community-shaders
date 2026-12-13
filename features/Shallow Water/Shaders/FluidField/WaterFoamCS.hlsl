@@ -141,14 +141,14 @@ float SampleFoam(float2 position)
 		}
 	}
 	// Rushing along a rock or bank, only well past a calm river's speed
-	float wallRush = saturate(walls) * saturate((speed - 320.0) / 200.0);
+	float wallRush = saturate(walls) * saturate((speed - 140.0) / 140.0);
 
 	// Breaking: Froude number = speed / sqrt(g * depth)
 	float froude = speed / sqrt(Gravity * max(depth, 1.0));
 
 	// D71: thresholds sit above an ordinary river (150 units/s over 20 deep is already Froude 1.3; eddies shear 1-2/s)
 	float made = SHEAR_RATE * saturate((shear - 4.0) / 4.0) + IMPACT_RATE * saturate((impact - 90.0) / 120.0) +
-	             WALL_RATE * wallRush + BREAKING_RATE * saturate((froude - 2.5) / 1.5);
+	             WALL_RATE * wallRush + BREAKING_RATE * saturate((froude - 1.2) / 1.0);
 
 	// Actors: wakes, and splashes much more; the foam parts around them, the wake foaming at its edges
 	float cleared = 0.0, bodyCleared = 0.0;

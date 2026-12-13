@@ -34,19 +34,19 @@ static const float SPILL_CLIMB = 4.0;
 static const float DRY_LIMIT = 45.0;
 /** @brief Seconds a particle lives, least and most; one born at a falls lives FALL_LIFE times as long, to carry downstream. */
 static const float2 LIFE = float2(2.0, 5.0);
-static const float FALL_LIFE = 1.6;
+static const float FALL_LIFE = 1.2;
 /** @brief Places a waiting particle tries each frame. */
 static const int SEED_TRIES = 4;
 /** @brief Share of the ordinary particles seeded at the falls' landings, where the window holds any. */
-static const float FALL_SHARE = 0.65;
+static const float FALL_SHARE = 0.30;
 /** @brief World units a landing's seeding reaches out from the falling sheet, and the speed it throws a particle out at. */
 static const float FALL_REACH = 120.0;
 static const float FALL_THROW = 90.0;
 /** @brief Anywhere on water: the chance at rest, what the sim's turbulence adds, and the flow speeds (world units per
  * second) over which speed adds up to SEED_SPEED_SHARE. */
-static const float SEED_BASE = 0.03;
+static const float SEED_BASE = 0.14;
 static const float SEED_TURBULENCE = 1.5;
-static const float2 SEED_SPEEDS = float2(35.0, 170.0);
+static const float2 SEED_SPEEDS = float2(10.0, 120.0);
 static const float SEED_SPEED_SHARE = 0.5;
 /** @brief A spill particle is seeded on water with a rock top up to SPILL_RISE (world units) over the water, within
  * SPILL_AHEAD lattice points downstream. */
@@ -73,14 +73,26 @@ void Begin(inout Particle p, float2 a_position, float2 a_velocity, float a_lifeS
 float2 PlaceInWindow(inout uint a_seed)
 {
 	const float2 v = float2(Random(a_seed), Random(a_seed)) * 2.0 - 1.0;
-	const float2 shaped = sign(v) * pow(abs(v), 1.5);
+	const float2 shaped = sign(v) * (v * v);
 	return WindowMin + (0.5 + 0.5 * shaped) * DetailTexel * float(DetailRes);
 }
 
 bool SeedAtFalls(inout Particle p)
 {
-	const Fall fall = Falls[min(uint(Random(p.Seed) * float(FallCount)), FallCount - 1)];
-	if (fall.Kind < 0.0)
+	const float2 windowMax = WindowMin + DetailTexel * float(DetailRes);
+	const uint start = min(uint(Random(p.Seed) * float(FallCount)), FallCount - 1);
+	const uint tries = min(FallCount, 24u);
+	Fall fall = (Fall)0;
+	bool found = false;
+	for (uint k = 0; k < tries && !found; k++) {
+		const Fall candidate = Falls[(start + k) % FallCount];
+		const float pad = FALL_REACH + candidate.HalfWidth;
+		if (candidate.Kind > 0.0 && all(candidate.Position >= WindowMin - pad) && all(candidate.Position <= windowMax + pad)) {
+			fall = candidate;
+			found = true;
+		}
+	}
+	if (!found)
 		return false;
 	const float2 across = float2(-fall.Direction.y, fall.Direction.x);
 	// Along the falling sheet's foot (a disc for a falls with no direction), and out from it
@@ -181,10 +193,16 @@ bool SeedAnywhere(inout Particle p)
 	} else {
 		[loop] for (int k = 0; k < SEED_TRIES; k++)
 		{
-			// A spill particle that finds no rock on its last try is an ordinary one this time
-			const bool seeded = spill && k < SEED_TRIES - 1                  ? SeedAtRock(p) :
-			                    FallCount > 0 && Random(p.Seed) < FALL_SHARE ? SeedAtFalls(p) :
-			                                                                   SeedAnywhere(p);
+			// A spill particle that finds no rock on its last try is an ordinary one this time; if no fall lies in window, fall back to SeedAnywhere
+			bool seeded = false;
+			if (spill && k < SEED_TRIES - 1) {
+				seeded = SeedAtRock(p);
+			} else {
+				if (FallCount > 0 && Random(p.Seed) < FALL_SHARE)
+					seeded = SeedAtFalls(p);
+				if (!seeded)
+					seeded = SeedAnywhere(p);
+			}
 			if (seeded)
 				break;
 		}

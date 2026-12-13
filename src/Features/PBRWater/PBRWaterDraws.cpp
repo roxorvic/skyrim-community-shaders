@@ -339,6 +339,79 @@ void PBRWater::RestoreDraw()
 		riverLattice.Draw(*cachedDrawGeometry, riverLatticeRiver);
 		boundRiverCb = nullptr;
 	}
+	const auto* state = globals::state;
+	if (IsMainView(state) && IsTessellatedTechnique(cachedDrawTechnique) && cachedDrawShader && globals::shaderCache->IsEnabled() &&
+		creekGeometryBuffer && flatDrawBuffer && globals::features::fluidFieldShallowWater.IsActive() &&
+		creekPassFrame[cachedDrawTechnique] != state->frameCount) {
+		creekPassFrame[cachedDrawTechnique] = state->frameCount;
+		std::vector<RE::NiPointer<RE::BSGeometry>> creeks;
+		globals::features::fluidFieldShallowWater.CopyCreekGeometries(creeks);
+		if (!creeks.empty()) {
+			if (drawResourcesFrame != state->frameCount)
+				BindDrawResources();
+			winrt::com_ptr<ID3D11Buffer> prevVSB2, prevVSB7, prevPSB7, prevVSB8;
+			context->VSGetConstantBuffers(2, 1, prevVSB2.put());
+			context->VSGetConstantBuffers(7, 1, prevVSB7.put());
+			context->PSGetConstantBuffers(7, 1, prevPSB7.put());
+			context->VSGetConstantBuffers(8, 1, prevVSB8.put());
+
+			ID3D11Buffer* flatCB = flatDrawBuffer->CB();
+			context->VSSetConstantBuffers(7, 1, &flatCB);
+			context->PSSetConstantBuffers(7, 1, &flatCB);
+
+			const auto& eye = globals::game::frameBufferCached.GetCameraPosAdjust();
+			const auto& prevEye = globals::game::frameBufferCached.GetCameraPreviousPosAdjust();
+			const auto& vp = globals::game::frameBufferCached.GetCameraViewProj();
+			const float eyeArr[3] = { eye.x, eye.y, eye.z };
+			const float prevEyeArr[3] = { prevEye.x, prevEye.y, prevEye.z };
+
+			for (const auto& geom : creeks) {
+				if (!geom || !geom->parent || !WavesReach(*geom))
+					continue;
+				CreekPerGeometry cb{};
+				const auto& w = geom->world;
+				const float tr[3] = { w.translate.x, w.translate.y, w.translate.z };
+				for (int r = 0; r < 3; ++r) {
+					for (int c = 0; c < 3; ++c) {
+						const float v = w.rotate.entry[r][c] * w.scale;
+						cb.world[r][c] = v;
+						cb.prevWorld[r][c] = v;
+					}
+					cb.world[r][3] = tr[r] - eyeArr[r];
+					cb.prevWorld[r][3] = tr[r] - prevEyeArr[r];
+				}
+				cb.world[3][3] = 1.0f;
+				cb.prevWorld[3][3] = 1.0f;
+				for (int r = 0; r < 4; ++r) {
+					for (int c = 0; c < 4; ++c) {
+						float sum = 0.0f;
+						for (int k = 0; k < 4; ++k)
+							sum += vp.m[r][k] * cb.world[k][c];
+						cb.worldViewProj[r][c] = sum;
+					}
+				}
+				creekGeometryBuffer->Update(cb);
+				ID3D11Buffer* geomCB = creekGeometryBuffer->CB();
+				context->VSSetConstantBuffers(2, 1, &geomCB);
+				if (riverLattice.Choose(*geom, frameData.Tess0.w, RiverLatticeCells * frameData.Tess0.y, 64.0f, state->frameCount, true)) {
+					riverLattice.Draw(*geom, true);
+					globals::features::fluidFieldShallowWater.MarkCreekDrawn(state->frameCount);
+				}
+			}
+
+			ID3D11Buffer* restoreVSB2 = prevVSB2.get();
+			ID3D11Buffer* restoreVSB7 = prevVSB7.get();
+			ID3D11Buffer* restorePSB7 = prevPSB7.get();
+			ID3D11Buffer* restoreVSB8 = prevVSB8.get();
+			context->VSSetConstantBuffers(2, 1, &restoreVSB2);
+			context->VSSetConstantBuffers(7, 1, &restoreVSB7);
+			context->PSSetConstantBuffers(7, 1, &restorePSB7);
+			context->VSSetConstantBuffers(8, 1, &restoreVSB8);
+			boundVertexCb = nullptr;
+			boundPixelCb = nullptr;
+			boundRiverCb = nullptr;
+		}
+	}
 	if (geometryShaderBound) {
 		context->GSSetShader(nullptr, nullptr, 0);
 		geometryShaderBound = false;

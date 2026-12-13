@@ -23,7 +23,7 @@ namespace FluidFieldSim
 		 * @brief Hides foam effects on water within the square a_halfSize around the centre and shows those that left it.
 		 * Rescans every SCAN_INTERVAL updates.
 		 */
-		void Update(const WaterSurfaces& a_water, float a_centreX, float a_centreY, float a_halfSize);
+		void Update(const WaterSurfaces& a_water, float a_centreX, float a_centreY, float a_halfSize, bool a_hideCreeks = false);
 
 		/** @brief Shows every hidden reference again. */
 		void RestoreAll();
@@ -47,7 +47,7 @@ namespace FluidFieldSim
 		/** @brief Shows a reference's culled parts again. */
 		static void Show(HiddenRef& a_hidden);
 
-		std::unordered_map<uint32_t, HiddenRef> hidden;  ///< Keyed by form ID
+		std::unordered_map<uint64_t, HiddenRef> hidden;  ///< Keyed by form ID or tagged creek geometry pointer
 		uint32_t updatesUntilScan = 0;
 	};
 }

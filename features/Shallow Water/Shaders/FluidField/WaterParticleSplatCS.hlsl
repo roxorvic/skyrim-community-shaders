@@ -10,10 +10,10 @@ RWTexture2D<int> RippleSum : register(u0);
 RWTexture2D<int> CoverSum : register(u1);
 
 /** @brief World units: a ripple's width (the Gaussian's sigma across its travel). */
-static const float SIGMA_ACROSS = 3.5;
+static const float SIGMA_ACROSS = 2.2;
 /** @brief Seconds of travel a ripple is drawn out over, and the longest that makes it (sigma along, world units). */
 static const float STRETCH = 0.1;
-static const float SIGMA_ALONG_MOST = 10.0;
+static const float SIGMA_ALONG_MOST = 6.5;
 /** @brief Seconds a ripple takes to rise after its particle is seeded, and to sink before it ends. */
 static const float FADE = 0.5;
 /** @brief Sigmas out to which a ripple is drawn. */

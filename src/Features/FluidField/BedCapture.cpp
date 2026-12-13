@@ -619,6 +619,14 @@ namespace FluidFieldSim
 
 	void BedCapture::AddShape(RE::BSGeometry* a_geometry, bool a_mesh, const Box* a_landBox)
 	{
+		if (a_mesh && a_geometry->name.c_str()) {
+			std::string lower(a_geometry->name.c_str());
+			std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			if (lower.find("modeledwater") != std::string::npos || lower.find("fakewater") != std::string::npos) {
+				skips.filtered++;
+				return;
+			}
+		}
 		const auto& runtime = a_geometry->GetGeometryRuntimeData();
 		auto* renderer = runtime.rendererData;
 		const auto* shader = runtime.shaderProperty.get();

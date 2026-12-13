@@ -209,6 +209,23 @@ void FluidFieldShallowWater::ClearShaderCache()
 	waterShaderFailed = false;
 }
 
+void FluidFieldShallowWater::CopyCreekGeometries(std::vector<RE::NiPointer<RE::BSGeometry>>& a_out) const
+{
+	std::lock_guard lock(creekMutex);
+	a_out = activeCreekGeoms;
+}
+
+void FluidFieldShallowWater::MarkCreekDrawn(uint32_t a_frame)
+{
+	creekDrawnFrame.store(a_frame, std::memory_order_relaxed);
+}
+
+bool FluidFieldShallowWater::IsCreekDrawnRecently(uint32_t a_frame) const
+{
+	const uint32_t drawn = creekDrawnFrame.load(std::memory_order_relaxed);
+	return drawn > 0 && a_frame >= drawn && a_frame - drawn <= 30;
+}
+
 void FluidFieldShallowWater::Release()
 {
 	for (auto* level : { &nearWater, &farWater }) {
@@ -227,6 +244,11 @@ void FluidFieldShallowWater::Release()
 	wakeSources.Clear();
 	fallSources.Clear();
 	reaches.Clear();
+	{
+		std::lock_guard lock(creekMutex);
+		activeCreekGeoms.clear();
+	}
+	creekDrawnFrame.store(0, std::memory_order_relaxed);
 	flowStaging = nullptr;
 	flowStagingSize[0] = flowStagingSize[1] = 0;
 	flowPending = false;
@@ -291,6 +313,13 @@ void FluidFieldShallowWater::Prepass()
 		bedCapture.Invalidate();
 	}
 	const auto& water = field.GetWater();
+	{
+		std::lock_guard lock(creekMutex);
+		activeCreekGeoms.clear();
+		for (const auto& creek : water.GetCreeks())
+			if (creek.geometry)
+				activeCreekGeoms.push_back(creek.geometry);
+	}
 	const auto playerPos = field.GetPlayerPosition();
 	if (settings.MeshCutObstacles && !bedFromCapture) {
 		ZoneScopedN("FluidField - Mesh Cut");
@@ -369,7 +398,7 @@ void FluidFieldShallowWater::Prepass()
 	if (settings.ReplaceVanillaFoam) {
 		// The simulated area, less the fade toward vanilla at its edge
 		const float simulated = 0.5f * (settings.FarWater ? settings.WaterSize * settings.FarWaterScale : settings.WaterSize) * 0.85f;
-		vanillaFoam.Update(water, playerPos.x, playerPos.y, simulated);
+		vanillaFoam.Update(water, playerPos.x, playerPos.y, simulated, IsCreekDrawnRecently(globals::state->frameCount));
 	} else if (vanillaFoam.GetHiddenCount() > 0) {
 		vanillaFoam.RestoreAll();
 	}
@@ -1283,7 +1312,7 @@ void FluidFieldShallowWater::StepWater(ID3D11DeviceContext* a_context, WaterLeve
 		a_level.sill.resize(fallCurrents.size(), 0.0f);
 		for (std::size_t i = 0; i < fallCurrents.size(); i++)
 			if (fallCurrents[i].kind > 0.0f)
-				fallCurrents[i].strength = fallDrive[i];
+				fallCurrents[i].strength = std::clamp(fallDrive[i] * settings.FallPush, 0.0f, 3.0f);
 			else if constexpr (FluidFieldSim::ShallowWaterSolver::RIM_NOTCH)
 				fallCurrents[i].strength = a_level.sill[i];  // A brink's notch (SWE_RIM_NOTCH)
 	}
@@ -1662,21 +1691,44 @@ void FluidFieldShallowWater::ReadFallCounters(ID3D11DeviceContext* a_context, Wa
 		fallFlow.resize(fallCurrents.size(), 0.0f);
 		fallSill.resize(fallCurrents.size(), 0.0f);
 		a_level.rimWidth.fill(0.0f);
+		std::array<float, Solver::MAX_FALL_CURRENTS> groupFlow{};
+		std::array<uint8_t, Solver::MAX_FALL_CURRENTS> hasGroup{};
 		for (std::size_t i = 0; i < count; i++) {
 			if (fallCurrents[i].kind > 0.0f || links[i].feeds == Solver::FALL_NOT_OWNED || groupOf(i) >= count)
 				continue;
+			const std::size_t g = groupOf(i);
+			if (hasGroup[g])
+				continue;
+			hasGroup[g] = 1;
 			uint32_t rimCells = 0;
 			for (std::size_t j = 0; j < count; j++)
-				if (fallCurrents[j].kind <= 0.0f && links[j].feeds != Solver::FALL_NOT_OWNED && groupOf(j) == groupOf(i))
+				if (fallCurrents[j].kind <= 0.0f && links[j].feeds != Solver::FALL_NOT_OWNED && groupOf(j) == g)
 					rimCells += readback.tally[4 * j];
 			// The group's flow over its whole rim: this level's cells and the other's, in world units (each level alone gave h_c 63-75 u)
-			a_level.rimWidth[groupOf(i)] = static_cast<float>(rimCells * cell);
-			if (rimCells == 0)
+			a_level.rimWidth[g] = static_cast<float>(rimCells * cell);
+			groupFlow[g] = FluidFieldSim::FallChains::GroupFlow(static_cast<float>(readback.drained[g] * unit / a_step), links[i].share, (a_near ? farWater : nearWater).bankRate[g]);
+		}
+		for (std::size_t i = 0; i < count; i++) {
+			if (fallCurrents[i].kind > 0.0f || links[i].feeds == Solver::FALL_NOT_OWNED || groupOf(i) >= count)
 				continue;
-			const double rimWidth = rimCells * cell + (a_near ? farWater : nearWater).rimWidth[groupOf(i)];
-			const float flow = FluidFieldSim::FallChains::GroupFlow(static_cast<float>(readback.drained[groupOf(i)] * unit / a_step), links[i].share, (a_near ? farWater : nearWater).bankRate[groupOf(i)]);
-			fallFlow[i] += (flow - fallFlow[i]) * notchEase;
-			const double q = fallFlow[i] * M3_PER_U3 / (rimWidth * 0.01428);
+			double poolFlow = 0.0, poolWidth = 0.0;
+			std::array<uint8_t, Solver::MAX_FALL_CURRENTS> seen{};
+			for (std::size_t j = 0; j < count; j++) {
+				if (fallCurrents[j].kind > 0.0f || links[j].feeds == Solver::FALL_NOT_OWNED || groupOf(j) >= count)
+					continue;
+				if (std::abs(fallCurrents[j].level - fallCurrents[i].level) > 64.0f)
+					continue;
+				const std::size_t g = groupOf(j);
+				if (seen[g])
+					continue;
+				seen[g] = 1;
+				poolFlow += groupFlow[g];
+				poolWidth += a_level.rimWidth[g] + (a_near ? farWater : nearWater).rimWidth[g];
+			}
+			if (poolWidth <= 0.0)
+				continue;
+			fallFlow[i] += (static_cast<float>(poolFlow) - fallFlow[i]) * notchEase;
+			const double q = fallFlow[i] * M3_PER_U3 / (poolWidth * 0.01428);
 			fallSill[i] = static_cast<float>(std::cbrt(q * q / 9.81) / 0.01428);
 		}
 	}
