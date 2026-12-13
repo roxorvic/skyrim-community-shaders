@@ -1618,7 +1618,7 @@ void FluidFieldShallowWater::ReadFallCounters(ID3D11DeviceContext* a_context, Wa
 	const double unit = (Solver::FALL_BANK ? nearCell * nearCell : 1.0f) / Solver::FALL_SCALE;
 	for (std::size_t i = 0; i < count; i++)
 		a_level.bankRate[i] = static_cast<float>(readback.taken[i] * unit / a_step);
-	double drained = 0.0, banked = 0.0, taken = 0.0, poured = 0.0, springs = 0.0;
+	double drained = 0.0, bankedOut = 0.0, banked = 0.0, taken = 0.0, poured = 0.0, springs = 0.0;
 	std::array<double, Solver::MAX_FALL_CURRENTS> pourVolume{};  // u³ each landing poured in the last sub-step
 	uint32_t peak = 0;
 	for (std::size_t i = 0; i < count; i++) {
@@ -1626,6 +1626,7 @@ void FluidFieldShallowWater::ReadFallCounters(ID3D11DeviceContext* a_context, Wa
 		if (fallCurrents[i].kind <= 0.0f) {
 			// Every counter (a group's sits at its lowest brink, whichever level owns that one)
 			drained += readback.drained[i] * unit;
+			bankedOut += (a_near ? farWater : nearWater).bankRate[i] * a_step;  // The share its brinks banked for the other level (counted there as taken)
 			banked += readback.before[i] * unit;
 			taken += readback.taken[i] * unit;
 			peak = std::max(peak, readback.drained[i]);
@@ -1703,21 +1704,34 @@ void FluidFieldShallowWater::ReadFallCounters(ID3D11DeviceContext* a_context, Wa
 	if ((a_level.fallLogTime -= a_deltaTime) > 0.0f)
 		return;
 	a_level.fallLogTime = 5.0f;
-	logger::info("[Fluid Field] Falls ({}), last sub-step: brinks drained {:.0f} u³ into this level's counters; landings poured {:.0f} u³ of the {:.0f} counted the sub-step before and {:.0f} taken from the other level's bank (the rest left at outflows or landings with no cells); springs {:.0f} u³",
-		levelName, drained, poured, banked, taken, springs);
-	logger::info("[Fluid Field] Falls ({}): {} foam emitters for {} landings", levelName, a_level.fallEmitters, fallSources.GetFalls().size());
+	logger::info("[Fluid Field] Falls ({}), last sub-step: brinks drained {:.0f} u³ ({:.0f} of it banked for the other level); landings poured {:.0f} u³ of the {:.0f} counted the sub-step before and {:.0f} taken from the other level's bank (the rest left at outflows or landings with no cells); springs {:.0f} u³",
+		levelName, drained + bankedOut, bankedOut, poured, banked, taken, springs);
+	const double levelCell = a_near ? nearCell : nearCell * settings.FarWaterScale;
+	const auto inGrid = [&](const float a_position[2]) {
+		const double res = a_level.solver.GetResolution();
+		const double x = a_position[0] / levelCell - a_level.gridMin[0], y = a_position[1] / levelCell - a_level.gridMin[1];
+		return x >= 0.0 && y >= 0.0 && x < res && y < res;
+	};
+	std::size_t landingsInGrid = 0;
+	for (const auto& fall : fallSources.GetFalls())
+		landingsInGrid += inGrid(fall.plunge) ? 1 : 0;
+	logger::info("[Fluid Field] Falls ({}): {} foam emitters for {} landings in this grid", levelName, a_level.fallEmitters, landingsInGrid);
 	// Per falls body, to read real data for falls-top detection: its brink's rim and flow, its landing's pour, the body's level
 	const double cell = a_near ? nearCell : nearCell * settings.FarWaterScale;
 	for (std::size_t i = 0; i < count; i++) {
 		const auto& link = links[i];
 		const auto& c = fallCurrents[i];
-		if (link.feeds == Solver::FALL_NOT_OWNED)
+		if (link.feeds == Solver::FALL_NOT_OWNED || (c.kind <= 0.0f && !inGrid(c.position)))
 			continue;
 		const std::size_t group = link.feeds >= 0 ? static_cast<std::size_t>(link.feeds) : i;
 		std::string body;
 		if constexpr (Solver::LEVEL_WATCH) {
 			const auto level = BodyLevelOf(&readback.levelHist[Solver::LEVEL_BINS * i]);
-			body = level.cells > 0 ? fmt::format("body {} cells, median {:+.0f} u over vanilla, {:.0f}% over {:+.0f}", level.cells, level.median, 100.0f * level.high, BODY_HIGH) : "body not counted";
+			// The median's bin (LEVEL_BIN wide), high end first for the bins under vanilla: "0..-16"
+			const float binLow = level.median - 0.5f * Solver::LEVEL_BIN, binHigh = level.median + 0.5f * Solver::LEVEL_BIN;
+			body = level.cells > 0 ? (binHigh <= 0.0f ? fmt::format("body {} cells, median bin {:.0f}..{:.0f} u over vanilla, {:.0f}% over {:+.0f}", level.cells, binHigh, binLow, 100.0f * level.high, BODY_HIGH) :
+														fmt::format("body {} cells, median bin {:.0f}..{:.0f} u over vanilla, {:.0f}% over {:+.0f}", level.cells, binLow, binHigh, 100.0f * level.high, BODY_HIGH)) :
+			                         "body not counted";
 		}
 		if (c.kind <= 0.0f) {
 			const double flow = group < Solver::MAX_FALL_CURRENTS ? readback.drained[group] * unit / a_step * M3_PER_U3 : 0.0;
