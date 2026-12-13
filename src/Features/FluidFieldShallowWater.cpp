@@ -1225,7 +1225,9 @@ void FluidFieldShallowWater::StepWater(ID3D11DeviceContext* a_context, WaterLeve
 		levelEmitters.assign(wakes.begin(), wakes.end());
 	}
 	// D22: every loaded falls foams the water where it lands, after the wakes
+	const auto emittersBefore = levelEmitters.size();
 	fallSources.AppendEmitters(levelEmitters, a_gridMin, a_cellSize, a_resolution, settings.FallPush, FluidFieldSim::ShallowWaterSolver::MAX_EMITTERS, a_near);
+	a_level.fallEmitters = static_cast<uint32_t>(levelEmitters.size() - emittersBefore);
 	const std::span<const FluidFieldSim::WaterEmitter> emitters = levelEmitters;
 
 	FluidFieldSim::WaterParams params;
@@ -1622,6 +1624,7 @@ void FluidFieldShallowWater::ReadFallCounters(ID3D11DeviceContext* a_context, Wa
 	a_level.fallLogTime = 5.0f;
 	logger::info("[Fluid Field] Falls ({}), last sub-step: brinks drained {:.0f} u³ into this level's counters; landings poured {:.0f} u³ of the {:.0f} counted the sub-step before and {:.0f} taken from the other level's bank (the rest left at outflows or landings with no cells); springs {:.0f} u³",
 		levelName, drained, poured, banked, taken, springs);
+	logger::info("[Fluid Field] Falls ({}): {} foam emitters for {} landings", levelName, a_level.fallEmitters, fallSources.GetFalls().size());
 	// Per falls body, to read real data for falls-top detection: its brink's rim and flow, its landing's pour, the body's level
 	const double cell = a_near ? nearCell : nearCell * settings.FarWaterScale;
 	for (std::size_t i = 0; i < count; i++) {

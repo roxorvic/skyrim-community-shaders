@@ -223,6 +223,7 @@ private:
 		std::array<float, FluidFieldSim::ShallowWaterSolver::MAX_FALL_CURRENTS> bodyHighTime{};  ///< Seconds each falls entry's body median has stood over BODY_HIGH
 		std::array<float, FluidFieldSim::ShallowWaterSolver::MAX_FALL_CURRENTS> bodyWarnTime{};  ///< Seconds to its next warning
 		std::array<float, FluidFieldSim::ShallowWaterSolver::MAX_FALL_CURRENTS> bankRate{};      ///< u³/s the other level banked here per counter, as last read (the sill of a brink whose landings are all there)
+		uint32_t fallEmitters = 0;                                                               ///< Foam emitters the falls added this step (every landing in the grid)
 		float fallLogTime = 0.0f;                                                                ///< Seconds to the next falls balance log (developer mode)
 		uint64_t loggedFallLinks = 0;                                                            ///< Hash of the cross-level and A4 links last logged
 	};

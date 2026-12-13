@@ -95,8 +95,6 @@ namespace FluidFieldSim
 
 		/** @brief Updates between scans of the loaded references. */
 		static constexpr uint32_t SCAN_INTERVAL = 60;
-		/** @brief Most falls kept, nearest first. */
-		static constexpr std::size_t MAX_FALLS = 6;
 		/** @brief Most landings, and most brinks, given currents (slots), nearest first. */
 		static constexpr std::size_t MAX_CURRENTS = 16;
 		/** @brief The landings go into the currents (A2: with exact falls always, else only with a strength). */

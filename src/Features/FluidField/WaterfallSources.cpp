@@ -432,7 +432,7 @@ namespace FluidFieldSim
 		}
 		phantomCount = phantoms.size();
 		droppedCount = dropped;
-		falls.assign(merged[0].begin(), merged[0].begin() + std::min(merged[0].size(), MAX_FALLS));
+		falls.assign(merged[0].begin(), merged[0].end());
 
 		// Forget bodies that unloaded
 		for (auto it = bodies.begin(); it != bodies.end();) {
