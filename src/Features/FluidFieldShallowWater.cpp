@@ -426,7 +426,8 @@ namespace
 			{ "SWE_BRINK_RIM", !Solver::BRINK_RIM ? "0" : Solver::BRINK_RIM_LAST ? "2" :
 																				   "1" },
 			{ "SWE_FILM_SOAK", Solver::FILM_SOAK ? "1" : "0" }, { "SWE_RIM_NOTCH", Solver::RIM_NOTCH ? "1" : "0" },
-			{ "SWE_LANDING_WET", Solver::LANDING_WET ? "1" : "0" }, { "SWE_LEVEL_WATCH", Solver::LEVEL_WATCH ? "1" : "0" } };
+			{ "SWE_LANDING_WET", Solver::LANDING_WET ? "1" : "0" }, { "SWE_LEVEL_WATCH", Solver::LEVEL_WATCH ? "1" : "0" },
+			{ "SWE_LANDING_SPLIT", Solver::LANDING_SPLIT ? "1" : "0" }, { "SWE_LANDING_WIDTH", Solver::LANDING_WIDTH ? "1" : "0" } };
 		winrt::com_ptr<ID3DBlob> blob;
 		auto* shader = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(path.c_str(), defines, "cs_5_0", "main", blob.put()));
 		FluidFieldSim::ShallowWaterSolver::RecordDeclaredSRVs(shader, blob.get());
@@ -1260,16 +1261,7 @@ void FluidFieldShallowWater::StepWater(ID3D11DeviceContext* a_context, WaterLeve
 		params.fallUnit = nearCell * nearCell;
 		params.fallBankOut = settings.FarWater ? (a_near ? farWater : nearWater).solver.GetFallBankUAV() : nullptr;
 		// The far cells the restriction overwrites with the near level's water (WaterRestrictCS Covered), while it runs
-		if (settings.FarWater && waterShaderData.Enabled && waterShaderData.FarEnabled && settings.FarWaterScale == std::round(settings.FarWaterScale)) {
-			const auto ratio = static_cast<int32_t>(settings.FarWaterScale);
-			const auto margin = static_cast<int32_t>(std::ceil(NEAR_SPONGE_WIDTH / nearCell));
-			const auto res = static_cast<int32_t>(settings.WaterResolution);
-			const auto floorDiv = [](int32_t a_n, int32_t a_d) { return a_n >= 0 ? a_n / a_d : -((a_d - 1 - a_n) / a_d); };
-			for (int k = 0; k < 2; k++) {
-				params.fallCover[k] = static_cast<float>(-floorDiv(-(nearWater.gridMin[k] + margin), ratio) * ratio) * nearCell;
-				params.fallCover[2 + k] = static_cast<float>(floorDiv(nearWater.gridMin[k] + res - margin, ratio) * ratio) * nearCell;
-			}
-		}
+		GetFallCoverBox(params.fallCover);
 	}
 	if constexpr (FluidFieldSim::ShallowWaterSolver::FALL_EXACT) {
 		// A2: no impact noise in the sim; a landing's Strength is its drive (the churn's, look only)
@@ -1440,6 +1432,22 @@ void FluidFieldShallowWater::StepWater(ID3D11DeviceContext* a_context, WaterLeve
 	globals::profiler->EndPass();
 }
 
+bool FluidFieldShallowWater::GetFallCoverBox(float a_box[4]) const
+{
+	if (!(settings.FarWater && waterShaderData.Enabled && waterShaderData.FarEnabled && settings.FarWaterScale == std::round(settings.FarWaterScale)))
+		return false;
+	const float nearCell = settings.WaterSize / static_cast<float>(settings.WaterResolution);
+	const auto ratio = static_cast<int32_t>(settings.FarWaterScale);
+	const auto margin = static_cast<int32_t>(std::ceil(NEAR_SPONGE_WIDTH / nearCell));
+	const auto res = static_cast<int32_t>(settings.WaterResolution);
+	const auto floorDiv = [](int32_t a_n, int32_t a_d) { return a_n >= 0 ? a_n / a_d : -((a_d - 1 - a_n) / a_d); };
+	for (int k = 0; k < 2; k++) {
+		a_box[k] = static_cast<float>(-floorDiv(-(nearWater.gridMin[k] + margin), ratio) * ratio) * nearCell;
+		a_box[2 + k] = static_cast<float>(floorDiv(nearWater.gridMin[k] + res - margin, ratio) * ratio) * nearCell;
+	}
+	return true;
+}
+
 void FluidFieldShallowWater::BuildFallLinks(WaterLevel& a_level, bool a_near)
 {
 	using Solver = FluidFieldSim::ShallowWaterSolver;
@@ -1448,10 +1456,10 @@ void FluidFieldShallowWater::BuildFallLinks(WaterLevel& a_level, bool a_near)
 	const float hi[2] = { (nearWater.gridMin[0] + static_cast<float>(settings.WaterResolution)) * nearCell - NEAR_SPONGE_WIDTH,
 		(nearWater.gridMin[1] + static_cast<float>(settings.WaterResolution)) * nearCell - NEAR_SPONGE_WIDTH };
 	const auto ownedHere = [&](const FluidFieldSim::WaterFallCurrent& a_current) {
-		// The foot's reach (WaterFalls.hlsli): FOOT_COVER = 9 radii² of the half-width or FALL_FOOT = 48, past FOOT_AHEAD of FALL_FOOT
+		// The foot's reach (WaterFalls.hlsli): LANDING_COVER radii² of the half-width or FALL_FOOT = 48, past FOOT_AHEAD of FALL_FOOT
 		float centre[2] = { a_current.position[0], a_current.position[1] };
 		float r[2];
-		r[0] = r[1] = 3.0f * std::max(a_current.halfWidth, 48.0f) + 24.0f;
+		r[0] = r[1] = std::sqrt(Solver::LANDING_COVER) * std::max(a_current.halfWidth, 48.0f) + 24.0f;
 		if (Solver::BRINK_RIM && a_current.kind <= 0.0f) {
 			// A brink's rim (WaterBedBakeCS): a cell either side of its cut, CUT_REACH = 256 past its crest (BRINK_RIM_LAST: and
 			// up to CUT_REACH behind it), out to LIP_REACH = 4 half-widths
@@ -1468,6 +1476,46 @@ void FluidFieldShallowWater::BuildFallLinks(WaterLevel& a_level, bool a_near)
 	};
 	constexpr float LEVEL_MATCH = 64.0f;  // FALL_LEVEL_MATCH: one body
 	const auto count = fallCurrents.size();
+	// LANDING_SPLIT: per landing, the part of its footprint (its pour weights, WaterFalls.hlsli LandingWeight) on the near level's side of
+	// the far level's cover: 1 when the whole foot is inside the near grid (ownedHere on the near level), else by sampling
+	float coverBox[4];
+	const bool hasCover = Solver::LANDING_SPLIT && settings.FarWater && GetFallCoverBox(coverBox);
+	const auto nearFraction = [&](std::size_t a_slot) {
+		const auto& c = fallCurrents[a_slot];
+		if (!settings.FarWater)
+			return 1.0f;
+		const bool wholeNear = a_near ? ownedHere(c) : !ownedHere(c);
+		if (wholeNear || !hasCover)
+			return wholeNear ? 1.0f : 0.0f;
+		const bool spring = a_slot < fallLinks.size() && fallLinks[a_slot].feeds < 0;
+		const float reach = std::sqrt(Solver::LANDING_COVER) * std::max(c.halfWidth, 48.0f) + 24.0f;
+		constexpr int N = 48;
+		double inside = 0.0, total = 0.0;
+		for (int iy = 0; iy < N; iy++)
+			for (int ix = 0; ix < N; ix++) {
+				const float px = c.position[0] + reach * (2.0f * (static_cast<float>(ix) + 0.5f) / N - 1.0f);
+				const float py = c.position[1] + reach * (2.0f * (static_cast<float>(iy) + 0.5f) / N - 1.0f);
+				const float dx = px - c.position[0], dy = py - c.position[1];
+				const float along = dx * c.direction[0] + dy * c.direction[1];
+				const float ax = dx - along * c.direction[0], ay = dy - along * c.direction[1];
+				const bool ahead = c.direction[0] * c.direction[0] + c.direction[1] * c.direction[1] > 0.5f;
+				const float out = ahead ? along - 24.0f : along;  // FOOT_AHEAD * FALL_FOOT
+				const float foot = (ax * ax + ay * ay) / std::max(c.halfWidth * c.halfWidth, 1.0f) + out * out / (48.0f * 48.0f);
+				if (foot > (spring ? 9.0f : Solver::LANDING_COVER) || (ahead && along < 0.0f))
+					continue;
+				const double w = spring ? std::exp(-static_cast<double>(foot)) : 1.0;
+				total += w;
+				if (px >= coverBox[0] && px < coverBox[2] && py >= coverBox[1] && py < coverBox[3])
+					inside += w;
+			}
+		return total > 0.0 ? static_cast<float>(inside / total) : 0.0f;
+	};
+	std::vector<float> nearShare(count, 1.0f);  // Per landing slot, nearFraction
+	for (std::size_t j = 0; j < count; j++)
+		if (fallCurrents[j].kind > 0.0f && fallCurrents[j].halfWidth > 0.0f)
+			nearShare[j] = nearFraction(j);
+	const auto levelShare = [&](std::size_t a_slot) { return a_near ? nearShare[a_slot] : 1.0f - nearShare[a_slot]; };  // This level's part of a landing
+	const auto landingHere = [&](std::size_t a_slot) { return Solver::LANDING_SPLIT ? levelShare(a_slot) > 0.0f : ownedHere(fallCurrents[a_slot]); };
 	auto& links = a_level.fallLinks;
 	links.assign(count, {});
 	// FALL_BANK: per group (its counter entry), the half-widths of its landings on this level and on the other
@@ -1476,7 +1524,12 @@ void FluidFieldShallowWater::BuildFallLinks(WaterLevel& a_level, bool a_near)
 		widths.assign(count, 0.0f);
 	for (std::size_t j = 0; j < count && Solver::FALL_BANK; j++)
 		if (const auto& c = fallCurrents[j]; c.kind > 0.0f && c.halfWidth > 0.0f && j < fallLinks.size() && fallLinks[j].feeds >= 0 && static_cast<std::size_t>(fallLinks[j].feeds) < count)
-			groupWidth[ownedHere(c) ? 0 : 1][fallLinks[j].feeds] += c.halfWidth;
+			groupWidth[0][fallLinks[j].feeds] += c.halfWidth * (Solver::LANDING_SPLIT ? levelShare(j) : ownedHere(c) ? 1.0f :
+																													   0.0f);
+	for (std::size_t j = 0; j < count && Solver::FALL_BANK; j++)
+		if (const auto& c = fallCurrents[j]; c.kind > 0.0f && c.halfWidth > 0.0f && j < fallLinks.size() && fallLinks[j].feeds >= 0 && static_cast<std::size_t>(fallLinks[j].feeds) < count)
+			groupWidth[1][fallLinks[j].feeds] += c.halfWidth * (Solver::LANDING_SPLIT ? 1.0f - levelShare(j) : ownedHere(c) ? 0.0f :
+																															  1.0f);
 	uint64_t hash = 1469598103934665603ull;  // Of the cross-level and sink links, so each change is logged once
 	for (std::size_t i = 0; i < count; i++) {
 		const auto& c = fallCurrents[i];
@@ -1485,7 +1538,7 @@ void FluidFieldShallowWater::BuildFallLinks(WaterLevel& a_level, bool a_near)
 		link.share = a3.share;
 		// An empty slot, or the other level's end; with FALL_BANK the near level drains the far level's brinks on the cells it
 		// covers, the far level leaves those to it
-		const bool here = ownedHere(c);
+		const bool here = c.kind > 0.0f ? landingHere(i) : ownedHere(c);
 		if (!(c.halfWidth > 0.0f) || !(here || (Solver::FALL_BANK && a_near && c.kind <= 0.0f))) {
 			link.feeds = Solver::FALL_NOT_OWNED;
 			continue;
@@ -1493,12 +1546,17 @@ void FluidFieldShallowWater::BuildFallLinks(WaterLevel& a_level, bool a_near)
 		link.feeds = a3.feeds;
 		if constexpr (Solver::FALL_BANK) {
 			// A landing pours its part of its group's landings here; a brink banks the part of its group's landings there
+			// (a landing across the cover, LANDING_SPLIT: near pours inside it, far outside it)
+			const bool whole = c.kind <= 0.0f || !Solver::LANDING_SPLIT ? here : nearShare[i] >= 1.0f;
 			link.cover = !settings.FarWater ? Solver::FALL_COVER_ALL : !a_near ? Solver::FALL_COVER_OUTSIDE :
-			                                                       here        ? Solver::FALL_COVER_ALL :
+			                                                       whole       ? Solver::FALL_COVER_ALL :
 			                                                                     Solver::FALL_COVER_INSIDE;
+			const float levelPart = c.kind > 0.0f && Solver::LANDING_SPLIT ? levelShare(i) : 1.0f;
 			if (a3.feeds >= 0 && static_cast<std::size_t>(a3.feeds) < count) {
 				const float mine = groupWidth[0][a3.feeds], theirs = groupWidth[1][a3.feeds];
-				link.share = c.kind > 0.0f ? c.halfWidth / mine : theirs / (mine + theirs);
+				link.share = c.kind > 0.0f ? c.halfWidth * levelPart / mine : theirs / (mine + theirs);
+			} else if (c.kind > 0.0f) {
+				link.share = levelPart;  // A spring pours its part of its discharge here
 			}
 		}
 		// Across levels: a landing whose group's counter brink is the other level's, a brink with none of its group's landings here
@@ -1565,7 +1623,7 @@ void FluidFieldShallowWater::ReadFallCounters(ID3D11DeviceContext* a_context, Wa
 		// What it poured in the last sub-step (the copy's counters are a frame or two old)
 		const bool pours = readback.tally[4 * i] > 0 || (Solver::LANDING_WET && readback.tally[4 * i + 3] > 0);
 		const bool linked = link.feeds >= 0 && link.feeds < static_cast<int32_t>(Solver::MAX_FALL_CURRENTS);
-		const double volume = linked ? link.share * (static_cast<double>(readback.before[link.feeds]) + readback.taken[link.feeds]) * unit : fallDischarges[i] / M3_PER_U3 * a_step;
+		const double volume = linked ? link.share * (static_cast<double>(readback.before[link.feeds]) + readback.taken[link.feeds]) * unit : link.share * fallDischarges[i] / M3_PER_U3 * a_step;
 		if (pours) {
 			(linked ? poured : springs) += volume;
 			pourVolume[i] = volume;

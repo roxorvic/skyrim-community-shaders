@@ -207,6 +207,36 @@ bool HasLevel(float a_coverage) { return a_coverage > 0.5 * (PAST_CREST + NO_LEV
 #	define SWE_LANDING_WET 0
 #endif
 
+// A landing whose footprint straddles the far level's cover (FallCover) belongs to both levels: the near level pours its share
+// on the cells inside the cover, the far level the rest on the cells outside, the shares by footprint area, so no part is
+// poured by nobody (0: the landing belongs to the near level only when its whole foot is inside, else to the far level, whose
+// pour leaves the part inside the cover out). A spring's discharge is scaled by its share. Needs SWE_FALL_BANK.
+// ShallowWaterSolver::LANDING_SPLIT mirrors it the same way. Read by WaterForcesCS
+#if defined(SWE_LANDING_SPLIT) && SWE_LANDING_SPLIT && !SWE_FALL_BANK
+#	error SWE_LANDING_SPLIT needs SWE_FALL_BANK: set ShallowWaterSolver::LANDING_SPLIT to false with it
+#endif
+#ifndef SWE_LANDING_SPLIT
+#	define SWE_LANDING_SPLIT 1
+#endif
+#if !SWE_FALL_BANK
+#	undef SWE_LANDING_SPLIT
+#	define SWE_LANDING_SPLIT 0
+#endif
+
+// A landing pours over its sheet's own footprint (1 radius² of its half-width across, FALL_FOOT deep) instead of 3 radii
+// across, so the pour is as wide as the falls (0: FOOT_COVER = 9 radii², 3x the sheet's width). Needs SWE_FALL_EXACT.
+// ShallowWaterSolver::LANDING_WIDTH mirrors it the same way. Read by WaterFalls.hlsli
+#if defined(SWE_LANDING_WIDTH) && SWE_LANDING_WIDTH && !SWE_FALL_EXACT
+#	error SWE_LANDING_WIDTH needs SWE_FALL_EXACT: set ShallowWaterSolver::LANDING_WIDTH to false with it
+#endif
+#ifndef SWE_LANDING_WIDTH
+#	define SWE_LANDING_WIDTH 1
+#endif
+#if !SWE_FALL_EXACT
+#	undef SWE_LANDING_WIDTH
+#	define SWE_LANDING_WIDTH 0
+#endif
+
 // Developer-mode body level watch: WaterFallSumsCS also counts, per falls entry, the vanilla-wet cells of its body in a histogram
 // of their surface over vanilla's level (LEVEL_BINS bins LEVEL_BIN wide, bin LEVEL_ZERO starting at 0), for the falls log and
 // warning (FluidFieldShallowWater::ReadFallCounters). Dev mode only (FallWatch). Needs SWE_FALL_BANK. ShallowWaterSolver::LEVEL_WATCH

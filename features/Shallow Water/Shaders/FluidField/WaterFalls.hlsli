@@ -37,13 +37,21 @@ static const float FOOT_COVER = 9.0;
 static const float FALL_SCALE = 256.0;
 // Footprints in foot radii² (FOOT_COVER: the whole pour foot), and shape (1 even, 0 the foot's Gaussian)
 static const float BRINK_COVER = FOOT_COVER;
+#	if SWE_LANDING_WIDTH
+static const float LANDING_COVER = 1.0;
+#	else
 static const float LANDING_COVER = FOOT_COVER;
+#	endif
 // Landing weights even over the whole foot: the Gaussian's peak heaped a mound on the landing (harness T14 Q30: 20.4 u, even 7.6 u)
 #	ifndef SWE_LANDING_EVEN
 #		define SWE_LANDING_EVEN 1
 #	endif
 static const float LANDING_EVEN = SWE_LANDING_EVEN;
+#	if SWE_LANDING_WIDTH
+static const float SPRING_COVER = LANDING_COVER;
+#	else
 static const float SPRING_COVER = FOOT_COVER;
+#	endif
 static const float SPRING_EVEN = 0.0;
 // Landing weights in fixed point, so FallSums can add them atomically
 static const float WEIGHT_SCALE = 4096.0;

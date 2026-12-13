@@ -307,6 +307,8 @@ private:
 	 * clear of its sponge, else to the far level (the near level alone owns all without one). A link across levels becomes an
 	 * outflow (brink) and a spring (landing), logged; a landing whose body has no brink may sink.
 	 */
+	/** @brief The world box (min xy, max zw) of the far cells the near level covers, clear of its sponge; false (box untouched) while the far level is off. */
+	bool GetFallCoverBox(float a_box[4]) const;
 	void BuildFallLinks(WaterLevel& a_level, bool a_near);
 	/** @brief A2: the level's falls counters as read back: each owned landing's drive, and in developer mode its balance log. */
 	void ReadFallCounters(ID3D11DeviceContext* a_context, WaterLevel& a_level, bool a_near, float a_step, float a_deltaTime);

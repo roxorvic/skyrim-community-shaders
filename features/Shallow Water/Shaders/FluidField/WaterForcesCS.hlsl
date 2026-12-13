@@ -298,8 +298,14 @@ void FallExact(float2 a_worldPos, float a_level, float a_bed, bool a_sinkCell, b
 		if (weightSum == 0)
 			continue;
 #	if SWE_FALL_BANK
+#		if SWE_LANDING_SPLIT
+		// A spring pours its share of its discharge here
+		const float volume = link.Feeds >= 0 ? link.Share * float(FallPoured[link.Feeds] + FallTaken[link.Feeds]) * FallUnit / FALL_SCALE :
+		                                       link.Share * FallDischarges[i] / (METRES_PER_UNIT * METRES_PER_UNIT * METRES_PER_UNIT) * DeltaTime;
+#		else
 		const float volume = link.Feeds >= 0 ? link.Share * float(FallPoured[link.Feeds] + FallTaken[link.Feeds]) * FallUnit / FALL_SCALE :
 		                                       FallDischarges[i] / (METRES_PER_UNIT * METRES_PER_UNIT * METRES_PER_UNIT) * DeltaTime;
+#		endif
 #	else
 		const float volume = link.Feeds >= 0 ? link.Share * float(FallPoured[link.Feeds]) / FALL_SCALE :
 		                                       FallDischarges[i] / (METRES_PER_UNIT * METRES_PER_UNIT * METRES_PER_UNIT) * DeltaTime;

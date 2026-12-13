@@ -139,6 +139,13 @@ namespace FluidFieldSim
 		/// Mirrors SWE_LANDING_WET (Switches.hlsli), passed to the shaders: landings pour only on vanilla-wet cells; FallSums w holds the weight over the whole footprint
 		static constexpr bool LANDING_WET = true;
 		static_assert(FALL_EXACT || !LANDING_WET);
+		/// Mirrors SWE_LANDING_SPLIT (Switches.hlsli), passed to the shaders: a landing across the far level's cover is poured by both levels, by footprint area
+		static constexpr bool LANDING_SPLIT = true;
+		static_assert(FALL_BANK || !LANDING_SPLIT);
+		/// Mirrors SWE_LANDING_WIDTH (Switches.hlsli), passed to the shaders: a landing pours over its sheet's width, not 3x
+		static constexpr bool LANDING_WIDTH = true;
+		static_assert(FALL_EXACT || !LANDING_WIDTH);
+		static constexpr float LANDING_COVER = LANDING_WIDTH ? 1.0f : 9.0f;  ///< WaterFalls.hlsli: a landing's footprint in foot radii²
 		/// Mirrors SWE_LEVEL_WATCH (Switches.hlsli), passed to the shaders: with WaterParams::levelWatch FallSums histograms each falls entry's body by its surface over vanilla's level
 		static constexpr bool LEVEL_WATCH = true;
 		static_assert(FALL_BANK || !LEVEL_WATCH);
